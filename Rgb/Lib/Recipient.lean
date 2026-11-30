@@ -37,8 +37,9 @@ def recipientId (b : Beneficiary) (net : ChainNet) : String :=
   | .witnessVout (.p2wpkh k) => s!"{net.prefix_}:wvout:W{k}"
   | .witnessVout s => s!"{net.prefix_}:wvout:O{reprStr s}"
 
-/-- Read a recipient id back (`RecipientInfo::new`); `invalidRecipientId` when
-it is not one. -/
+/-- Read a recipient id back (`XChainNet::<Beneficiary>::from_str`, in the model's text form);
+`invalidRecipientId` when it is not one. A Liquid prefix is read: a send refuses it as not the
+wallet's network (`parse_recipient`). `RecipientInfo.new` reads the library's text form. -/
 def parse (id : String) : Result (ChainNet × Beneficiary) := do
   match id.splitOn ":" with
   | pfx :: kind :: rest =>

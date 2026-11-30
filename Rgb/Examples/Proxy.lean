@@ -142,6 +142,19 @@ def failed (msg : String) : Except Error Payload := .error (.invalidEncryptedBlo
 #guard (Blob.encrypt cP key).decryptWith .optional (deriveShared alice carol.pk).symKey ch
   == .error .hashMismatch
 #guard (Blob.plain cP).decryptWith .optional key txHash == .error .hashMismatch
+-- the hash must be 32 bytes of hex, checked first in every mode
+#guard [Encryption.unsupported, .required, .optional].all fun e =>
+  (Blob.encrypt cP key).decryptWith e key "zz" == .error (.internal "invalid plaintext hash")
+#guard (Blob.encrypt cP key).decryptWith .required key (rep '0' 62)
+  == .error (.internal "invalid plaintext hash")
+-- the nonce comes from the hash's bytes: the hash in upper case opens the blob, then mismatches
+#guard (Blob.encrypt cP key).decryptWith .required key ch.toUpper == .error .hashMismatch
+-- from the parties' keys: the counterparty key is checked before the hash, hex then 32 bytes
+#guard (Blob.encrypt cP key).decryptShared .required alice bob.pk ch == .ok cP
+#guard (Blob.encrypt cP key).decryptShared .required alice "zz" "zz"
+  == .error (.internal "invalid counterparty pubkey")
+#guard (Blob.encrypt cP key).decryptShared .optional alice (rep 'a' 62) "zz"
+  == .error (.invalidPubkey "invalid Ed25519 public key length")
 
 /-! ## Proof of work -/
 
@@ -506,9 +519,11 @@ def mid : String := keysAB.mediaId media.hash
 def mPost : MediaPost := MediaPost.make bob tidA mid (Blob.encrypt media key)
 def m1 : Server := ok! (s3.mediaPost mPost)
 #guard (m1.mediaGet tidA mid).map (·.decryptWith .required (deriveShared alice bob.pk).symKey
-    media.hash) == .ok (.ok media)
+    media.hash) == some (.ok media)
 #guard m1.mediaPost mPost == .ok m1
-#guard m1.mediaGet tidA (rep '0' 64) == .error .noMedia
+-- the proxy answers an unknown media with its code; the wallet reads any error as no file
+#guard Wire.mediaGet m1 tidA (rep '0' 64) == .error (Err.code Code.mediaNotFound)
+#guard m1.mediaGet tidA (rep '0' 64) == none
 -- only the transfer's sender posts its media
 #guard s3.mediaPost (MediaPost.make carol tidA mid (Blob.plain media))
   == .error .invalidContentSignature
@@ -518,7 +533,7 @@ def m1one : Server := m1.configure fun c => { c with maxMedia := 1 }
 #guard m1one.mediaPost (MediaPost.make bob tidA (rep '1' 64) (Blob.plain media))
   == .error .proxyTooManyMedia
 -- retrieved data takes its media with it
-#guard (ok! (m1.transferRetrieved tidA)).mediaGet tidA mid == .error .noMedia
+#guard (ok! (m1.transferRetrieved tidA)).mediaGet tidA mid == none
 
 /-! ## A draining proxy -/
 
@@ -578,20 +593,27 @@ def drainingProxy : Server :=
 def oldProxy : Server := { s0 with info := { s0.info with protocolVersion := "0.2" } }
 def reserveA (proxies : List Server) (keys : List (String × SecretKey) := []) :
     Except Error Nat :=
-  (reserveInvoice proxies iidA invoiceExp alice.pk 1 keys).map (·.2)
+  (reserveInvoice proxies iidA invoiceExp alice.pk 1 keys).2
+/-- What each proxy answers for invoice `iidA` after the reservation. -/
+def reservedOn (proxies : List Server) : List (List (String × InvoiceStatus)) :=
+  (reserveInvoice proxies iidA invoiceExp alice.pk 1).1.map (·.invoiceCheck [iidA])
 
 -- a draining proxy is skipped; the deadline is the expiration plus the longest grace
 #guard reserveA [drainingProxy, s0] == .ok (invoiceExp + 86400)
 #guard reserveA [Server.init "http://short.test" t0 3600, s0] == .ok (invoiceExp + 86400)
-#guard ((reserveInvoice [drainingProxy, s0] iidA invoiceExp alice.pk 1).map
-    fun r => r.1.map (·.invoiceCheck [iidA])) == .ok [[(iidA, .unknown)], [(iidA, .available)]]
+#guard reservedOn [drainingProxy, s0] == [[(iidA, .unknown)], [(iidA, .available)]]
 -- with no reservation: draining if a proxy was, else no valid endpoint
 #guard reserveA [drainingProxy] == .error .proxyDraining
 #guard reserveA [oldProxy] == .error .noValidTransportEndpoint
 #guard reserveA [] == .error .noValidTransportEndpoint
 -- any other refusal ends the receive
-#guard (reserveInvoice [s0] iidA (t0 - 1) alice.pk 1).map (·.2) == .error .expirationInvalid
+#guard (reserveInvoice [s0] iidA (t0 - 1) alice.pk 1).2 == .error .expirationInvalid
 #guard reserveA [sAuth] == .error (.proxy "Missing: signature")
+-- the proxies before the refusal keep the reservation, those after it are not asked
+def sLater : Server := Server.init "http://later.test" t0
+#guard reserveA [s0, sAuth, sLater] == .error (.proxy "Missing: signature")
+#guard reservedOn [s0, sAuth, sLater]
+  == [[(iidA, .available)], [(iidA, .unknown)], [(iidA, .unknown)]]
 -- a proxy with authentication gets the signature of its key
 #guard reserveA [sAuth] [(sAuth.url, authKey)] == .ok (invoiceExp + 86400)
 -- a send needs one proxy where the invoice is available

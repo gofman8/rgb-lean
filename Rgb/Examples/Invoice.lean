@@ -153,10 +153,11 @@ def withQuery (q : String) : String := base ++ "?" ++ q
 
 /-! ## Invoice amount text -/
 
--- the amounts of rgb-invoicing's tests: 0, 100 and 200 atoms
-#guard (Amount.mk 0).display == "aa"
+-- the amounts of rgb-invoicing's tests: 100 and 200 atoms
 #guard (Amount.mk 100).display == "BF"
 #guard (Amount.mk 200).display == "Sa"
+-- 0 atoms keep one zero byte
+#guard (Amount.mk 0).display == "aa"
 -- one byte gives two characters, eight bytes thirteen
 #guard (Amount.mk 256).display == "aaaF"
 #guard (Amount.mk 18446744073709551615).display == "ZZZZZZZZZZZZY"
@@ -394,6 +395,14 @@ def commaHost : RgbInvoice :=
 #guard parse s!"rgb://~/~/~/{bob}" == .error .authority
 #guard parse "rgb://" == .error .authority
 #guard parse s!"rgb:/~/~/~/{bob}" == .error .authority
+-- an authority that parses: userinfo, a host (a name or an IP literal) and a port
+#guard ["rgb://a:1", "rgb://a:", "rgb://u:p@h:12/x", "rgb://[::1]", "rgb://[::ffff:1.2.3.4]:8/x",
+  "rgb://[v1.x:y]", "rgb://%41b", "rgb://u@[1:2:3:4:5:6:7:8]"].all (parse · == .error .authority)
+-- one that does not is not a URI: a port of other characters, two `:` without `@`, a second
+-- `@`, an IP literal that is not one or not closed, a path not starting with `/`
+#guard ["rgb://a:b", "rgb://a:1:2", "rgb://a@b@c/x", "rgb://u@h:1:2/x", "rgb://[::1",
+  "rgb://[1:2]", "rgb://[::1.2.3.256]", "rgb://[v.x]", "rgb://a[", "rgb://a%zz",
+  s!"rgb://lq:utxob:{sealText}/x"].all (parse · == .error .invalid)
 -- 4. a path always has a first segment: an empty path is an invalid contract id
 #guard parse "rgb:" == .error (.invalidContractId "")
 -- 5. the contract id, or `~`; segments are not percent-decoded

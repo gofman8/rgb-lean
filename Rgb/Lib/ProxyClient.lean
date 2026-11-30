@@ -88,7 +88,7 @@ def signAndPostAck (senderProxy transferId : String) (ack : Bool) (consignmentHa
 def getConsignment (url transferId : String) : Net (Result ConsignmentGetResult) := do
   return match (← get).proxies.lookup url with
     | none => .error .noConsignment
-    | some s => (s.consignmentGet transferId).mapError fun _ => .noConsignment
+    | some s => s.consignmentGet transferId
 
 /-- `fetch_invoice_transfer`: the transfer, if it can be downloaded and was posted by the
 sender its id derives from. -/

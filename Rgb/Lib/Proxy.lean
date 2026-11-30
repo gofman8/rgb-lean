@@ -20,8 +20,9 @@ through proxies (`api/proxy.rs`), and a proxy server as a state machine.
 
 The proxy server code is not in rgb-lib. Its behaviour here follows what the client expects of
 it; where the client does not settle a rule, the model takes the simplest one consistent with the
-client, and the rule's comment says it is assumed. The client reads only the code, `data.fields`
-and `data.pow_difficulty` of an error; the messages are the model's, except those rgb-lib shows.
+client, and the rule's comment says it is assumed. The client decides on the code, `data.fields`
+and `data.pow_difficulty` of an error and shows its message (`check_proxy`, the details of a
+mapped error); the messages are the model's, except those rgb-lib's tests show.
 -/
 
 namespace Rgb.Lib.Proxy
@@ -1014,7 +1015,9 @@ end Wire
 
 /-! ## Server calls as the wallet sees them
 
-Each call answers with the wallet error `mapProxyError` gives its JSON-RPC error. The calls
+Each call answers with the wallet error `mapProxyError` gives its JSON-RPC error, but the two
+downloads: any failure of `consignment.get` is `noConsignment` (`get_consignment`), and the
+wallet reads a failed `media.get` as a missing file (`fetch_and_save_attachments`). The calls
 without a signature parameter answer the caller the proxy authenticates; their `…Auth` forms
 check the signature first. -/
 
@@ -1029,17 +1032,17 @@ def invoicePrepare (s : Server) (invoiceId : String) (expiresAt : Nat) (recipien
 def consignmentPost (s : Server) (p : ConsignmentPost) : Except Error Server :=
   (Wire.consignmentPost s p).mapError mapProxyError
 
-/-- `consignment.get`. -/
+/-- `consignment.get`: any failure is `noConsignment`. -/
 def consignmentGet (s : Server) (transferId : String) : Except Error ConsignmentGetResult :=
-  (Wire.consignmentGet s transferId).mapError mapProxyError
+  (Wire.consignmentGet s transferId).mapError fun _ => .noConsignment
 
 /-- `media.post`. -/
 def mediaPost (s : Server) (p : MediaPost) : Except Error Server :=
   (Wire.mediaPost s p).mapError mapProxyError
 
-/-- `media.get`. -/
-def mediaGet (s : Server) (transferId mediaId : String) : Except Error Blob :=
-  (Wire.mediaGet s transferId mediaId).mapError mapProxyError
+/-- `media.get`: the media, `none` on any error, which the wallet takes for a missing file. -/
+def mediaGet (s : Server) (transferId mediaId : String) : Option Blob :=
+  (Wire.mediaGet s transferId mediaId).toOption
 
 /-- `transfer.list`. -/
 def transferList (s : Server) (invoiceId : String) :
@@ -1123,11 +1126,12 @@ end Server
 /-! ## Calls over the proxies of an invoice -/
 
 /-- Reserve an invoice on its proxies in order, as a receive does: a proxy failing `check_proxy`
-is skipped, a draining one noted, any other refusal returned; with no reservation the receive
-fails as draining if a proxy was. Gives the proxies and the latest `expiresAt` plus grace. -/
+is skipped, a draining one noted, any other refusal returned, the proxies before it keeping
+the reservation; with no reservation the receive fails as draining if a proxy was. Gives the
+proxies, then the latest `expiresAt` plus grace. -/
 def reserveInvoice (proxies : List Server) (invoiceId : String) (expiresAt : Nat)
     (recipientPk : String) (quota : Nat) (authKeys : List (String × SecretKey) := []) :
-    Except Error (List Server × Nat) := do
+    List Server × Except Error Nat := Id.run do
   let message := Msg.prepareInvoiceAuth invoiceId (toString expiresAt) recipientPk quota
   let mut out : List Server := []
   let mut deadline : Option Nat := none
@@ -1145,10 +1149,10 @@ def reserveInvoice (proxies : List Server) (invoiceId : String) (expiresAt : Nat
       | .error .proxyDraining =>
         draining := true
         out := out ++ [s]
-      | .error e => throw e
+      | .error e => return (out ++ proxies.drop out.length, .error e)
   match deadline with
-  | some d => return (out, d)
-  | none => throw (if draining then .proxyDraining else .noValidTransportEndpoint)
+  | some d => return (out, .ok d)
+  | none => return (out, .error (if draining then .proxyDraining else .noValidTransportEndpoint))
 
 /-- Whether an invoice can take a transfer, as a send checks it on the invoice's proxies: one
 proxy answering available is enough; otherwise the invoice is full if a proxy says so, else not

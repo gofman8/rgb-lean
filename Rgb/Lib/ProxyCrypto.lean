@@ -81,6 +81,21 @@ def SecretKey.pk (sk : SecretKey) : String := sha256Hex ("ed25519/public/" ++ sk
 is a valid point in the model. -/
 def isPubkeyHex (s : String) : Bool := (Hex.toBytes? s).isSome && s.length == 64
 
+/-- The counterparty key check of `shared_key_and_hash`: hex (else `internal`), then 32 bytes
+(`verifying_key_from_bytes`, else `invalidPubkey`). -/
+def checkCounterpartyPk (s : String) : Except Error Unit :=
+  match Hex.toBytes? s with
+  | none => .error (.internal "invalid counterparty pubkey")
+  | some b =>
+    if b.length == 32 then .ok () else .error (.invalidPubkey "invalid Ed25519 public key length")
+
+/-- `decode_hash_hex`: 32 bytes of hex of either case, written back in lowercase (the bytes the
+nonce derives from); else `internal`. -/
+def decodeHashHex (s : String) : Except Error String :=
+  match (Hex.toBytes? s).filter (·.length == 32) with
+  | some b => .ok (Hex.ofBytes b)
+  | none => .error (.internal "invalid plaintext hash")
+
 /-- An Ed25519 signature: the signer's public key and the hash of the signed message. -/
 structure Ed25519Sig where
   signer : String
@@ -326,20 +341,29 @@ def Blob.decrypt (b : Blob) (key plainHash : String) : Except Error Payload :=
     if s.version != encVersion then .error (.invalidEncryptedBlob (versionMsg s.version))
     else .error (.invalidEncryptedBlob (foreignBodyMsg (s.len - 1)))
 
-/-- How a receiver reads a downloaded blob (`decrypt_blob_with_shared_key`): as it is with
-`unsupported`, decrypted with `required`, decrypted or else as it is with `optional`; the result
-must hash to `plainHash`. -/
+/-- How a receiver reads a downloaded blob (`decrypt_blob_with_shared_key` after the key): the
+hash must be 32 bytes of hex in every mode (`decode_hash_hex`); then the blob is taken as it is
+with `unsupported`, decrypted with `required`, decrypted or else as it is with `optional`, the
+nonce from the hash's bytes; the result's hash must be `plainHash` as written. -/
 def Blob.decryptWith (b : Blob) (enc : Encryption) (key plainHash : String) :
     Except Error Payload := do
+  let hashBytes ← decodeHashHex plainHash
   let p ← match enc with
     | .unsupported => pure b.raw
-    | .required => b.decrypt key plainHash
+    | .required => b.decrypt key hashBytes
     | .optional =>
-      match b.decrypt key plainHash with
+      match b.decrypt key hashBytes with
       | .ok p => pure p
       | .error _ => pure b.raw
   if p.hash != plainHash then throw .hashMismatch
   return p
+
+/-- `decrypt_blob_with_shared_key` from the parties' keys: `shared_key_and_hash` checks the
+counterparty key first, then `decryptWith` reads the blob with the key they share. -/
+def Blob.decryptShared (b : Blob) (enc : Encryption) (own : SecretKey)
+    (theirPk plainHash : String) : Except Error Payload := do
+  checkCounterpartyPk theirPk
+  b.decryptWith enc (deriveShared own theirPk).symKey plainHash
 
 /-! ## Proof of work -/
 

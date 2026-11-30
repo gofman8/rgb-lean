@@ -204,5 +204,11 @@ the modules that state each bound.
   fails with the transport error. Contracts carry no media files.
 - A receive does not check the asset's reject list. Whether a wallet accepts
   received mints (a multisig wallet does not) is a field of the wallet.
+- A multisig sync applies the failures cosigners registered on the hub to the transfers waiting
+  for their counterparty; the rest of a refresh needs the counterparty, whose readiness is an
+  input of `refreshTransfer`. The `_begin` of a multisig `_init` is given, with the colored
+  addresses it takes from the hub; the hub URL check approximates the URL parser.
+- A multisig witness receive whose invoice pays a concealed seal returns an `internal` error
+  where rgb-lib panics.
 
 [rgb-lib]: https://github.com/RGB-Tools/rgb-lib

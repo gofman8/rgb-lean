@@ -83,12 +83,13 @@ inductive PubDataText where
   deriving DecidableEq, Repr, Inhabited
 
 /-- Key of a password (`get_cypher_secrets`): scrypt with the salt, symbolic. The salt is
-taken as well-formed, as rgb-lib writes it. -/
+taken as well-formed, as rgb-lib writes it. `len` is only checked: scrypt fills the 32-byte
+key buffer whatever length the parameters name. -/
 def deriveKey (password : String) (d : PubData) : Result Digest := do
   d.scryptParams.check
   let sp := d.scryptParams
   return Digest.of "scrypt" [encode password, encode d.salt, encode sp.logN, encode sp.r,
-    encode sp.p, encode sp.len]
+    encode sp.p]
 
 /-- Nonce prefix: the first 19 bytes of the nonce text (`BackupPubData::nonce`). -/
 def PubData.noncePrefix? (d : PubData) : Option Bytes :=

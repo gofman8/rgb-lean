@@ -58,28 +58,31 @@ def invoiceString (assetId : Option String) (schema : Option AssetSchema) (a : A
   s!"rgb:{assetId.getD "~"}/{(schema.map (reprStr ·)).getD "~"}/{state}/{recipientId}?{q}"
 
 /-- Reserve an invoice on the proxies at `urls` (`invoice.prepare`, signed with the wallet's
-authentication key for a proxy when it has one): the proxies after it and the latest expiration
-plus retention grace among those that took it. A proxy that does not answer is skipped. -/
-def reserveOnProxies (w : Wallet) (world : World) (urls : List String) (invoiceId : String)
-    (expiration : Nat) (pk : String) (quota : Nat) : Result (World × Nat) := do
+authentication key for a proxy when it has one): the latest expiration plus retention grace
+among those that took it. A proxy that does not answer is skipped. When a proxy refuses, those
+before it keep the reservation (rgb-lib does not undo a call). -/
+def reserveOnProxies (w : Wallet) (urls : List String) (invoiceId : String) (expiration : Nat)
+    (pk : String) (quota : Nat) : Net Nat := do
+  let world ← get
   let servers := urls.filterMap fun u => world.proxies.lookup u
-  let (servers, deadline) ←
+  let (servers, deadline) :=
     Proxy.reserveInvoice servers invoiceId expiration pk quota w.proxyAuthKeys
   let keep (u : String) (s : Proxy.Server) : Proxy.Server := (servers.find? (·.url == u)).getD s
-  return ({ world with proxies := world.proxies.map fun (u, s) => (u, keep u s) }, deadline)
+  set { world with proxies := world.proxies.map fun (u, s) => (u, keep u s) }
+  Net.ofResult deadline
 
 /-- Create a receive (`blind_receive` when `witness = false`, else `witness_receive`), checks
 in rgb-lib's order. With transport endpoints the invoice is reserved on its proxies first: a
 blind receive keeps their retention deadline, and a reusable invoice (`quota > 1`) gets an
 invoice row live until that deadline plus the clock skew margin. A witness receive may reuse an
 address the wallet revealed, unless an earlier witness receive on it used the out-of-band
-exchange. -/
-def receive (w : Wallet) (world : World) (witness : Bool) (assetId : Option String)
+exchange. A receive failing after a proxy took the reservation leaves it there. -/
+def receiveStep (w : Wallet) (witness : Bool) (assetId : Option String)
     (assignment : Assignment) (expiration : Nat) (endpoints : List String := [])
     (minConfirmations : Nat := 1) (quota : Nat := 1) (online : Option Online := none)
     (address : Option Script := none) (encryption : Option Encryption := none) :
-    Result (Wallet × World × ReceiveData) := do
-  let now := world.now
+    Net (Wallet × ReceiveData) := do
+  let now ← Net.now
   let encryption := encryption.getD .required
   let outOfBand := endpoints.isEmpty
   if quota == 0 then throw (.invalidQuota "must be at least 1")
@@ -93,10 +96,10 @@ def receive (w : Wallet) (world : World) (witness : Bool) (assetId : Option Stri
   if !witness && quota > w.maxUtxoAllocations then
     throw (.invalidQuota s!"a blind invoice can receive at most {w.maxUtxoAllocations} transfers")
   match online with
-  | some o => w.checkOnline o
+  | some o => Net.ofResult (w.checkOnline o)
   | none => if !outOfBand then throw .onlineNeeded
   let mut w := w
-  let (beneficiary, recipientType, w') ← (do
+  let (beneficiary, recipientType, w') ← Net.ofResult (do
     if witness then
       match address with
       | some a =>
@@ -131,24 +134,22 @@ def receive (w : Wallet) (world : World) (witness : Bool) (assetId : Option Stri
   if address.isSome && earlier.any fun t => (w.db.endpointsOf t.idx).isEmpty then
     throw (.cannotReuseAddress "an earlier witness receive on it used the out-of-band exchange")
   let toShare := if address.isSome then (earlier.filter (·.receiveDir.isNone)).map (·.idx) else []
-  let schema ← match assetId with
+  let schema ← Net.ofResult (match assetId with
     | some id => (w.asset? id).map (some ·.schema)
-    | none => pure none
-  let urls ← if outOfBand then pure [] else do
+    | none => pure none)
+  let urls ← Net.ofResult (if outOfBand then pure [] else do
     checkTransportEndpoints endpoints
     if endpoints.eraseDups.length != endpoints.length then
       throw (.invalidTransportEndpoints "no duplicate transport endpoints allowed")
-    proxyUrls endpoints
-  let a ← narrowAssignment schema assignment
+    proxyUrls endpoints)
+  let a ← Net.ofResult (narrowAssignment schema assignment)
   if expiration < now || expiration > now + maxExpirationSecs then throw .invalidExpiration
   let (sk, w1) := w.newOperationKey now
   w := w1
   let pk := sk.pk
   let invoice := invoiceString assetId schema a recipientId expiration pk endpoints
-  let (world, deadline) ← if outOfBand then pure (world, none) else do
-    let iid := ProxyCrypto.invoiceId recipientId pk
-    let (world, d) ← w.reserveOnProxies world urls iid expiration pk quota
-    pure (world, some d)
+  let deadline ← if outOfBand then pure none else
+    some <$> w.reserveOnProxies urls (ProxyCrypto.invoiceId recipientId pk) expiration pk quota
   let invoiceDeadline := if quota > 1 then deadline.map (· + proxyClockSkewMarginSecs) else none
   let receiveDir := if quota > 1 || address.isSome then
       some s!"{recipientId.replace ":" "_"}_{(pk.take 16).toString}"
@@ -185,7 +186,19 @@ def receive (w : Wallet) (world : World) (witness : Bool) (assetId : Option Stri
   let address := match beneficiary with
     | .witnessVout s => some (reprStr s)
     | _ => none
-  return ({ w with db }, world, ⟨invoice, recipientId, expiration, bi, pk, address⟩)
+  return ({ w with db }, ⟨invoice, recipientId, expiration, bi, pk, address⟩)
+
+/-- `receiveStep` on a world: the wallet, the world and the receive data; on an error only the
+error (the world it leaves, reservations included, is the step's). -/
+def receive (w : Wallet) (world : World) (witness : Bool) (assetId : Option String)
+    (assignment : Assignment) (expiration : Nat) (endpoints : List String := [])
+    (minConfirmations : Nat := 1) (quota : Nat := 1) (online : Option Online := none)
+    (address : Option Script := none) (encryption : Option Encryption := none) :
+    Result (Wallet × World × ReceiveData) :=
+  match (w.receiveStep witness assetId assignment expiration endpoints minConfirmations quota
+      online address encryption).exec world with
+  | (.ok (w, d), world) => .ok (w, world, d)
+  | (.error e, _) => .error e
 
 /-- `blind_receive`. -/
 def blindReceive (w : Wallet) (world : World) (assetId : Option String) (a : Assignment)

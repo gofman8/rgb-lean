@@ -6,7 +6,8 @@ import Rgb.Lib.Multisig
 Key derivation and mnemonics; backup encryption, `backup_info` and restore; then a
 2-of-3 multisig group with a watch-only user, run through the hub: an issuance every
 wallet processes in order, a send that needs two ACKs, operations discarded by NACKs,
-the order rules, addresses, transfer decisions and a restored wallet.
+the order rules, addresses, transfer decisions, the receive data cosigners import, a send
+failed before a cosigner processes it and a restored wallet.
 -/
 
 namespace Rgb.Examples.Multisig
@@ -156,6 +157,8 @@ def stream : List Backup.SealedChunk := (Backup.encrypt key1 pfx plain).toOption
   == .error (.internal "invalid params invalid scrypt parameters")
 #guard ({ len := 65 } : Backup.ScryptParams).check
   == .error (.internal "invalid params invalid scrypt parameters")
+-- another valid `len` gives the same key: scrypt's output is the 32-byte key buffer
+#guard Backup.deriveKey "pw" { pub1 with scryptParams := { len := 16 } } == .ok key1
 
 def wdir : String := "/data/a0592f23"
 def fs0 : Backup.Fs :=
@@ -207,6 +210,10 @@ def cut : Backup.Node → Backup.Node
   | .backup (some s) p => .backup (some (s.take 1)) p
   | n => n
 
+def len16 : Backup.Node → Backup.Node
+  | .backup e (some (.json d)) => .backup e (some (.json { d with scryptParams := { len := 16 } }))
+  | n => n
+
 -- restore checks, in order: the backup file, its public data, the version, the password,
 -- the decrypted archive, then the wallet directory
 #guard (Backup.restoreBackup fs2 "/bak/none.rgb" "pw" "/restore" 9).2
@@ -220,6 +227,9 @@ def cut : Backup.Node → Backup.Node
 #guard (Backup.restoreBackup fs2 "/bak/w.rgb" "bad" "/data" 9).2 == .error .wrongPassword
 #guard (Backup.restoreBackup (altered "/bak/cut.rgb" cut) "/bak/cut.rgb" "pw" "/restore" 9).2
   == .error (.invalidFilePath "/bak/.tmp/backup.zip")
+-- public data naming another valid key length restores with the password
+#guard (Backup.restoreBackup (altered "/bak/l16.rgb" len16) "/bak/l16.rgb" "pw" "/restore" 9).2
+  == .ok ()
 #guard (Backup.restoreBackup fs2 "/bak/w.rgb" "pw" "/data" 9).2
   == .error (.walletDirAlreadyExists "/data/a0592f23")
 -- the target directory and the log stay when a check fails
@@ -295,6 +305,17 @@ def wdata : WalletData :=
 #guard mkeys.checkNewWallet { wdata with addressReuseColoredAuto := true }
   == .error (.unsupportedAddressReuse "multisig wallets don't support it")
 #guard (mkeys.checkNewWallet wdata).map (·.2.length) == .ok 8
+-- BDK refuses a side whose keys repeat: a cosigner listed twice, or two with the same fingerprint
+-- and xpub; another fingerprint, or another vanilla keychain, makes another key
+#guard (MultisigKeys.mk [.ofKeys kA, .ofKeys kB, .ofKeys kA] 2 2).checkNewWallet wdata
+  == .error (.internal repeatedKeysError)
+def bOnAVanilla : Cosigner :=
+  { Cosigner.ofKeys kB with
+    accountXpubVanilla := kA.accountXpubVanilla, masterFingerprint := kA.masterFingerprint }
+#guard (withB bOnAVanilla).checkNewWallet wdata == .error (.internal repeatedKeysError)
+#guard (withB { bOnAVanilla with vanillaKeychain := some 1 }).checkNewWallet wdata matches .ok _
+#guard (withB { Cosigner.ofKeys kB with accountXpubColored := xA }).checkNewWallet wdata
+  matches .ok _
 
 -- cosigner strings: fingerprint, vanilla xpub, colored xpub, keychain
 #guard (Cosigner.ofKeys kA).render
@@ -359,6 +380,14 @@ def g1 : Group := allOnline g0
   == .error (.multisigHubService "URL must be valid and start with http:// or https://")
 #guard out g0 0 (fun _ => goOnline "https://")
   == .error (.multisigHubService "URL must be valid and start with http:// or https://")
+-- the URL is parsed: the scheme in either case, slashes after it optional, a host needed
+#guard out g0 0 (fun _ => goOnline "HTTPS://hub.example") == .ok ()
+#guard ["http:hub.example", "https:\\hub.example", " https://hub.example/ ",
+  "https://u:p@hub.example:8080/api", "https://[::1]:3000", "https://hub%2Eexample"].all validHubUrl
+#guard out g0 0 (fun _ => goOnline "https://:80")
+  == .error (.multisigHubService "URL must be valid and start with http:// or https://")
+#guard !["https://a b", "https://u@", "https://hub.example:65536", "https://hub.example:8x",
+  "https://[::1", "https://[1:2]", "https://a%20b", "hub.example"].any validHubUrl
 #guard out g0 0 (fun _ => goOnline "https://hub.example" "0.2") == .error (.multisigHubService
   "rgb-lib version mismatch: local version is 0.2 but hub requires 0.3")
 #guard out { g0 with parties := [{ token := some kD.accountXpubColored }] } 0
@@ -393,18 +422,24 @@ def g3 : Group := [1, 2, 3].foldl (fun g i => step g i syncWithHub) g2
 def sendData : BatchTransferData :=
   { transitions := [.transfer], entropy := 7, operationSecretKey := some "0a0b" }
 def psbt2 : Psbt := { txid := "tx2" }
-def g4 : Group := step g3 0 fun _ => sendInit ⟨psbt2, some sendData⟩
+/-- The send's `_begin`: its PSBT, its data and the colored address of its change. -/
+def begin2 : BeginData := { psbt := psbt2, data := some sendData, coloredAddresses := 1 }
+def g4 : Group := step g3 0 fun _ => sendInit begin2
 
-#guard out g3 0 (fun _ => sendInit ⟨psbt2, some sendData⟩) == .ok ⟨"psbt:tx2", 2⟩
+#guard out g3 0 (fun _ => sendInit begin2) == .ok ⟨"psbt:tx2", 2⟩
 #guard (g4.hub.operation? 2).map (·.status) == some .pending
+-- the `_begin` took the change address from the hub
+#guard g4.hub.nextExternal == 1 && (g4.party 0).coloredIndex == some 0
 -- the initiator does not count as an ACK
 #guard (g4.hub.operation? 2).map (·.votes.all (·.2.ack.isNone)) == some true
 -- one pending operation at a time: a second init is refused
-#guard out g4 0 (fun _ => createUtxosInit ⟨"tx9", []⟩) == .error .multisigOperationInProgress
+#guard out g4 0 (fun _ => createUtxosInit ⟨"tx9", []⟩ 5) == .error .multisigOperationInProgress
 #guard out g4 1 (fun _ => sendBtcInit ⟨"tx9", []⟩) == .error .multisigOperationInProgress
+-- the addresses its `_begin` took stay taken
+#guard (step g4 0 fun _ => createUtxosInit ⟨"tx9", []⟩ 5).hub.nextExternal == 6
 -- a watch-only user cannot answer, initiate, take addresses or issue
 #guard out g4 3 (respondToOperation 2 .nack) == .error .multisigUserNotCosigner
-#guard out g4 3 (fun _ => createUtxosInit ⟨"tx9", []⟩) == .error .multisigUserNotCosigner
+#guard out g4 3 (fun _ => createUtxosInit ⟨"tx9", []⟩ 5) == .error .multisigUserNotCosigner
 #guard out g4 3 getAddress == .error .multisigUserNotCosigner
 #guard out g4 3 (issueAsset "rgb:x") == .error .multisigUserNotCosigner
 
@@ -421,7 +456,7 @@ def status2 (acked nacked : List String) (my : Option Bool) : MultisigVotingStat
   == .error (.invalidPsbt "PSBT has no signatures")
 #guard out g4 1 (respondToOperation 2 (.ack (Psbt.sign ⟨"tx8", []⟩ xB).render))
   == .error (.invalidPsbt "PSBT unrelated to operation")
-#guard out g4 1 (respondToOperation 2 (.ack "cHNidP8B")) == .error (.invalidPsbt psbtParseError)
+#guard out g4 1 (respondToOperation 2 (.ack "not a psbt!")) == .error (.invalidPsbt psbtParseError)
 #guard out g4 1 (respondToOperation 9 .nack) == .error (.multisigOperationNotFound 9)
 
 def ackB : Nat → WalletM OperationInfo := respondToOperation 2 (.ack (psbt2.sign xB).render)
@@ -439,7 +474,7 @@ def g5 : Group := step g4 1 ackB
   == .error (.multisigCannotRespondToOperation "already responded")
 
 def g6 : Group := step g5 0 ackA
-def done2 (my : Option Bool) : Operation :=
+def done2 (my : Option Bool) : Multisig.Operation :=
   .completed .sendRgb "tx2" (some details2) (status2 [xA, xB] [] my)
 
 -- A's ACK reaches the threshold: the hub approves, A executes the send and marks it
@@ -468,7 +503,7 @@ def g7 : Group := [1, 2, 3].foldl (fun g i => step g i syncWithHub) g6
 
 /-! ### NACKs: two of three discard -/
 
-def g8 : Group := step g7 0 fun _ => createUtxosInit ⟨"tx3", []⟩
+def g8 : Group := step g7 0 fun _ => createUtxosInit ⟨"tx3", []⟩ 5
 def g9 : Group := step g8 1 (respondToOperation 3 .nack)
 def g10 : Group := step g9 2 (respondToOperation 3 .nack)
 
@@ -569,27 +604,92 @@ def gT1 : Group := step g14 1 (refreshTransfer 2 true)
 #guard out gT1 3 (refreshTransfer 2 true) == .ok .waitingConfirmations
 
 def req : ReceiveRequest :=
-  { invoice := "rgb:inv", expirationTimestamp := 2000, transportEndpoints := ["rpcs://proxy"]
-    seed := "0c0d" }
+  { expirationTimestamp := 2000, transportEndpoints := ["rpcs://proxy"], seed := "0c0d" }
 def gR : Group := step g14 2 (receive true req)
 def gR2 : Group := [0, 1, 3].foldl (fun g i => step g i syncWithHub) gR
 def gR3 : Group := step gR2 2 (failTransfers 3)
+/-- C's witness receive. -/
+def recvC : ReceiveData := (out g14 2 (receive true req)).toOption.getD default
+/-- Where colored address `i` is paid on regtest. -/
+def payTo (i : Nat) : Rgb.Invoice.XChainNet Rgb.Invoice.Beneficiary :=
+  ⟨.bitcoinRegtest, .witnessVout (coloredVout i) none⟩
 
 -- a receive without transport endpoints is refused (no out-of-band exchange)
 #guard out g14 2 (receive true { req with transportEndpoints := [] })
   == .error .unsupportedTransportType
--- C's witness receive takes a colored address from the hub; it is approved at once
-#guard out g14 2 (receive true req) matches .ok ⟨"rgb:inv", "wvout:colored/0", 2000, 3, _, some _⟩
+-- C's witness receive takes the next colored address from the hub (the begins took six); it
+-- is approved at once
+#guard recvC.address == some "colored/6" && recvC.batchTransferIdx == 3
+#guard recvC.recipientId == Rgb.Invoice.XChainNet.showBeneficiary invoiceCodec (payTo 6)
+#guard recvC.publicKey == (ProxyCrypto.SecretKey.mk "0c0d").pk
+-- its invoice pays that address, with the endpoints, the expiration and the operation key
+#guard (Rgb.Lib.Invoice.new invoiceCodec recvC.invoice).map (fun i =>
+    let d := i.invoiceData
+    (d.recipientId, d.transportEndpoints, d.expirationTimestamp, d.publicKey))
+  == .ok (recvC.recipientId, ["rpcs://proxy"], some 2000, some recvC.publicKey)
 -- every wallet imports it as transfer 3, with the same receive data
-#guard out gR 1 syncWithHub
-  matches .ok (some ⟨5, _, .witnessReceiveCompleted ⟨"rgb:inv", _, _, 3, _, _⟩⟩)
+#guard out gR 1 syncWithHub == .ok (some ⟨5, xC, .witnessReceiveCompleted recvC⟩)
 #guard gR2.parties.all (·.status? 3 == some .waitingCounterparty)
 -- C fails it first: A and the watch-only user then fail it on refresh, ready or not
 #guard (gR3.party 2).status? 3 == some .failed
 #guard out gR3 0 (refreshTransfer 3 true) == .ok .failed
 #guard out gR3 3 (refreshTransfer 3 false) == .ok .failed
+-- a sync fails it as well, before reading the next operation
+#guard [0, 3].all fun i => (step gR3 i syncWithHub |>.party i).status? 3 == some .failed
 -- B's acceptance would now be a mismatch: it must fail the transfer
 #guard out gR3 1 (hubAcceptStatus 3) == .ok (some false)
+
+/-! ### Receive data the cosigners import -/
+
+/-- Data of a receive with this invoice, posted by C. -/
+def receiveContent (invoice : String) (secretSeal : Option String := none) : FileContent :=
+  .receive { invoice, expirationTimestamp := 2000, secretSeal, seed := some "0c0d" }
+/-- The files of such a receive. -/
+def receiveFiles (invoice : String) (secretSeal : Option String := none) : List FileMetadata :=
+  [FileMetadata.ofContent .operationData xC (receiveContent invoice secretSeal)]
+/-- A public key other than the operation seed's. -/
+def otherPk : String := (ProxyCrypto.SecretKey.mk "0e0f").pk
+
+-- the invoice and its endpoints are read first, before the seal and the seed
+#guard importReceive true (receiveFiles "rgb:inv") 3
+  == .error (.invalidInvoice "invalid contract ID.")
+#guard importReceive false (receiveFiles "rgb:inv") 3
+  == .error (.invalidInvoice "invalid contract ID.")
+#guard importReceive true (receiveFiles (receiveInvoice (payTo 0) ["ws://proxy"] 2000 otherPk)) 3
+  == .error .unsupportedTransportType
+-- then a blind receive needs its seal
+#guard importReceive false (receiveFiles (receiveInvoice ⟨.bitcoinRegtest,
+    .blindedSeal (blindedUtxo "u")⟩ ["rpcs://proxy"] 2000 otherPk)) 3
+  == .error (.multisigUnexpectedData "secret seal not found")
+-- the recipient id and the public key are the invoice's, whatever the seed
+#guard (importReceive true (receiveFiles (receiveInvoice (payTo 0) ["rpcs://proxy"] 2000 otherPk))
+    3).map (fun d => (d.publicKey, d.address)) == .ok (otherPk, some "colored/0")
+-- a witness receive whose invoice pays a concealed seal (rgb-lib panics)
+#guard importReceive true (receiveFiles (receiveInvoice ⟨.bitcoinRegtest,
+    .blindedSeal (blindedUtxo "u")⟩ ["rpcs://proxy"] 2000 otherPk)) 3
+  == .error (.internal "witness receive invoice pays a concealed seal")
+
+/-- The hub after C posts a witness receive whose invoice does not parse. -/
+def badReceiveHub : Hub :=
+  match g14.hub.postOperation (.cosigner xC) .witnessReceive
+      [(.operationData, receiveContent "rgb:inv")] (some "0c0d") with
+  | .ok (_, h) => h
+  | .error _ => g14.hub
+
+def gI : Group := { g14 with hub := badReceiveHub }
+
+-- it fails before it is marked processed, so every sync stops at it
+#guard out gI 1 syncWithHub == .error (.invalidInvoice "invalid contract ID.")
+#guard (step gI 1 syncWithHub |>.party 1).lastProcessed == 4
+
+/-! ### A send failed before a cosigner processes it -/
+
+/-- A fails the send it executed; B has not processed it yet. -/
+def gF : Group := step g6 0 (failTransfers 2)
+
+-- B's sync executes the send, then its refresh fails it as registered
+#guard out gF 1 syncWithHub == .ok (some ⟨2, xA, done2 (some true)⟩)
+#guard (step gF 1 syncWithHub |>.party 1).status? 2 == some .failed
 
 /-! ### A restored wallet resumes at its backup's sync point -/
 
@@ -613,7 +713,7 @@ def gB : Group := { g14 with parties := g14.parties ++ [restoredB] }
 
 def g1of3 : Group :=
   let hub := Hub.ofKeys { mkeys with thresholdColored := 1, thresholdVanilla := 1 }
-  step (allOnline { g0 with hub }) 0 fun _ => createUtxosInit ⟨"tx1", []⟩
+  step (allOnline { g0 with hub }) 0 fun _ => createUtxosInit ⟨"tx1", []⟩ 1
 
 /-- An ACK of operation 1 signed by `x`. -/
 def ack1 (x : String) : Nat → WalletM OperationInfo :=

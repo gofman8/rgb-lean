@@ -1,4 +1,6 @@
 import Rgb.Lib.Backup
+import Rgb.Lib.ProxyCrypto
+import Rgb.Invoice.Invoice
 
 /-!
 # rgb-lib multisig wallets
@@ -106,9 +108,28 @@ def multisigKey (fp : String) (coin : Nat) (xpub : String) (keychain : Nat) : St
 def trMultiA (nums : String) (threshold : Nat) (keys : List String) : String :=
   s!"tr({nums}/0/*,multi_a({threshold},{",".intercalate keys}))"
 
+/-- A cosigner's key on the colored or the vanilla side (`build_descriptors`): its fingerprint,
+then the side's xpub and its network are checked. -/
+def Cosigner.key (c : Cosigner) (network : BitcoinNetwork) (colored : Bool) : Result String := do
+  if (parseFingerprint? c.masterFingerprint).isNone then
+    throw (.invalidCosigner s!"invalid master_fingerprint '{c.masterFingerprint}'")
+  let side := if colored then "colored" else "vanilla"
+  let xs := if colored then c.accountXpubColored else c.accountXpubVanilla
+  let some x := Xpub.parse? xs | throw (.invalidCosigner s!"invalid {side} xpub '{xs}'")
+  if x.kind != .ofNetwork network then
+    throw (.invalidCosigner s!"{side} xpub '{xs}' is for the wrong network")
+  let keychain := if colored then keychainRgb else c.vanillaKeychain.getD keychainBtc
+  return multisigKey c.masterFingerprint (coinType network colored) x.toString keychain
+
+/-- The keys of every cosigner, colored then vanilla. -/
+def MultisigKeys.keys (k : MultisigKeys) (network : BitcoinNetwork) :
+    Result (List (String × String)) :=
+  k.cosigners.mapM fun c => do return (← c.key network true, ← c.key network false)
+
 /-- Descriptors of multisig keys (`MultisigKeys::build_descriptors`). Every key path claims
-purpose 86, whatever witness version made the xpubs, and repeated keys are not refused;
-the keys of each side are sorted, so every cosigner builds the same descriptors. -/
+purpose 86, whatever witness version made the xpubs, and repeated keys are not refused here
+(`checkNewWallet` refuses them); the keys of each side are sorted, so every cosigner builds the
+same descriptors. -/
 def MultisigKeys.buildDescriptors (k : MultisigKeys) (network : BitcoinNetwork) :
     Result WalletDescriptors := do
   if k.cosigners.isEmpty then throw .noCosignersSupplied
@@ -116,20 +137,7 @@ def MultisigKeys.buildDescriptors (k : MultisigKeys) (network : BitcoinNetwork) 
   if n > maxCosigners then throw .tooManyCosigners
   for t in [k.thresholdColored, k.thresholdVanilla] do
     if t == 0 || t > n then throw (.invalidMultisigThreshold t n)
-  let keyFor (c : Cosigner) (colored : Bool) : Result String := do
-    if (parseFingerprint? c.masterFingerprint).isNone then
-      throw (.invalidCosigner s!"invalid master_fingerprint '{c.masterFingerprint}'")
-    let side := if colored then "colored" else "vanilla"
-    let xs := if colored then c.accountXpubColored else c.accountXpubVanilla
-    let some x := Xpub.parse? xs | throw (.invalidCosigner s!"invalid {side} xpub '{xs}'")
-    if x.kind != .ofNetwork network then
-      throw (.invalidCosigner s!"{side} xpub '{xs}' is for the wrong network")
-    let keychain := if colored then keychainRgb else c.vanillaKeychain.getD keychainBtc
-    return multisigKey c.masterFingerprint (coinType network colored) x.toString keychain
-  let keys ← k.cosigners.mapM fun c => do
-    let kc ← keyFor c true
-    let kv ← keyFor c false
-    return (kc, kv)
+  let keys ← k.keys network
   let sorted (l : List String) := l.mergeSort fun a b => decide (a ≤ b)
   let nums := if network == .mainnet then numsXpubMainnet else numsTpubTestnet
   return { colored := trMultiA nums k.thresholdColored (sorted (keys.map (·.1)))
@@ -140,13 +148,24 @@ def MultisigKeys.buildDescriptors (k : MultisigKeys) (network : BitcoinNetwork) 
 def WalletDescriptors.multisigDirName (d : WalletDescriptors) : String :=
   (Digest.of "sha256" [d.colored ++ "|" ++ d.vanilla]).short
 
-/-- Checks of `MultisigWallet::new` before the shared wallet setup; returns the
-descriptors and the wallet directory name. Addresses come from the hub, so no reuse. -/
+/-- `internal` text of a descriptor that repeats a key: BDK runs miniscript's sanity check
+(`RepeatedPubkeys`) when it creates the wallet. -/
+def repeatedKeysError : String :=
+  "Error from bdk descriptor: Miniscript error: " ++
+    "Miniscript contains repeated pubkeys or pubkeyhashes"
+
+/-- Checks of `MultisigWallet::new`; returns the descriptors and the wallet directory name.
+Addresses come from the hub, so no reuse. BDK refuses a side whose `multi_a` repeats a key
+(`setup_bdk`, after the wallet directory is made): a cosigner listed twice, or two cosigners
+with the same fingerprint and xpub (and vanilla keychain) on a side. -/
 def MultisigKeys.checkNewWallet (k : MultisigKeys) (data : WalletData) :
     Result (WalletDescriptors × String) := do
   if data.addressReuseVanilla || data.addressReuseColoredAuto then
     throw (.unsupportedAddressReuse "multisig wallets don't support it")
   let d ← k.buildDescriptors data.bitcoinNetwork
+  let keys ← k.keys data.bitcoinNetwork
+  let repeats (l : List String) : Bool := l.eraseDups.length != l.length
+  if repeats (keys.map (·.1)) || repeats (keys.map (·.2)) then throw (.internal repeatedKeysError)
   return (d, d.multisigDirName)
 
 namespace Multisig
@@ -239,7 +258,8 @@ namespace Psbt
 /-- PSBT text: `psbt:<txid>`, then `:<key>` per signature. -/
 def render (p : Psbt) : String := ":".intercalate ("psbt" :: p.txid :: p.signers)
 
-/-- Parse PSBT text (`Psbt::from_str`). -/
+/-- Parse PSBT text (`Psbt::from_str`). The model's texts hold `:`, which base64 lacks: any
+other text is refused as text that is not base64 (`psbtParseError`). -/
 def parse? (s : String) : Option Psbt :=
   match s.splitOn ":" with
   | "psbt" :: txid :: signers => if txid.isEmpty then none else some { txid, signers }
@@ -271,11 +291,9 @@ structure BatchTransferData where
 def BatchTransferData.isOperation (d : BatchTransferData) (t : TypeOfTransition) : Bool :=
   !d.transitions.isEmpty && d.transitions.all (· == t)
 
-/-- Operation data of a receive (`ReceiveMetadata`). -/
+/-- Operation data of a receive (`ReceiveMetadata`); its recipient id and key are the invoice's. -/
 structure ReceiveMetadata where
   invoice : String
-  /-- Recipient ID of the invoice. -/
-  recipientId : String
   minConfirmations : Nat := 1
   expirationTimestamp : Nat
   /-- The blinded UTXO of a blind receive. -/
@@ -680,6 +698,8 @@ structure Party where
   token : Option String
   /-- Role learned at `go_online`; `none` while offline. -/
   role : Option UserRole := none
+  /-- The wallet's Bitcoin network. -/
+  network : BitcoinNetwork := .regtest
   /-- The `backup_info` row: backup times and the last processed operation. -/
   backupInfo : Option DbBackupInfo := none
   /-- Derivation index of the colored and the vanilla keychain (`none`: no address). -/
@@ -777,12 +797,57 @@ def unexpected (d : String) : Error := .multisigUnexpectedData d
 
 /-! ### Going online and addresses -/
 
-/-- `go_online` (multisig part): the hub URL, the token and the hub's `major.minor` rgb-lib
-version are checked (`multisigHubService`); the wallet takes its token's role. -/
+/-- `%HH` escapes decoded, one character per byte. -/
+def percentDecode : List Char → List Char
+  | '%' :: a :: b :: rest =>
+    match Hex.digitValue? a, Hex.digitValue? b with
+    | some x, some y => Char.ofNat (16 * x + y) :: percentDecode rest
+    | _, _ => '%' :: percentDecode (a :: b :: rest)
+  | c :: rest => c :: percentDecode rest
+  | [] => []
+
+/-- Whether `go_online` takes a hub URL (`Url::parse`, then an `http` or `https` scheme and a
+host), approximated, not the URL grammar: controls and spaces around it and tabs and newlines
+in it are dropped; the scheme is read in either case; the `/` and `\` after it are skipped; the
+authority runs to `/`, `\`, `?` or `#`; after its last `@`, a host and an optional `:` with a
+port up to 65535. The host is an IPv6 address in brackets, or a nonempty name holding, once
+`%HH` is decoded, no control, space or character a host name forbids (IDNA and IPv4 numbers
+are not checked). -/
+def validHubUrl (url : String) : Bool := Id.run do
+  let cs := url.toList.filter fun c => c != '\t' && c != '\n' && c != '\r'
+  let trim (l : List Char) : List Char := l.dropWhile (·.toNat ≤ 32)
+  let cs := (trim (trim cs).reverse).reverse
+  let scheme := cs.takeWhile (· != ':')
+  let some first := scheme.head? | return false
+  if !first.isAlpha || !scheme.all (fun c => c.isAlphanum || "+-.".contains c) then return false
+  if !["http", "https"].contains (String.ofList scheme).toLower then return false
+  let rest := ((cs.drop (scheme.length + 1)).dropWhile fun c => c == '/' || c == '\\')
+  let authority := rest.takeWhile fun c => !"/\\?#".contains c
+  let hostPort := (authority.reverse.takeWhile (· != '@')).reverse
+  let (hostOk, afterHost) := match hostPort with
+    | '[' :: r =>
+      let inside := r.takeWhile (· != ']')
+      ((Rgb.Invoice.Uri.readV6 inside) == some [] && r.drop inside.length != [],
+        r.drop (inside.length + 1))
+    | l =>
+      let name := l.takeWhile (· != ':')
+      let decoded := percentDecode name
+      (!decoded.isEmpty && decoded.all fun c =>
+          c.toNat > 32 && c.toNat != 127 && !"#%/:<>?@[\\]^|".contains c,
+        l.drop name.length)
+  match afterHost with
+  | [] => return hostOk
+  | ':' :: port =>
+    return hostOk && port.all Char.isDigit &&
+      port.foldl (fun n d => min 65536 (n * 10 + (d.toNat - 48))) 0 ≤ 65535
+  | _ => return false
+
+/-- `go_online` (multisig part): the hub URL (`validHubUrl`), the token and the hub's
+`major.minor` rgb-lib version are checked (`multisigHubService`); the wallet takes its token's
+role. -/
 def goOnline (hubUrl : String) (localVersion : String := "0.3") : WalletM Unit := do
-  let valid := ["http://", "https://"].any fun s =>
-    hubUrl.startsWith s && !((hubUrl.toList.drop s.length).takeWhile (· ≠ '/')).isEmpty
-  if !valid then throw (.multisigHubService "URL must be valid and start with http:// or https://")
+  if !validHubUrl hubUrl then
+    throw (.multisigHubService "URL must be valid and start with http:// or https://")
   let info ← hubRead fun h u => h.info u
   if localVersion != info.rgbLibVersion then
     throw (.multisigHubService ("rgb-lib version mismatch: " ++
@@ -807,14 +872,18 @@ def addressAt (kind : KeychainKind) (i : Nat) : String :=
 
 /-- `get_new_addresses`: the hub reserves `count` indices and returns the first; the
 wallet reveals addresses up to index `first + count` (up to `first + count - 1` when it
-had revealed none) and returns address `first`. -/
-def newAddresses (kind : KeychainKind) (count : Nat) : WalletM String := do
+had revealed none) and returns index `first`. -/
+def newAddressIdx (kind : KeychainKind) (count : Nat) : WalletM Nat := do
   let first ← hub fun h u => h.bumpAddressIndices u count (kind == .internal)
   modifyParty fun p =>
     if kind == .internal then
       { p with vanillaIndex := reveal p.vanillaIndex (first + count - p.vanillaIndex.getD 0) }
     else { p with coloredIndex := reveal p.coloredIndex (first + count - p.coloredIndex.getD 0) }
-  return addressAt kind first
+  return first
+
+/-- `get_new_addresses`, the address of index `first`. -/
+def newAddresses (kind : KeychainKind) (count : Nat) : WalletM String :=
+  addressAt kind <$> newAddressIdx kind count
 
 /-- Address part of `sync_wallet`: each keychain reveals addresses up to the hub's
 current index. -/
@@ -835,6 +904,133 @@ def getAddress (now : Nat) : WalletM String := do
   let a ← newAddresses .internal 1
   modifyParty (·.record now)
   return a
+
+/-! ### Transfer decisions across cosigners -/
+
+/-- `set_hub_accept_status`, before accepting or broadcasting a transfer: a cosigner
+registers its acceptance, and fails (`some false`) when a failure came first. A
+watch-only wallet follows the registered decision and waits (`none`) without one. -/
+def hubAcceptStatus (batchIdx now : Nat) : WalletM (Option Bool) := do
+  let (p, h) ← get
+  if p.role == some .cosigner then
+    match h.setTransferStatus p.user batchIdx true now with
+    | .ok (_, h') => set (p, h'); return some true
+    | .error e =>
+      if e.toError == .multisigTransferStatusMismatch then return some false else throw e.toError
+  else
+    let s ← hubRead fun h u => h.getTransferStatus u batchIdx
+    return s.map (·.accepted)
+
+/-- `get_hub_fail_status`: whether a failure of the transfer is registered. -/
+def hubFailStatus (batchIdx : Nat) : WalletM Bool := do
+  let s ← hubRead fun h u => h.getTransferStatus u batchIdx
+  return s.any (!·.accepted)
+
+/-- `fail_batch_transfer`: a cosigner first registers the failure, which an acceptance
+registered before refuses; a watch-only wallet registers nothing. -/
+def failBatchTransfer (batchIdx now : Nat) : WalletM Unit := do
+  if (← party).role == some .cosigner then
+    let _ ← hub fun h u => h.setTransferStatus u batchIdx false now
+  modifyParty (·.setStatus batchIdx .failed)
+
+/-- The hub part of refreshing a transfer waiting for its counterparty: a registered
+failure fails it; once the counterparty is `ready` (it ACKed, or its consignment came)
+the hub decision moves it on, fails it, or keeps it waiting. Returns the new status. -/
+def refreshTransfer (batchIdx : Nat) (ready : Bool) (now : Nat) : WalletM TransferStatus := do
+  let some t := (← party).transfers.find? (·.idx == batchIdx)
+    | throw (.batchTransferNotFound batchIdx)
+  if t.status != .waitingCounterparty then return t.status
+  if (← hubFailStatus batchIdx) then
+    failBatchTransfer batchIdx now
+    return .failed
+  if !ready then return t.status
+  match ← hubAcceptStatus batchIdx now with
+  | some true =>
+    modifyParty (·.setStatus batchIdx .waitingConfirmations)
+    return .waitingConfirmations
+  | some false =>
+    failBatchTransfer batchIdx now
+    return .failed
+  | none => return t.status
+
+/-- The hub part of the refresh a sync runs (`refresh_impl`): every transfer waiting for its
+counterparty whose failure is registered fails (`get_hub_fail_status`); an error on one
+transfer stops neither the others nor the sync. The rest needs the counterparty and is
+`refreshTransfer`. -/
+def refreshHubFailures (now : Nat) : WalletM Unit := do
+  for t in (← party).transfers do
+    if t.status == .waitingCounterparty then
+      try
+        if ← hubFailStatus t.idx then failBatchTransfer t.idx now
+      catch _ => pure ()
+
+/-- `fail_transfers` for one batch transfer (cosigners only). -/
+def failTransfers (batchIdx now : Nat) : WalletM Unit := do
+  checkOnline
+  checkIsCosigner
+  let some t := (← party).transfers.find? (·.idx == batchIdx)
+    | throw (.batchTransferNotFound batchIdx)
+  if !t.status.isFallible then throw .cannotFailBatchTransfer
+  failBatchTransfer batchIdx now
+  modifyParty (·.record now)
+
+/-! ### Invoices -/
+
+/-- A digest as the group's invoices write it (the model's ids are symbolic): hex of its text. -/
+def digestHex (d : Digest) : String := Hex.ofBytes (Bytes.ofString (d.tag ++ "|" ++ d.data))
+
+/-- The digest of `digestHex` text. -/
+def digestOfHex? (s : String) : Option Digest := do
+  let text ← (Hex.toBytes? s).bind fun b => String.fromUTF8? ⟨b.toArray⟩
+  match text.splitOn "|" with
+  | tag :: rest => if rest.isEmpty then none else some ⟨tag, "|".intercalate rest⟩
+  | [] => none
+
+/-- `pay2vout?` of `invoiceCodec`: `wvout:` and the hex of a 33-byte payload. -/
+def readVout (s : String) : Except String Rgb.Invoice.Pay2Vout :=
+  if !s.startsWith "wvout:" then
+    .error s!"invalid human-readable prefix in {s} (wvout is expected)."
+  else match (Hex.toBytes? (s.drop 6).toString).filter (·.length == 33) with
+    | some b => (Rgb.Invoice.Pay2Vout.ofPayload (·.length == 32) b).mapError (·.message)
+    | none => .error s!"invalid length of identifier {s}."
+
+/-- The codec of the group's invoices: a concealed seal is `utxob:` and the hex of its digest, a
+witness output `wvout:` and the hex of its payload; contract and schema ids are not read; any 32
+bytes are an x-only key. -/
+def invoiceCodec : Rgb.Invoice.IdCodec where
+  contractId? _ := none
+  showContractId c := "rgb:" ++ digestHex c.d
+  schemaId? _ := none
+  showSchemaId sid := digestHex sid.d
+  showSchemaIdFull sid := "rgb:sch:" ++ digestHex sid.d
+  secretSeal? s := if s.startsWith "utxob:" then (digestOfHex? (s.drop 6).toString).map (⟨·⟩)
+    else none
+  showSecretSeal ss := "utxob:" ++ digestHex ss.d
+  pay2vout? := readVout
+  showPay2Vout p := "wvout:" ++ Hex.ofBytes p.toPayload
+  xOnlyValid b := b.length == 32
+
+/-- The witness output paying colored address `i` (symbolic: its taproot key holds `i`). -/
+def coloredVout (i : Nat) : Rgb.Invoice.Pay2Vout := ⟨.tr ⟨Bytes.le i 32⟩⟩
+
+/-- The address of a witness output (`script_address`, symbolic): `colored/i` for a taproot key
+holding `i`, else the hex of its payload. -/
+def voutAddress (p : Rgb.Invoice.Pay2Vout) : String :=
+  match p.payload with
+  | .tr k => addressAt .external (Bytes.leValue k.bytes)
+  | _ => Hex.ofBytes p.toPayload
+
+/-- The concealed seal of a blind receive's UTXO (symbolic). -/
+def blindedUtxo (utxo : String) : SecretSeal := ⟨Digest.of Tag.secretSeal [utxo]⟩
+
+/-- A receive's invoice (`create_receive_data`): the beneficiary, the transports, the expiration
+and the operation key's public key; the model's receives name no asset and ask for no state. -/
+def receiveInvoice (b : Rgb.Invoice.XChainNet Rgb.Invoice.Beneficiary) (endpoints : List String)
+    (expiration : Nat) (pk : String) : String :=
+  let transports := endpoints.filterMap fun e => (Rgb.Invoice.RgbTransport.parse e).toOption
+  let bl := ((Rgb.Invoice.RgbInvoiceBuilder.new b).addTransportsRaw transports).setExpiryTimestamp
+    expiration
+  (bl.setPublicKey ((Hex.toBytes? pk).getD [])).finish.display invoiceCodec
 
 /-! ### Processing operations -/
 
@@ -978,24 +1174,30 @@ def acceptIssuance (files : List FileMetadata) : Result String := do
     | _ => throw (unexpected "media digest mismatch")
   return assetId
 
-/-- Import a receive (`import_receive_data`); the invoice itself is not checked here. -/
-def importReceive (witness : Bool) (files : List FileMetadata) : Result ReceiveMetadata := do
+/-- Import a receive as batch transfer `batchIdx` (`import_receive_data`), in order: its data,
+the invoice (`Invoice::new`) and its transport endpoints, the secret seal of a blind receive or
+the witness output the invoice pays, the seed. The recipient id and the public key returned are
+the invoice's. A witness receive whose invoice pays a concealed seal gives `internal`, where
+rgb-lib panics. -/
+def importReceive (witness : Bool) (files : List FileMetadata) (batchIdx : Nat) :
+    Result ReceiveData := do
   let some f := findFile files .operationData | throw (unexpected "receive data not found")
   let .receive m := f.content | throw (unexpected "invalid receive data")
-  if !witness && m.secretSeal.isNone then throw (unexpected "secret seal not found")
+  let d := (← Invoice.new invoiceCodec m.invoice).invoiceData
+  let _ ← d.transportEndpoints.mapM TransportEndpoint.new
+  let address ← if witness then do
+      let b ← (Rgb.Invoice.XChainNet.parseBeneficiary invoiceCodec d.recipientId).mapError
+        fun _ => Error.invalidRecipientId
+      match b.inner with
+      | .witnessVout p _ => pure (some (voutAddress p))
+      | .blindedSeal _ => throw (.internal "witness receive invoice pays a concealed seal")
+    else do
+      if m.secretSeal.isNone then throw (unexpected "secret seal not found")
+      pure none
   if (m.seed.bind Hex.toBytes?).isNone then throw (unexpected "invalid operation seed")
-  return m
-
-/-- Recipient ID of a witness receive (symbolic: it names the address it pays). -/
-def witnessRecipientId (address : String) : String := "wvout:" ++ address
-
-/-- What a receive returns (`ReceiveData`); the public key derives from the seed. -/
-def receiveData (m : ReceiveMetadata) (batchIdx : Nat) (witness : Bool) : ReceiveData :=
-  { invoice := m.invoice, recipientId := m.recipientId, expirationTimestamp := m.expirationTimestamp
-    batchTransferIdx := batchIdx
-    publicKey := (Digest.of "ed25519:pk" [encode (m.seed.getD "")]).short
-    address := if witness && m.recipientId.startsWith "wvout:" then
-        some (String.ofList (m.recipientId.toList.drop 6)) else none }
+  return { invoice := m.invoice, recipientId := d.recipientId
+           expirationTimestamp := m.expirationTimestamp, batchTransferIdx := batchIdx
+           publicKey := ((d.publicKey.bind Hex.toBytes?).map Hex.ofBytes).getD "", address }
 
 /-- Whether an operation is legacy (`is_legacy_operation`): a send or receive whose
 operation data lacks its operation key. A missing data file is left to the handlers. -/
@@ -1024,24 +1226,28 @@ def processOperation (op : OperationResponse) (now : Nat) : WalletM Operation :=
   | .blindReceive | .witnessReceive =>
     if op.status != .approved then throw (unexpected "unexpected receive status")
     let witness := op.opType == .witnessReceive
-    let m ← liftR (importReceive witness op.files)
-    markOnHub op.idx
     let batchIdx := (← party).nextTransferIdx
+    let d ← liftR (importReceive witness op.files batchIdx)
+    markOnHub op.idx
     modifyParty fun p => (p.addTransfer { idx := batchIdx, incoming := true
                                           status := .waitingCounterparty }).record now (some op.idx)
-    let d := receiveData m batchIdx witness
     return if witness then .witnessReceiveCompleted d else .blindReceiveCompleted d
   | _ => handleOperation op now
 
-/-- `sync_with_hub` (watch-only included): process operation `last + 1`, `last` being the
-sync point. A pending operation stays next and is returned again by every sync; an
-approved or discarded one moves the sync point and empties the `hub_ops` cache. -/
+/-- `sync_with_hub` (watch-only included): refresh the transfers (`refreshHubFailures`), then
+process operation `last + 1`, `last` being the sync point, and refresh again after an approved
+send, inflation, burn or receive. A pending operation stays next and is returned again by every
+sync; an approved or discarded one moves the sync point and empties the `hub_ops` cache. -/
 def syncWithHub (now : Nat) : WalletM (Option OperationInfo) := do
   checkOnline
   syncAddresses
+  refreshHubFailures now
   let next := (← party).lastProcessed + 1
   let some op ← hubRead fun h u => h.getOperation u next | return none
   let operation ← processOperation op now
+  if op.status == .approved &&
+      [.sendRgb, .inflation, .burn, .blindReceive, .witnessReceive].contains op.opType then
+    refreshHubFailures now
   if op.status != .pending then modifyParty fun p => { p with cache := [] }
   modifyParty (·.record now)
   return some { operationIdx := op.idx, initiatorXpub := op.initiator, operation }
@@ -1075,19 +1281,25 @@ def respondToOperation (idx : Nat) (r : RespondToOperation) (now : Nat) :
 
 /-! ### Initiating operations -/
 
-/-- What a `_begin` dry run built: the unsigned PSBT and, for an RGB operation, its
-operation data. -/
+/-- What a `_begin` dry run built: the unsigned PSBT, the operation data of an RGB operation,
+and the colored addresses it took from the hub (`get_output_address`): one per UTXO a
+create-UTXOs tries, one per inflation output, one change address per PSBT an RGB operation
+tries (again on each retry). -/
 structure BeginData where
   psbt : Psbt
   data : Option BatchTransferData := none
+  coloredAddresses : Nat := 0
   deriving DecidableEq, Repr, Inhabited
 
-/-- Common part of the `_init` calls. The `_begin` is a dry run that saves nothing (its
-checks are the singlesig ones, not modelled here); a pending operation on the hub, or
-one this cosigner has not processed, gives `multisigOperationInProgress`. -/
+/-- Common part of the `_init` calls. The `_begin` is a dry run (its checks are the singlesig
+ones, not modelled here) that saves nothing but takes its colored addresses from the hub, one
+call each; they stay taken when the hub then refuses the operation: a pending one, or one this
+cosigner has not processed, gives `multisigOperationInProgress`. -/
 def initOperation (t : OperationType) (b : BeginData) : WalletM InitOperationResult := do
   checkOnline
   checkIsCosigner
+  for _ in List.range b.coloredAddresses do
+    discard <| newAddressIdx .external 1
   let rgbFiles : List (FileType × FileContent) :=
     match t.isRgb, b.data with
     | true, some d => [(.fascia, .fascia b.psbt.txid), (.operationData, .batchTransfer d)]
@@ -1096,12 +1308,12 @@ def initOperation (t : OperationType) (b : BeginData) : WalletM InitOperationRes
   let idx ← hub fun h u => h.postOperation u t (rgbFiles ++ [(.operationPsbt, .psbt b.psbt)]) seed
   return { psbt := b.psbt.render, operationIdx := idx }
 
-/-- `create_utxos_init`. -/
-def createUtxosInit (psbt : Psbt) : WalletM InitOperationResult :=
-  initOperation .createUtxos ⟨psbt, none⟩
-/-- `send_btc_init`. -/
+/-- `create_utxos_init`: its `_begin` takes a colored address per UTXO it tries to create. -/
+def createUtxosInit (psbt : Psbt) (utxos : Nat) : WalletM InitOperationResult :=
+  initOperation .createUtxos { psbt, coloredAddresses := utxos }
+/-- `send_btc_init`: its change address is BDK's, not the hub's. -/
 def sendBtcInit (psbt : Psbt) : WalletM InitOperationResult :=
-  initOperation .sendBtc ⟨psbt, none⟩
+  initOperation .sendBtc { psbt }
 /-- `send_init`; its `_begin` refuses a recipient without transport endpoints
 (`unsupportedTransportType`). -/
 def sendInit (b : BeginData) : WalletM InitOperationResult := initOperation .sendRgb b
@@ -1123,10 +1335,9 @@ def issueAsset (assetId : String) (media : List String := []) (now : Nat) : Wall
       { idx := p.nextTransferIdx, incoming := true, status := .settled }).record now (some idx)
   return assetId
 
-/-- A receive request: what `blind_receive` and `witness_receive` take, and the random
-operation seed. -/
+/-- A receive request: what `blind_receive` and `witness_receive` take (the model's receives
+name no asset and ask for no state), and the random operation seed. -/
 structure ReceiveRequest where
-  invoice : String
   expirationTimestamp : Nat
   transportEndpoints : List String
   minConfirmations : Nat := 1
@@ -1137,15 +1348,24 @@ structure ReceiveRequest where
   deriving DecidableEq, Repr, Inhabited
 
 /-- `blind_receive` and `witness_receive`: no out-of-band exchange; a witness receive takes
-its colored address from the hub. The receive data is posted and approved at once. -/
+its colored address from the hub, then the endpoints are read (`TransportEndpoint::new`; the
+other endpoint checks of a receive are not modelled here). The invoice pays the address or the
+concealed seal of the UTXO on the wallet's network; its data is posted and approved at once. -/
 def receive (witness : Bool) (r : ReceiveRequest) (now : Nat) : WalletM ReceiveData := do
   checkOnline
   checkIsCosigner
   if r.transportEndpoints.isEmpty then throw .unsupportedTransportType
-  let recipientId ← if witness then witnessRecipientId <$> newAddresses .external 1
-    else pure s!"blind:{r.utxo}"
+  let (inner, address) ← if witness then do
+      let i ← newAddressIdx .external 1
+      pure (Rgb.Invoice.Beneficiary.witnessVout (coloredVout i) none, some (addressAt .external i))
+    else pure (.blindedSeal (blindedUtxo r.utxo), none)
+  let _ ← liftR (r.transportEndpoints.mapM TransportEndpoint.new)
+  let beneficiary : Rgb.Invoice.XChainNet Rgb.Invoice.Beneficiary :=
+    ⟨(← party).network.chainNet, inner⟩
+  let pk := (ProxyCrypto.SecretKey.mk r.seed).pk
+  let invoice := receiveInvoice beneficiary r.transportEndpoints r.expirationTimestamp pk
   let m : ReceiveMetadata :=
-    { invoice := r.invoice, recipientId, minConfirmations := r.minConfirmations
+    { invoice, minConfirmations := r.minConfirmations
       expirationTimestamp := r.expirationTimestamp
       secretSeal := if witness then none else some r.utxo, seed := some r.seed }
   let t : OperationType := if witness then .witnessReceive else .blindReceive
@@ -1155,65 +1375,9 @@ def receive (witness : Bool) (r : ReceiveRequest) (now : Nat) : WalletM ReceiveD
   modifyParty fun p =>
     (p.addTransfer { idx := batchIdx, incoming := true, status := .waitingCounterparty }).record
       now (some idx)
-  return receiveData m batchIdx witness
-
-/-! ### Transfer decisions across cosigners -/
-
-/-- `set_hub_accept_status`, before accepting or broadcasting a transfer: a cosigner
-registers its acceptance, and fails (`some false`) when a failure came first. A
-watch-only wallet follows the registered decision and waits (`none`) without one. -/
-def hubAcceptStatus (batchIdx now : Nat) : WalletM (Option Bool) := do
-  let (p, h) ← get
-  if p.role == some .cosigner then
-    match h.setTransferStatus p.user batchIdx true now with
-    | .ok (_, h') => set (p, h'); return some true
-    | .error e =>
-      if e.toError == .multisigTransferStatusMismatch then return some false else throw e.toError
-  else
-    let s ← hubRead fun h u => h.getTransferStatus u batchIdx
-    return s.map (·.accepted)
-
-/-- `get_hub_fail_status`: whether a failure of the transfer is registered. -/
-def hubFailStatus (batchIdx : Nat) : WalletM Bool := do
-  let s ← hubRead fun h u => h.getTransferStatus u batchIdx
-  return s.any (!·.accepted)
-
-/-- `fail_batch_transfer`: a cosigner first registers the failure, which an acceptance
-registered before refuses; a watch-only wallet registers nothing. -/
-def failBatchTransfer (batchIdx now : Nat) : WalletM Unit := do
-  if (← party).role == some .cosigner then
-    let _ ← hub fun h u => h.setTransferStatus u batchIdx false now
-  modifyParty (·.setStatus batchIdx .failed)
-
-/-- The hub part of refreshing a transfer waiting for its counterparty: a registered
-failure fails it; once the counterparty is `ready` (it ACKed, or its consignment came)
-the hub decision moves it on, fails it, or keeps it waiting. Returns the new status. -/
-def refreshTransfer (batchIdx : Nat) (ready : Bool) (now : Nat) : WalletM TransferStatus := do
-  let some t := (← party).transfers.find? (·.idx == batchIdx)
-    | throw (.batchTransferNotFound batchIdx)
-  if t.status != .waitingCounterparty then return t.status
-  if (← hubFailStatus batchIdx) then
-    failBatchTransfer batchIdx now
-    return .failed
-  if !ready then return t.status
-  match ← hubAcceptStatus batchIdx now with
-  | some true =>
-    modifyParty (·.setStatus batchIdx .waitingConfirmations)
-    return .waitingConfirmations
-  | some false =>
-    failBatchTransfer batchIdx now
-    return .failed
-  | none => return t.status
-
-/-- `fail_transfers` for one batch transfer (cosigners only). -/
-def failTransfers (batchIdx now : Nat) : WalletM Unit := do
-  checkOnline
-  checkIsCosigner
-  let some t := (← party).transfers.find? (·.idx == batchIdx)
-    | throw (.batchTransferNotFound batchIdx)
-  if !t.status.isFallible then throw .cannotFailBatchTransfer
-  failBatchTransfer batchIdx now
-  modifyParty (·.record now)
+  return { invoice, recipientId := Rgb.Invoice.XChainNet.showBeneficiary invoiceCodec beneficiary
+           expirationTimestamp := r.expirationTimestamp, batchTransferIdx := batchIdx
+           publicKey := pk, address }
 
 /-! ## A group -/
 

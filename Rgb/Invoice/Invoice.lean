@@ -16,10 +16,12 @@ rgb-lib's invoice layer: the data rgb-lib reads from an invoice, the assignment
 each schema accepts, recipient ids and transport endpoints.
 
 Contract ids, schema ids, concealed seals and witness outputs are written in
-Baid64 with a checksum, and an x-only key must be a point of secp256k1: the
-model computes neither, so the parser and the printer take an `IdCodec` that
-reads and writes these texts. The URI check (RFC 3986) is a check of the
-characters of each part of the URI.
+Baid64. Concealed seals and witness outputs embed a checksum; contract ids and the
+schema ids of an invoice carry none. An x-only key must be a point of secp256k1.
+The model's ids are symbolic and it computes neither, so the parser and the
+printer take an `IdCodec` that reads and writes these texts. The URI check
+(`fluent-uri`) checks the characters of each part of the URI and the grammar of
+its authority.
 -/
 
 namespace Rgb.Invoice
@@ -183,8 +185,8 @@ inductive Beneficiary where
 
 /-! ## Codec of identifiers -/
 
-/-- The texts the model does not compute: Baid64 identifiers (whose checksum is a hash)
-and the secp256k1 check of x-only keys. -/
+/-- The texts the model does not compute: Baid64 identifiers, whose checksum (embedded, or as
+a mnemonic) is a hash, and the secp256k1 check of x-only keys. -/
 structure IdCodec where
   /-- `ContractId::from_str`: Baid64 text, with or without `rgb:`, dashes or checksum. -/
   contractId? : String → Option ContractId
@@ -406,8 +408,16 @@ def isPathChar (c : Char) : Bool := isPchar c || c == '/'
 /-- Query and fragment characters: `pchar`, `/` and `?`. -/
 def isQueryChar (c : Char) : Bool := isPchar c || c == '/' || c == '?'
 
-/-- Authority characters: those of userinfo, host and port. -/
-def isAuthorityChar (c : Char) : Bool := isPchar c || c == '[' || c == ']'
+/-- Userinfo characters (`USERINFO`), which also hold a host and port without `@`:
+unreserved, sub-delims and `:`. -/
+def isUserinfoChar (c : Char) : Bool := isUnreserved c || isSubDelim c || c == ':'
+
+/-- Registered name characters (`REG_NAME`): unreserved and sub-delims. -/
+def isRegNameChar (c : Char) : Bool := isUnreserved c || isSubDelim c
+
+/-- Characters after the `.` of an IPvFuture literal (`IPV_FUTURE`): unreserved, sub-delims
+and `:`; no `%HH` escape. -/
+def isIpvFutureChar (c : Char) : Bool := isUnreserved c || isSubDelim c || c == ':'
 
 /-- Scheme characters after the first letter. -/
 def isSchemeChar (c : Char) : Bool := c.isAlphanum || "+-.".contains c
@@ -418,6 +428,126 @@ def validRun (allowed : Char → Bool) : List Char → Bool
   | '%' :: a :: b :: rest => Hex.isDigit a && Hex.isDigit b && validRun allowed rest
   | '%' :: _ => false
   | c :: rest => allowed c && validRun allowed rest
+
+/-- Read allowed characters and `%HH` escapes as far as they go (`Reader::read`): the rest of
+the input; `none` at a `%` without two hex digits. -/
+def readRun (allowed : Char → Bool) : List Char → Option (List Char)
+  | '%' :: a :: b :: rest => if Hex.isDigit a && Hex.isDigit b then readRun allowed rest else none
+  | '%' :: _ => none
+  | c :: rest => if allowed c then readRun allowed rest else some (c :: rest)
+  | [] => some []
+
+/-- A piece of an IPv6 address (`Seg`). -/
+inductive V6Piece where
+  /-- An optional `:` and one to four hex digits. -/
+  | normal (colon : Bool)
+  /-- `::`. -/
+  | ellipsis
+  /-- An optional `:` and hex digits followed by `.`: where an IPv4 tail may start. -/
+  | maybeV4 (colon : Bool)
+  /-- A `:` followed by neither `:` nor a hex digit. -/
+  | singleColon
+  deriving DecidableEq, Repr
+
+/-- Read an IPv4 octet (`Reader::read_v4_octet`): `0`, or one to three digits up to 255. -/
+def readV4Octet : List Char → Option (List Char)
+  | '0' :: r => some r
+  | cs =>
+    let ds := (cs.take 3).takeWhile Char.isDigit
+    if ds.isEmpty then none
+    else if ds.length == 3 && ds.foldl (fun n d => n * 10 + (d.toNat - 48)) 0 > 255 then none
+    else some (cs.drop ds.length)
+
+/-- Read an IPv4 address (`Reader::read_v4`): four octets joined by `.`. -/
+def readV4 (cs : List Char) : Option (List Char) := do
+  let dotOctet : List Char → Option (List Char)
+    | '.' :: r => readV4Octet r
+    | _ => none
+  dotOctet (← dotOctet (← dotOctet (← readV4Octet cs)))
+
+/-- Read one piece of an IPv6 address (`Reader::read_v6_segment`): the piece, if any, and the
+rest. At the end of the input inside a piece there is none, its digits read; an IPv4 start
+leaves its digits unread. -/
+def readV6Piece (cs : List Char) : Option V6Piece × List Char :=
+  let (colon, cs) := match cs with
+    | ':' :: r => (true, r)
+    | _ => (false, cs)
+  match cs with
+  | [] => (if colon then some .singleColon else none, cs)
+  | first :: rest =>
+    if Hex.isDigit first then
+      let i := 1 + ((rest.take 3).takeWhile Hex.isDigit).length
+      if i == 4 then (some (.normal colon), cs.drop 4)
+      else match cs.drop i with
+        | [] => (none, [])
+        | '.' :: _ => (some (.maybeV4 colon), cs)
+        | r => (some (.normal colon), r)
+    else if !colon then (none, cs)
+    else if first == ':' then (some .ellipsis, rest)
+    else (some .singleColon, cs)
+
+/-- The loop of `Reader::read_v6` from piece `i`, `ell` the place of `::`: the pieces read,
+that place and the rest; `none` for a missing or extra `:`, a second `::` or a bad IPv4
+tail. `fuel` bounds the steps: eight pieces and one `::` at most. -/
+def readV6Pieces : Nat → Nat → Option Nat → List Char → Option (Nat × Option Nat × List Char)
+  | 0, i, ell, cs => some (i, ell, cs)
+  | fuel + 1, i, ell, cs =>
+    if i ≥ 8 then some (i, ell, cs) else
+    match readV6Piece cs with
+    | (some (.normal colon), r) =>
+      if colon == (i == 0 || ell == some i) then none else readV6Pieces fuel (i + 1) ell r
+    | (some .ellipsis, r) => if ell.isSome then none else readV6Pieces fuel i (some i) r
+    | (some (.maybeV4 colon), r) =>
+      if i > 6 || colon == (ell == some i) then none else (readV4 r).map fun r => (i + 2, ell, r)
+    | (some .singleColon, _) => none
+    | (none, r) => some (i, ell, r)
+
+/-- Read an IPv6 address (`Reader::read_v6`): eight pieces, or fewer and one `::` standing for
+at least one; the rest of the input. -/
+def readV6 (cs : List Char) : Option (List Char) := do
+  let (i, ell, r) ← readV6Pieces 10 0 none cs
+  if (i == 8) == ell.isNone then some r else none
+
+/-- Read an IP literal after its `[` (`Reader::read_ip_literal`): an IPv6 address, or `v` or
+`V`, hex digits, `.` and IPvFuture characters; then `]`. The rest of the input. -/
+def readIpLiteral (cs : List Char) : Option (List Char) :=
+  let close : List Char → Option (List Char)
+    | ']' :: r => some r
+    | _ => none
+  match readV6 cs, cs with
+  | some r, _ => close r
+  | none, v :: r =>
+    if v != 'v' && v != 'V' then none else
+    let hex := r.takeWhile Hex.isDigit
+    match r.drop hex.length with
+    | '.' :: r' =>
+      let fut := r'.takeWhile isIpvFutureChar
+      if hex.isEmpty || fut.isEmpty then none else close (r'.drop fut.length)
+    | _ => none
+  | none, [] => none
+
+/-- Skip a port: `:` and any digits (`Reader::read_port`). -/
+def skipPort : List Char → List Char
+  | ':' :: r => r.dropWhile Char.isDigit
+  | cs => cs
+
+/-- Read an authority after `//` (`Parser::parse_from_authority`): userinfo, `@`, a host (an
+IP literal or a registered name) and a port; an IP literal and a port; or userinfo
+characters with at most one `:`, only digits after it. The rest of the input; `none` when
+it does not parse. -/
+def readAuthority (cs : List Char) : Option (List Char) := do
+  let afterUser ← readRun isUserinfoChar cs
+  let taken := cs.take (cs.length - afterUser.length)
+  match afterUser, taken.isEmpty, cs with
+  | '@' :: '[' :: r, _, _ => (readIpLiteral r).map skipPort
+  | '@' :: r, _, _ => (readRun isRegNameChar r).map skipPort
+  | _, true, '[' :: r => (readIpLiteral r).map skipPort
+  | _, true, _ => some cs
+  | _, false, _ =>
+    match (taken.filter (· == ':')).length with
+    | 0 => some afterUser
+    | 1 => if ((taken.dropWhile (· != ':')).drop 1).all Char.isDigit then some afterUser else none
+    | _ => none
 
 /-- Split at the first `c`. -/
 def splitAtFirst (c : Char) (l : List Char) : List Char × Option (List Char) :=
@@ -434,8 +564,8 @@ structure Parts where
   deriving DecidableEq, Repr
 
 /-- Read a URI with a scheme (`Uri::parse`): each part holds only its characters and `%HH`
-escapes; `#` starts the fragment and the first `?` before it the query; after `//` the
-authority runs to the next `/`, its host and port grammar unchecked. -/
+escapes; `#` starts the fragment and the first `?` before it the query; after `//` come an
+authority (`readAuthority`) and a path that is empty or starts with `/`. -/
 def parse (s : String) : Option Parts := do
   let cs := s.toList
   let scheme := cs.takeWhile isSchemeChar
@@ -448,10 +578,11 @@ def parse (s : String) : Option Parts := do
   let (hierPart, query) := splitAtFirst '?' beforeFragment
   if !(fragment.map (validRun isQueryChar)).getD true then none
   if !(query.map (validRun isQueryChar)).getD true then none
-  let (authority, path) := match hierPart with
-    | '/' :: '/' :: rest => (some (rest.takeWhile (· != '/')), rest.dropWhile (· != '/'))
-    | _ => (none, hierPart)
-  if !(authority.map (validRun isAuthorityChar)).getD true then none
+  let (authority, path) ← match hierPart with
+    | '/' :: '/' :: rest =>
+      (readAuthority rest).map fun path => (some (rest.take (rest.length - path.length)), path)
+    | _ => some (none, hierPart)
+  if authority.isSome && !(path.isEmpty || path.head? == some '/') then none
   if !validRun isPathChar path then none
   return ⟨String.ofList scheme, authority.map String.ofList, String.ofList path,
     query.map String.ofList⟩

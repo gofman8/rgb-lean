@@ -333,8 +333,7 @@ def refuseConsignment (w : Wallet) (b : DbBatchTransfer) (tr : DbTransfer) (mode
 sender the answer names, check its hash, keep it (`rcv_signed.tx`) and broadcast it. -/
 def broadcastReceivedTx (w : Wallet) (tr : DbTransfer) (blob : Blob) (hash senderPk : String)
     (recipient : SecretKey) : Net Wallet := do
-  if !isPubkeyHex senderPk then throw (.internal "invalid counterparty pubkey")
-  let p ← Net.ofResult (blob.decryptWith .required (deriveShared recipient senderPk).symKey hash)
+  let p ← Net.ofResult (blob.decryptShared .required recipient senderPk hash)
   -- the model's stand-in for the consensus decoding error
   let some tx := p.tx? | throw (.internal "invalid signed transaction")
   w.modifyFiles fun f =>
@@ -675,10 +674,8 @@ def saveReceivedConsignment (w : Wallet) (b : DbBatchTransfer) (tr : DbTransfer)
     { proxyUrl := url, transferId := tid, senderProxy, senderPubkey := res.senderPk
       consignmentHash := res.consignmentHash, recipientEncryption := tr.recipientEncryption
       batch := res.batch }
-  let key := (deriveShared recipient res.senderPk).symKey
-  let file := if isPubkeyHex res.senderPk then
-      (res.consignment.decryptWith tr.recipientEncryption key res.consignmentHash).toOption
-    else none
+  let file := (res.consignment.decryptShared tr.recipientEncryption recipient res.senderPk
+    res.consignmentHash).toOption
   match file with
   | some p => return .inl (← w.recordReceived tr d p, d, p)
   | none =>
@@ -1040,9 +1037,8 @@ def checkDiscovered (w : Wallet) (first : DbTransfer) (inv : DbInvoice) (url tid
     { proxyUrl := url, transferId := tid, senderProxy := te.endpoint, senderPubkey := res.senderPk
       consignmentHash := res.consignmentHash, recipientEncryption := first.recipientEncryption
       batch := res.batch }
-  guard (isPubkeyHex res.senderPk)
-  let file ← (res.consignment.decryptWith first.recipientEncryption
-    (deriveShared recipient res.senderPk).symKey res.consignmentHash).toOption
+  let file ← (res.consignment.decryptShared first.recipientEncryption recipient res.senderPk
+    res.consignmentHash).toOption
   let c ← file.consignment?
   let schema ← AssetSchema.ofSchemaId? c.schemaId
   guard (w.data.supportedSchemas.contains schema)

@@ -455,6 +455,13 @@ def bobAuth : Wallet × Online × Result Unit :=
   == .error (.proxy "Missing: signature")
 -- it takes one signed with the key the wallet went online with
 #guard (tryReceive bobAuth.1 wAuth [authEndpoint] (some bobAuth.2.1)) matches .ok _
+/-- Bob's receive through the proxy, then the authenticated one without its key. -/
+def failedBoth : Result (Wallet × ReceiveData) × World :=
+  (bob1.receiveStep false none (.fungible 1) exp [endpoint, authEndpoint]
+    (online := some bobO)).exec (wp.withProxy (proxyOf wAuth authUrl))
+-- the second proxy refuses: the receive fails, and the first proxy keeps the reservation
+#guard failedBoth.1.map (·.2.recipientId) == .error (.proxy "Missing: signature")
+#guard (proxyOf failedBoth.2).invoices.size == 1 && (proxyOf failedBoth.2 authUrl).invoices.isEmpty
 def wAR : World := wR.withProxy (proxyOf wAuth authUrl)
 def aliceAuth : Wallet := (alice5.goOnline wAR (proxyAuthKeys := [(authEndpoint, authSeed)])).1
 /-- A send to Bob's invoice with the authenticated proxy as sender proxy. -/
