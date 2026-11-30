@@ -35,19 +35,16 @@ instance : Encode Outpoint := ⟨fun o => encField (encode o.txid ++ encode o.vo
 inductive Script where
   /-- Segwit v0 key hash output of a wallet key (`wpkh`). -/
   | p2wpkh (key : String)
-  /-- Segwit v0 script hash output (`wsh`), used by multisig wallets. -/
-  | p2wsh (script : String)
   /-- Taproot output; `outputKey` is the tweaked key that appears on chain. -/
   | p2tr (outputKey : Digest)
   /-- `OP_RETURN` output; `data` is the pushed payload, if any. -/
   | opReturn (data : Option Digest)
-  /-- Any other script (an external address). -/
+  /-- Any other script: an external address, whose address type the model does not keep. -/
   | other (s : String)
   deriving DecidableEq, Ord, Hashable, Inhabited, Repr
 
 instance : Encode Script := ⟨fun
   | .p2wpkh k => "W" ++ encode k
-  | .p2wsh s => "H" ++ encode s
   | .p2tr k => "T" ++ encode k
   | .opReturn d => "R" ++ encode d
   | .other s => "O" ++ encode s⟩
@@ -94,6 +91,11 @@ def spends (tx : Tx) (o : Outpoint) : Bool := tx.inputs.any (·.prevout == o)
 def outputAt? (tx : Tx) (vout : UInt32) : Option TxOut := tx.outputs[vout.toNat]?
 
 def totalOut (tx : Tx) : Nat := (tx.outputs.map (·.value.toNat)).sum
+
+/-- Virtual size in the model's fixed size formula: 11 + 58 per input + 43 per output. -/
+def vsizeOf (inputs outputs : Nat) : Nat := 11 + 58 * inputs + 43 * outputs
+
+def vsize (tx : Tx) : Nat := vsizeOf tx.inputs.length tx.outputs.length
 
 /-- Two transactions conflict when they spend a common outpoint. -/
 def conflicts (a b : Tx) : Bool := a.inputs.any fun i => b.spends i.prevout

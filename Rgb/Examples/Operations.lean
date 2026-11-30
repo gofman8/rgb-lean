@@ -4,7 +4,8 @@ import Rgb.Schemas.Numbers
 /-!
 # Operation and bundle scenarios
 
-Checks of ids, seal concealment and bundles on hand-built operations.
+Checks of ids, seal concealment, bundles, type numbers and signatures on hand-built
+operations.
 -/
 
 namespace Rgb.Examples.Ops
@@ -79,5 +80,56 @@ def chained : Transition :=
 -- known transitions are sorted so that a parent precedes its child
 #guard ((TransitionBundle.ofTransitions [chained, transfer]).sortKnown.knownTransitions.map (·.opid))
   == [transfer.id, chained.id]
+
+/-- A third transition of the bundle, spending another genesis output. -/
+def other : Transition :=
+  { contractId := cid, transitionType := tsTransfer, inputs := [⟨genesis.id, osAsset, 1⟩]
+    assignments :=
+      OrdMap.ofList [(osAsset, .fungible [(.revealed (GraphSeal.witnessVout 3 6), ⟨1⟩)])] }
+
+def opidsOf (b : TransitionBundle) : List OpId := b.knownTransitions.map (·.opid)
+def bundle3 : TransitionBundle := TransitionBundle.ofTransitions [chained, other, transfer]
+/-- The bundle knowing only `ts`. -/
+def knowing (ts : List Transition) : TransitionBundle :=
+  { bundle3 with knownTransitions := ts.map fun t => ⟨t.id, t⟩ }
+
+-- the sort is depth first: the parents of a transition go right before it
+#guard opidsOf bundle3.sortKnown == [transfer.id, chained.id, other.id]
+-- revealing the parent of a known transition sorts again; revealing another one appends it
+#guard ((knowing [chained, other]).revealTransition transfer).map (opidsOf ·.1)
+  == .ok [transfer.id, chained.id, other.id]
+#guard ((knowing [chained, transfer]).revealTransition other).map (opidsOf ·.1)
+  == .ok [chained.id, transfer.id, other.id]
+
+-- global state, metadata and transition types show in hex, assignment types in decimal
+#guard (toString gsNominal, toString msBeforeBlock, toString tsTransfer, toString osAsset)
+  == ("0x07D0", "0x03EB", "0x2710", "4000")
+
+-- a signature verifies under its signer's key only, also for two names whose 64-bit hashes
+-- collide
+def sigA : Signature := Signature.sign "d979ef8c2873e673" transfer.id.d
+#guard (Digest.of "secp256k1:pk" [encode "d979ef8c2873e673"]).fingerprint
+  == (Digest.of "secp256k1:pk" [encode "ff12095340efacb7"]).fingerprint
+#guard sigA.verify (pubkeyOf "d979ef8c2873e673") transfer.id.d
+#guard !sigA.verify (pubkeyOf "ff12095340efacb7") transfer.id.d
+#guard !sigA.verify (pubkeyOf "d979ef8c2873e673") chained.id.d
+-- a key whose name the public key cannot hold signs nothing
+def longName : String := String.ofList (List.replicate (maxSignerLen + 1) 'k')
+#guard !(Signature.sign longName transfer.id.d).verify (pubkeyOf longName) transfer.id.d
+
+/-- Two ids with the same 32-bit text. -/
+def idA : Digest := ⟨Tag.operation, "c202881"⟩
+def idB : Digest := ⟨Tag.operation, "c874990"⟩
+def linking (d : Digest) : Genesis :=
+  { genesis with globals := genesis.globals.insert gsLinkedFromContract [⟨.contractId d⟩] }
+
+-- a value holding an id commits to the whole id, not to its text
+#guard idA.short == idB.short && idA != idB
+#guard encode (StrictValue.contractId idA) != encode (StrictValue.contractId idB)
+#guard (linking idA).id != (linking idB).id
+
+-- the genesis id commits to the seal closing strategy, after the chain net (`BaseCommitment`)
+#guard (genesis.id.d.data.splitOn (encode genesis.chainNet ++ encode genesis.sealClosingStrategy ++
+  metadataCommit genesis.metadata)).length == 2
 
 end Rgb.Examples.Ops

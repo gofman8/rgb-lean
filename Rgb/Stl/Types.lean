@@ -71,7 +71,7 @@ structure Details where
   s : String
   deriving DecidableEq, Hashable, Repr, Inhabited
 
-def Details.valid (d : Details) : Bool := 1 ≤ utf8Len d.s && utf8Len d.s ≤ 255
+def Details.valid (d : Details) : Bool := 1 ≤ utf8Len d.s && utf8Len d.s ≤ Bound.u8
 
 /-- Decimal precision of an amount: 10^n atoms make one unit, n = 0..18. -/
 inductive Precision where
@@ -100,7 +100,7 @@ structure RicardianContract where
   text : String
   deriving DecidableEq, Hashable, Repr, Inhabited
 
-def RicardianContract.valid (r : RicardianContract) : Bool := utf8Len r.text ≤ 65535
+def RicardianContract.valid (r : RicardianContract) : Bool := utf8Len r.text ≤ Bound.u16
 
 /-- Media type `type/subtype; charset=...`; each name: a lowercase letter, then
 lowercase letters, digits or `!#$&-^_.+`; 1 to 64 chars. -/
@@ -139,7 +139,7 @@ structure EmbeddedMedia where
   data : Bytes
   deriving DecidableEq, Hashable, Repr, Inhabited
 
-def EmbeddedMedia.valid (m : EmbeddedMedia) : Bool := m.ty.valid && m.data.length ≤ 65535
+def EmbeddedMedia.valid (m : EmbeddedMedia) : Bool := m.ty.valid && m.data.length ≤ Bound.u16
 
 /-- Proof that an output holds reserves backing the asset. -/
 structure ProofOfReserves where
@@ -147,7 +147,7 @@ structure ProofOfReserves where
   proof : Bytes
   deriving DecidableEq, Hashable, Repr, Inhabited
 
-def ProofOfReserves.valid (p : ProofOfReserves) : Bool := p.proof.length ≤ 65535
+def ProofOfReserves.valid (p : ProofOfReserves) : Bool := p.proof.length ≤ Bound.u16
 
 /-- Asset spec of fungible contracts: ticker, name, details and precision. -/
 structure AssetSpec where
@@ -252,5 +252,43 @@ structure BurnMeta where
 structure IssueMeta where
   reserves : List ProofOfReserves
   deriving DecidableEq, Hashable, Repr, Inhabited
+
+/-! ## Encodings: a value commits to each of its fields -/
+
+/-- Field encodings in order, length-prefixed. -/
+def encFields (parts : List String) : String := encField (String.join parts)
+
+instance : Encode Ticker := ⟨fun t => encode t.s⟩
+instance : Encode UnicodeTicker := ⟨fun t => encode t.s⟩
+instance : Encode Article := ⟨fun a => encode a.s⟩
+instance : Encode Name := ⟨fun n => encode n.s⟩
+instance : Encode Details := ⟨fun d => encode d.s⟩
+instance : Encode Precision := ⟨fun p => encode p.decimals⟩
+instance : Encode RicardianContract := ⟨fun r => encode r.text⟩
+instance : Encode MediaType :=
+  ⟨fun m => encFields [encode m.ty, encode m.subtype, encode m.charset]⟩
+instance : Encode Attachment := ⟨fun a => encFields [encode a.ty, encode a.digest]⟩
+instance : Encode ContractTerms := ⟨fun t => encFields [encode t.text, encode t.media]⟩
+instance : Encode EmbeddedMedia := ⟨fun m => encFields [encode m.ty, encode m.data]⟩
+instance : Encode ProofOfReserves := ⟨fun p => encFields [encode p.utxo, encode p.proof]⟩
+instance : Encode AssetSpec :=
+  ⟨fun s => encFields [encode s.ticker, encode s.name, encode s.details, encode s.precision]⟩
+instance : Encode ContractSpec :=
+  ⟨fun s => encFields [encode s.article, encode s.name, encode s.details, encode s.precision]⟩
+instance : Encode TokenIndex := ⟨fun i => encode i.v⟩
+instance : Encode TokenData := ⟨fun t => encFields [encode t.index, encode t.ticker,
+  encode t.name, encode t.details, encode t.preview, encode t.media, encode t.attachments,
+  encode t.reserves]⟩
+instance : Encode RejectListUrl := ⟨fun u => encode u.s⟩
+instance : Encode EvmAddress := ⟨fun a => encode a.bytes⟩
+instance : Encode EvmContract := ⟨fun c => encFields [encode c.chainId, encode c.address]⟩
+instance : Encode BridgeLocation := ⟨fun | .evm c => encFields [encode (0 : Nat), encode c]⟩
+instance : Encode RejectListLocation := ⟨fun
+  | .url u => encFields [encode (0 : Nat), encode u]
+  | .evm c => encFields [encode (1 : Nat), encode c]⟩
+instance : Encode BlockNumber := ⟨fun b => encode b.v⟩
+instance : Encode BurnReason := ⟨fun r => encode r.bytes⟩
+instance : Encode BurnMeta := ⟨fun m => encode m.burnProofs⟩
+instance : Encode IssueMeta := ⟨fun m => encode m.reserves⟩
 
 end Rgb

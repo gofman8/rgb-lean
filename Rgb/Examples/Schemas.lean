@@ -5,7 +5,7 @@ import Rgb.Ops.Witness
 # Schema scenarios
 
 The rules of each standard schema, checked on small histories: what its scripts
-accept and the error code of each refusal.
+accept and the error code of each refusal; what a schema id commits to.
 -/
 
 namespace Rgb.Examples.SchemaScenarios
@@ -208,5 +208,18 @@ def signedBy (k : String) : Transition := { pfaMove with signature := some (Sign
 #guard bfaBurnLib.byteLen == 46
 -- every standard schema's rules are consistent
 #guard all.all fun r => (SchemaRules.make r.schema r.scripts).toOption.isSome
+
+/-! ## Schema ids -/
+
+/-- The NIA schema with the occurrence of its genesis asset assignments written as `o`. -/
+def niaWith (o : Occurrences) : Schema :=
+  { nia with genesis := { nia.genesis with assignments := OrdMap.ofList [(osAsset, o)] } }
+
+-- an occurrence commits as its (min, max) pair, whichever form names it
+#guard (niaWith (.range 1 65535)).schemaId == nia.schemaId
+#guard [Occurrences.exactly 1, .onceOrUpTo 1, .range 1 1].all fun o =>
+  (niaWith o).schemaId == (niaWith .once).schemaId
+#guard (niaWith (.noneOrUpTo 65535)).schemaId == (niaWith .noneOrMore).schemaId
+#guard (niaWith .noneOrMore).schemaId != nia.schemaId
 
 end Rgb.Examples.SchemaScenarios

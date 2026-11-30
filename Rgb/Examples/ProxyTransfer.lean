@@ -16,11 +16,11 @@ releases the transaction to him and he broadcasts it. Alice's refresh reads his 
 completes her send. Both settle once a block confirms the transaction. Then a batch released on
 its last ACK, a witness receive and the destinations of a payment, address reuse, NACKs, the
 sender proxy retention grace, the checks of a send, unreachable, draining and authenticated
-proxies, a reusable invoice, expiration, revocation, forged downloads, spam and copies sent to a
-reusable invoice, a sender proxy that cannot be trusted, a released send near its invoice
-expiration, ending a send and its refused posts, a download kept after a failed refresh, answers
-already on the sender proxy, a receiver without encryption, unsafe history through the proxy,
-legacy transfers and an expired reusable invoice.
+proxies, a reusable invoice, expiration, revocation, a fee rate the node refuses, forged
+downloads, spam and copies sent to a reusable invoice, a sender proxy that cannot be trusted, a
+released send near its invoice expiration, ending a send and its refused posts, a download kept
+after a failed refresh, answers already on the sender proxy, a receiver without encryption,
+unsafe history through the proxy, legacy transfers and an expired reusable invoice.
 -/
 
 namespace Rgb.Examples.ProxyTransferScenario
@@ -570,6 +570,26 @@ def tooLate : Wallet × World × Result Bool := aliceP.failTransfers bobRef.2.1 
 #guard tooLate.2.2 == .error .cannotFailBatchTransfer
 -- what the refresh did stays
 #guard statusOf tooLate.1 sendIdx == some .waitingConfirmations
+
+/-! ## A fee rate the node refuses -/
+
+/-- The world of Bob's invoice, with a node that refuses fee rates above 2 sat/vB. -/
+def wF : World := { wR with chain := { wR.chain with maxFeeRate := 2 } }
+def begunF : Wallet × PendingOp :=
+  (alice5.sendBegin wF aliceO [(usdt, [toBobP])] false 3 1 opExp (some endpoint)).toOption.get!
+def endedF : Wallet × World × List (String × Consignment) := aliceEnd begunF wF
+def feeFailure : RefreshedTransfer :=
+  ⟨none, some (reprStr (Error.maxFeeExceeded (toString begunF.2.txid)))⟩
+def bobF : Refreshed := refreshed bobR endedF.2.1 bobO
+def aliceF : Refreshed := refreshed endedF.1 bobF.2.1 aliceO
+-- Bob's ACK releases the transaction and the node refuses his broadcast; Alice reads the ACK
+-- and the node refuses hers too: both refreshes report `maxFeeExceeded`
+#guard reported bobF inv1.batchTransferIdx == some feeFailure
+#guard reported aliceF (batchOf endedF.1 begunF.2.txid) == some feeFailure
+#guard (aliceF.2.1.chain.findTx? begunF.2.txid).isNone
+-- the transaction was released to Bob: Alice cannot fail the send
+#guard (aliceF.1.failTransfers aliceF.2.1 aliceO (some (batchOf endedF.1 begunF.2.txid))).2.2
+  == .error .cannotFailBatchTransfer
 
 /-! ## Downloads that are not what was announced -/
 

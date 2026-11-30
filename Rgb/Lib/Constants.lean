@@ -1,3 +1,5 @@
+import Rgb.Core.Collections
+
 /-!
 # rgb-lib constants
 
@@ -30,7 +32,7 @@ def udaFixedIndex : Nat := 0
 /-- Prefix of asset ids. -/
 def assetIdPrefix : String := "rgb:"
 /-- Most allocations of one asset a UTXO can hold and still be spent (bundle input map bound). -/
-def maxUtxoAssetAllocations : Nat := 65535
+def maxUtxoAssetAllocations : Nat := Bound.u16
 /-- Largest contract file `import_contract` accepts (16 MiB). -/
 def maxContractSize : Nat := 16 * 1024 * 1024
 /-- Default number of UTXOs `create_utxos` makes. -/

@@ -34,9 +34,25 @@ def TapScript.leafHash : TapScript → Digest
   | .tapret c n => Digest.of Tag.tapLeaf ["tapret", encode c, encode n]
   | .other s => Digest.of Tag.tapLeaf ["script", encode s]
 
+/-- The number the model reads a tap node hash as: its fingerprint through the `fmix64`
+finalizer of MurmurHash3, so a change anywhere in the digest, a nonce included, moves it. -/
+def tapNodeKey (d : Digest) : UInt64 :=
+  let h := d.fingerprint
+  let h := (h ^^^ (h >>> 33)) * 0xff51afd7ed558ccd
+  let h := (h ^^^ (h >>> 33)) * 0xc4ceb9fe1a85ec53
+  h ^^^ (h >>> 33)
+
+/-- Consensus order of tap node hashes (their bytes compared in order): by `tapNodeKey`, then
+by the digests. -/
+def tapNodeLe (a b : Digest) : Bool :=
+  match compare (tapNodeKey a) (tapNodeKey b) with
+  | .lt => true
+  | .gt => false
+  | .eq => compare a b != .gt
+
 /-- BIP-341 branch: the two child hashes are sorted. -/
 def tapBranch (a b : Digest) : Digest :=
-  if compare a b != .gt then Digest.of Tag.tapBranch [encode a, encode b]
+  if tapNodeLe a b then Digest.of Tag.tapBranch [encode a, encode b]
   else Digest.of Tag.tapBranch [encode b, encode a]
 
 /-- Taproot output key of an internal key and an optional script tree root. -/
@@ -62,12 +78,13 @@ def noCommitment : TapretNodePartner → Bool
   | .rightLeaf (.tapret _ _) => false
   | _ => true
 
-/-- The commitment leaf is placed first in consensus order (`check_ordering`). -/
+/-- The partner is on its side of the commitment leaf in consensus order (`check_ordering`):
+a left node at or before the leaf, a right leaf or branch at or after it. -/
 def ordered (p : TapretNodePartner) (leaf : Digest) : Bool :=
   match p with
-  | .leftNode h => compare h leaf != .gt
-  | .rightLeaf s => compare leaf s.leafHash != .gt
-  | .rightBranch l r => compare leaf (tapBranch l r) != .gt
+  | .leftNode h => tapNodeLe h leaf
+  | .rightLeaf s => tapNodeLe leaf s.leafHash
+  | .rightBranch l r => tapNodeLe leaf (tapBranch l r)
 
 end TapretNodePartner
 
@@ -152,8 +169,8 @@ def tapretScript (internalKey : String) (commitment : Digest) (nonce : UInt8 := 
 
 /-! ## SPV proofs -/
 
-/-- Inclusion of a transaction in the block at a height (`SpvProof`): position
-and at most 32 sibling hashes. -/
+/-- Inclusion of a transaction in the block at a height (`SpvProof`): position and sibling
+hashes. Decoding bounds the hashes to 32 and the height to at least 1; the model does not. -/
 structure SpvProof where
   blockHeight : Nat
   pos : Nat

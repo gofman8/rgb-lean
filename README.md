@@ -32,22 +32,26 @@ Lean `4.36.0` (see `lean-toolchain`), core library only. CI runs the same script
 RGB names objects by tagged hashes. The model keeps the tag and a canonical
 encoding of the committed data in place of the hash (`Rgb.Core.Digest`): two
 ids are equal exactly when the committed data is equal, which models a
-collision-resistant hash without an axiom. A signature records its signing key
-and message and verifies for that key's public key. Hiding (a concealed seal
-does not reveal its outpoint) is assumed, not modelled. Where RGB reads a hash as
-a number (MPC leaf positions), the model reads 64 bits of the digest.
+collision-resistant hash without an axiom. A value that holds an id commits to
+the whole id. A signature records its signing key and message and verifies for
+that key's public key; secret keys are names of at most 31 bytes, which the
+public key holds whole. Hiding (a concealed seal does not reveal its outpoint) is
+assumed, not modelled. Where RGB reads a hash as a number (MPC leaf positions, the
+order of tap nodes), the model reads a 64-bit hash of the digest (built on
+`Digest.fingerprint`). The text of an id shows 32 bits of that hash; the wallet
+layer keys assets by these texts.
 
 ## What is modelled
 
 | Area | Modules | Content |
 |---|---|---|
 | Core | `Core.Digest`, `Core.Collections`, `Core.Hex` | tagged commitments, ordered maps and sets, confinement bounds, hex text |
-| Bitcoin | `Bitcoin.Tx`, `Bitcoin.Chain`, `Bitcoin.Merkle` | transactions, outpoints, chain networks; a chain with mempool, blocks, confirmations, reorgs; block merkle trees |
+| Bitcoin | `Bitcoin.Tx`, `Bitcoin.Chain`, `Bitcoin.Merkle` | transactions, outpoints, chain networks; a chain with mempool, blocks, confirmations, reorgs and the rules it relays by (double spends, duplicate inputs, fee rates); block merkle trees |
 | Seals | `Consensus.Seal` | genesis and graph seals, witness-output seals, concealment, seal closing |
 | Operations | `Consensus.Ids`, `Consensus.Operation`, `Consensus.Bundle` | genesis, transitions, assignments, global state, metadata, operation ids, transition bundles |
 | Schemas | `Consensus.Schema`, `Consensus.Occurrences`, `Schemas.Numbers`, `Schemas.Standard` | schema structure, occurrences; NIA, CFA, UDA, IFA, BFA and PFA with their AluVM scripts written out instruction by instruction |
 | VM | `Consensus.Vm` | an interpreter of the RGB opcodes (`svs`, `sas`, `sps`, `ldg`, `ldc`, `ldm`, `vts`, `plc`, ...) and the AluVM base instructions the scripts use; error codes from `a8[0]`; bridge lock claims |
-| Commitments | `Commit.Mpc`, `Commit.Dbc` | multi-protocol commitment trees and proofs; opret and tapret commitments; anchors; SPV proofs |
+| Commitments | `Commit.Mpc`, `Commit.Dbc` | multi-protocol commitment trees, proofs and the merkle blocks witnesses keep; opret and tapret commitments; anchors; SPV proofs |
 | Validation | `Consensus.Validation`, `Consensus.Resolver` | both validation phases with every failure and warning; witness resolvers |
 | Standard types | `Stl.Types`, `Stl.Value` | ticker, name, details, precision, terms, token data, EVM and bridge types, with their bounds |
 | Containers and stash | `Ops.State`, `Ops.Consignment`, `Ops.Psbt`, `Ops.Witness`, `Ops.Stock` | consignments, fascia; RGB data in a PSBT (transitions, consumer maps, opret host) and its commit; the stash: import, acceptance, composition, visibility, reorg (in)validation |
@@ -59,7 +63,8 @@ a number (MPC leaf positions), the model reads 64 bits of the digest.
 
 ## Bounds at a glance
 
-The code holds each bound once; this table only points to them.
+The size-class maxima live in `Bound` (`Core.Collections`); this table points to
+the modules that state each bound.
 
 | Bound | Value | Where |
 |---|---|---|
@@ -69,14 +74,15 @@ The code holds each bound once; this table only points to them.
 | a structured value, a metadata value | at most 65 535 bytes | `Consensus.Operation` |
 | issuer identity | 1 to 4 096 printable ASCII chars | `Consensus.Operation` |
 | fungible amounts | `u64`, every output at least 1 | `Consensus.Vm` |
-| MPC tree depth / proof path / cofactor attempts | 3 to 31 / at most 31 / 500 | `Commit.Mpc` |
-| SPV proof path | at most 32 | `Commit.Dbc` |
+| MPC tree depth / cofactor attempts per depth | 0 to 31, built from 3 by default / 500 | `Commit.Mpc` |
 | ticker / unicode ticker (BFA) / name / details | 1–8 / 1–8 chars / 1–40 / 1–255 bytes | `Stl.Types` |
 | precision / attachments of a token / reject list URL | 0–18 / at most 20 / 1–8 000 | `Stl.Types` |
 | allocations per UTXO | `min(max_allocations_per_utxo, 65 535)` | `Lib.Objects` |
 | transport endpoints of a receive or recipient | at most 3 | `Lib.Constants` |
 | invoice and operation expiration | at most 10 years ahead; an operation at least 300 s ahead and 600 s before the earliest invoice it pays | `Lib.Constants`, `Lib.Send` |
 | fee rate | at least 1 sat/vB, `rate × 250` fits `u64` | `Lib.Vanilla` |
+| outputs of a transaction | at most 21 million bitcoin together | `Bitcoin.Chain` |
+| fee rate of a relayed transaction | at least the mempool's minimum (none by default); through `sendrawtransaction` at most `maxfeerate` (10 000 sat/vB by default) | `Bitcoin.Chain` |
 | fee estimation target | 1 to 1 008 blocks | `Lib.Contracts` |
 | imported contract | at most 16 MiB | `Lib.Constants` |
 | reject list | at most 100 000 entries, 7 900 000 bytes | `Lib.RejectList` |
@@ -87,17 +93,22 @@ The code holds each bound once; this table only points to them.
 
 ## Scenarios (`Rgb/Examples`)
 
-- `Chain`: broadcast, double spend, mining, rollback; merkle branches.
-- `Operations`: operation ids, concealment, bundles, ordering inside a bundle.
-- `Commitments`: MPC trees for five contracts, opret and tapret, SPV proofs.
+- `Chain`: broadcast, double spend, duplicate inputs, output and fee limits, mining,
+  rollback; merkle branches.
+- `Operations`: operation ids, concealment, bundles, ordering inside a bundle,
+  type numbers as text, signatures.
+- `Commitments`: MPC trees for five contracts and their merkle blocks, opret and
+  tapret (partners on either side), SPV proofs.
 - `Validation`: an NIA transfer and every way consensus refuses one.
 - `Schemas`: IFA inflation, burn and link; UDA fractions; BFA mints and their
-  bridge claims; PFA signatures; script offsets as in rgb-schemas.
-- `Stock`: stashes through a transfer and a reorganisation.
+  bridge claims; PFA signatures; script offsets as in rgb-schemas; schema ids.
+- `Stock`: stashes through a transfer and a reorganisation; seal witnesses that
+  do not merge; the SPV proofs a stash stores, keeps or drops; stored and
+  composed bundle order.
 - `Wallet`, `Transfer`, `Operations2`: two rgb-lib wallets: setup, issuance,
   blind and witness receives, sends, donations, out-of-band exchange, refresh,
   settlement, balances, inflate, burn, link and their listing, failing and
-  deleting transfers.
+  deleting transfers; vanilla transactions ended twice; fee rates a node refuses.
 - `SafeHeight`: a payment settled with zero confirmations and forwarded at once;
   the next receiver waits for the history to be mined; listings; the
   consistency check of `go_online`.
@@ -108,11 +119,11 @@ The code holds each bound once; this table only points to them.
   released on its last ACK, a witness receive and the destinations of a payment,
   address reuse, NACKs, the sender proxy retention grace, the checks of a send,
   unreachable, draining and authenticated proxies, a reusable invoice,
-  expiration, revocation with `ack.clean`, forged downloads, spam and copies sent
-  to a reusable invoice, a sender proxy that cannot be trusted, a released send
-  near its invoice expiration, refused posts, a download kept after a failed
-  refresh, a receiver without encryption, unsafe history through the proxy,
-  legacy transfers, an expired reusable invoice.
+  expiration, revocation with `ack.clean`, a fee rate the node refuses, forged
+  downloads, spam and copies sent to a reusable invoice, a sender proxy that
+  cannot be trusted, a released send near its invoice expiration, refused posts,
+  a download kept after a failed refresh, a receiver without encryption, unsafe
+  history through the proxy, legacy transfers, an expired reusable invoice.
 - `Mint`: a BFA issuance with several mint rights; the checks of a mint begin
   (last mint right, the bounds on the block the lock is included before, no
   EVM RPC URL); a mint whose lock is not recorded yet; the receiver checking the
@@ -130,7 +141,8 @@ The code holds each bound once; this table only points to them.
   the builder, the assignment each schema accepts.
 - `NoWallet`: mint lock statuses, claims on the wrong chain, safe heights,
   reject-listed outputs from URL and EVM lists, BFA mints with a confirmed,
-  pending or expired lock, inspection, SPV proof filling.
+  pending or expired lock, inspection (a fascia without its entropy, type
+  numbers, linked contracts), SPV proof filling.
 
 ## Theorems (`Rgb/Properties`, `Rgb/Lib/StateMachine`)
 
@@ -141,8 +153,10 @@ The code holds each bound once; this table only points to them.
   fix the output/input sums; outputs are never zero;
 - the transfer status machine: final statuses have no exit, `initiated` is never
   refreshed, settlement only by refresh from a status that saw the transaction;
-- the bundle id depends on the input map only; a passing opret or tapret
-  verification puts the commitment in the first `OP_RETURN` or taproot output;
+- the bundle id depends on the input map only; a passing opret verification puts
+  the commitment in the first `OP_RETURN` output, a passing tapret one in the
+  first taproot output (seal closing also requires that output to be the first
+  output of either kind);
 - fee-rate bounds, wallet creation rules, allocation predicates;
 - mint lock statuses, and the blocks a mint begin accepts for its lock.
 
@@ -152,7 +166,11 @@ The code holds each bound once; this table only points to them.
   witnesses, and signing returns the unsigned transaction.
 - Strict types are represented by the standard types themselves; a value
   conforms to a semantic type when it is of that type and within its bounds.
-- Fees use a fixed size formula; dust limits are those of the output type.
+- Fees use a fixed size formula; dust limits are those of the output type, and an
+  external address gets the P2WPKH limit.
+- Bounds that RGB applies only when decoding are not checked: an MPC proof path
+  of at most 31 hashes, a `u16` cofactor and a `u32` position; an SPV proof path
+  of at most 32 hashes, a block height of at least 1 and a `u32` position.
 - A send spends all state of the asset on its selected UTXOs.
 - A received witness counts as a donation when it is already on chain.
 - A proxy answers every call at once; a call to a URL where no proxy answers

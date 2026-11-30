@@ -30,6 +30,48 @@ structure WitnessBundle where
 
 def WitnessBundle.witnessId (w : WitnessBundle) : Txid := w.tx.txid
 
+/-! ## Encodings: what a consignment holds, revealed seals and signatures included -/
+
+instance : Encode GraphSeal :=
+  ⟨fun s => encFields [encode s.txptr, encode s.vout, encode s.blinding]⟩
+instance : Encode GenesisSeal :=
+  ⟨fun s => encFields [encode s.txid, encode s.vout, encode s.blinding]⟩
+instance {σ : Type} [Encode σ] : Encode (BuilderSeal σ) := ⟨fun
+  | .revealed s => "R" ++ encode s
+  | .concealed c => "C" ++ encode c⟩
+instance {σ : Type} [Encode σ] : Encode (TypedAssigns σ) := ⟨fun
+  | .declarative l => "V" ++ encode l
+  | .fungible l => "F" ++ encode l
+  | .structured l => "D" ++ encode l⟩
+instance : Encode Signature := ⟨fun s => encFields [encode s.signer, encode s.msg]⟩
+instance : Encode Genesis := ⟨fun g => encFields [encode g.ffv, encode g.schemaId,
+  encode g.timestamp, encode g.issuer.s, encode g.chainNet, encode g.sealClosingStrategy,
+  encode g.metadata, encode g.globals, encode g.assignments]⟩
+instance : Encode Transition := ⟨fun t => encFields [encode t.ffv, encode t.contractId,
+  encode t.nonce, encode t.transitionType, encode t.metadata, encode t.globals, encode t.inputs,
+  encode t.assignments, encode t.signature]⟩
+instance : Encode KnownTransition :=
+  ⟨fun kt => encFields [encode kt.opid, encode kt.transition]⟩
+instance : Encode TransitionBundle :=
+  ⟨fun b => encFields [encode b.inputMap, encode b.knownTransitions]⟩
+instance : Encode Mpc.MerkleProof :=
+  ⟨fun p => encFields [encode p.pos, encode p.cofactor, encode p.path]⟩
+instance : Encode TapScript := ⟨fun
+  | .tapret c n => "T" ++ encFields [encode c, encode n]
+  | .other s => "O" ++ encode s⟩
+instance : Encode TapretNodePartner := ⟨fun
+  | .leftNode h => "L" ++ encode h
+  | .rightLeaf s => "R" ++ encode s
+  | .rightBranch l r => "B" ++ encFields [encode l, encode r]⟩
+instance : Encode DbcProof := ⟨fun
+  | .tapret p => "T" ++ encFields [encode p.internalKey, encode p.partner, encode p.nonce]
+  | .opret => "O"⟩
+instance : Encode Anchor := ⟨fun a => encFields [encode a.mpcProof, encode a.dbcProof]⟩
+instance : Encode SpvProof :=
+  ⟨fun p => encFields [encode p.blockHeight, encode p.pos, encode p.merkle]⟩
+instance : Encode WitnessBundle := ⟨fun w =>
+  encFields [encode w.tx, encode w.spvProof, encode w.anchor, encode w.bundle]⟩
+
 /-- Consignment format version (`ConsignmentVer`): only V1 decodes. -/
 inductive ConsignmentVer where
   | v1
@@ -48,10 +90,10 @@ namespace Consignment
 def contractId (c : Consignment) : ContractId := c.genesis.contractId
 def schemaId (c : Consignment) : SchemaId := c.genesis.schemaId
 
-/-- Consignment id: version, type, contract, genesis and every witness bundle. -/
+/-- Consignment id: type, contract, genesis and every witness bundle, all they hold. -/
 def consignmentId (c : Consignment) : Digest :=
-  Digest.of consignmentTag [encode c.transfer, encode c.contractId, reprStr c.genesis,
-    encode (c.bundles.map fun b => reprStr b)]
+  Digest.of consignmentTag [encode c.transfer, encode c.contractId, encode c.genesis,
+    encode c.bundles]
 
 def toConsensusInput (c : Consignment) : ConsensusInput :=
   ⟨c.genesis, c.bundles.map fun w => (w.bundle, w.anchor, w.tx, w.spvProof)⟩
@@ -149,15 +191,13 @@ def Consignment.validateWithClaims (c : Consignment) (expectTransfer : Bool) (ru
 
 /-! ## Fascia and seal witnesses -/
 
-/-- A witness as the stash keeps it (`SealWitness`): the transaction, the whole
-MPC tree it commits to, the DBC proof and an optional SPV proof. -/
+/-- A witness as the stash keeps it (`SealWitness`): the transaction, what it knows of
+the MPC tree it commits to, the DBC proof and an optional SPV proof. -/
 structure SealWitness where
   tx : Tx
-  mpcTree : Mpc.MerkleTree
+  mpcBlock : Mpc.MerkleBlock
   dbcProof : DbcProof
   spvProof : Option SpvProof := none
-  /-- MPC proofs of contracts known without the whole tree (from consignments). -/
-  proofs : List (ContractId × Mpc.MerkleProof) := []
   deriving DecidableEq, Repr, Inhabited
 
 /-- What a completed PSBT exports for the stash (`Fascia`): the seal witness and
@@ -169,11 +209,9 @@ structure Fascia where
 
 def Fascia.witnessId (f : Fascia) : Txid := f.sealWitness.tx.txid
 
-/-- Anchor of one contract's bundle in a seal witness (`to_merkle_proof`): a known
-proof of the contract, or one taken from the whole tree. -/
+/-- Anchor of one contract's bundle in a seal witness: the proof of its revealed leaf
+(`to_merkle_proof`) with the DBC proof. -/
 def SealWitness.anchor? (w : SealWitness) (cid : ContractId) : Option Anchor :=
-  match w.proofs.find? (·.1 == cid) with
-  | some (_, p) => some ⟨p, w.dbcProof⟩
-  | none => (w.mpcTree.proof? cid).map fun p => ⟨p, w.dbcProof⟩
+  (w.mpcBlock.proof? cid).map fun p => ⟨p, w.dbcProof⟩
 
 end Rgb

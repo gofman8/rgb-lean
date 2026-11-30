@@ -87,7 +87,8 @@ def setOpretHost (p : RgbPsbt) : RgbPsbt :=
                      transitions := p.transitions }
 
 /-- One bundle per contract: its consumer map as input map, its known transitions
-parents first (`rgb_bundles`). -/
+parents first (`rgb_bundles`), sorted depth first from the spenders in input-map order
+(rgb-psbt-utils starts from them in hash-map order). -/
 def bundles (p : RgbPsbt) : Except PsbtError (List (ContractId × TransitionBundle)) := do
   let mut out : List (ContractId × TransitionBundle) := []
   for (c, cons) in p.consumers do
@@ -112,7 +113,8 @@ def commit (p : RgbPsbt) : Except PsbtError (RgbPsbt × Fascia) := do
   let msgs := OrdMap.ofList (bs.map fun (c, b) => (c, b.bundleId))
   let tree ← (Mpc.MerkleTree.tryCommit msgs (p.mpcEntropy.getD 0)).mapError .mpc
   let tx := p.tx.withOpretCommitment tree.commitment
-  return ({ p with tx, committed := true }, ⟨⟨tx, tree, .opret, none, []⟩, OrdMap.ofList bs⟩)
+  let witness : SealWitness := ⟨tx, .ofTree tree, .opret, none⟩
+  return ({ p with tx, committed := true }, ⟨witness, OrdMap.ofList bs⟩)
 
 end RgbPsbt
 

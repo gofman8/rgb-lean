@@ -10,13 +10,16 @@ leaves hold entropy. A contract's proof is its leaf position, the cofactor and
 the sibling hashes up to the root; the commitment hashes the depth, the cofactor
 and the root.
 
-The model reads the position from the low 64 bits of the id (`Digest.fingerprint`)
-in place of the id's 256-bit little-endian value.
+The model reads the position from a 64-bit FNV-1a hash of the id
+(`Digest.fingerprint`) in place of the id's 256-bit little-endian value.
+
+A witness keeps a `MerkleBlock`: the commitment and the leaves it reveals. A block
+of a whole tree knows the entropy of its free leaves; one built from a proof does not.
 -/
 
 namespace Rgb.Mpc
 
-/-- Smallest tree depth (`MPC_MINIMAL_DEPTH`). -/
+/-- Smallest depth a tree is built with by default (`MPC_MINIMAL_DEPTH`). -/
 def minimalDepth : Nat := 3
 /-- Cofactors tried per depth (`COFACTOR_ATTEMPTS`). -/
 def cofactorAttempts : Nat := 500
@@ -68,7 +71,8 @@ def rootFromPath (leaf : Digest) (pos : Nat) (path : List Digest) : Digest :=
 def commitment (depth cofactor : Nat) (root : Digest) : Digest :=
   Digest.of Tag.mpcCommitment [encode depth, encode cofactor, encode root]
 
-/-- A contract's proof of inclusion (`MerkleProof`): path of at most 31 hashes. -/
+/-- A contract's proof of inclusion (`MerkleProof`): leaf position, cofactor and path;
+decoding bounds the path to 31 hashes, which the model does not check. -/
 structure MerkleProof where
   pos : Nat
   cofactor : Nat
@@ -154,5 +158,42 @@ def tryCommit (messages : OrdMap ContractId BundleId) (entropy : UInt64)
   go (maxDepth + 2) minDepth 1
 
 end MerkleTree
+
+/-- What a witness keeps of an MPC tree (`MerkleBlock`): the commitment, the revealed leaves
+with their proofs, and the entropy of the free leaves when it is known. -/
+structure MerkleBlock where
+  commitment : Digest
+  leaves : List (ContractId × BundleId × MerkleProof) := []
+  entropy : Option UInt64 := none
+  deriving DecidableEq, Repr, Inhabited
+
+/-- Blocks of different commitments do not merge (`MergeError::UnrelatedBlocks`). -/
+structure UnrelatedBlocks where
+  base : Digest
+  merged : Digest
+  deriving DecidableEq, Repr
+
+namespace MerkleBlock
+
+/-- The block of a whole tree (`From<MerkleTree>`): every leaf revealed, the entropy known. -/
+def ofTree (t : MerkleTree) : MerkleBlock :=
+  let leaves := t.messages.toList.filterMap fun (p, m) => (t.proof? p).map (p, m, ·)
+  { commitment := t.commitment, leaves, entropy := some t.entropy }
+
+/-- The block one proof reveals (`MerkleBlock::with`): its leaf, and no entropy. -/
+def ofProof (pr : MerkleProof) (p : ContractId) (m : BundleId) : Except InvalidProof MerkleBlock :=
+  (pr.convolve p m).map fun c => { commitment := c, leaves := [(p, m, pr)] }
+
+/-- Join what two blocks of one commitment reveal (`merge_reveal`); the entropy stays the
+base's. -/
+def merge (a b : MerkleBlock) : Except UnrelatedBlocks MerkleBlock :=
+  if a.commitment != b.commitment then .error ⟨a.commitment, b.commitment⟩
+  else .ok { a with leaves := a.leaves ++ b.leaves.filter fun l => !(a.leaves.any (·.1 == l.1)) }
+
+/-- The proof of a revealed leaf (`to_merkle_proof`). -/
+def proof? (b : MerkleBlock) (p : ContractId) : Option MerkleProof :=
+  (b.leaves.find? (·.1 == p)).map (·.2.2)
+
+end MerkleBlock
 
 end Rgb.Mpc

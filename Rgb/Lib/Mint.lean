@@ -115,7 +115,7 @@ def mintEndStep (w : Wallet) (txid : Txid) : Net (Wallet × OperationResult) := 
   let some b := w.db.batchByTxid? txid false | throw (.internal "missing batch transfer")
   let w ← w.broadcastOp b.idx
   let info := { w.db.backupInfo with lastOperationTimestamp := world.now }
-  let entropy := (op.fascia.map (·.sealWitness.mpcTree.entropy)).getD 0
+  let entropy := (op.fascia.bind (·.sealWitness.mpcBlock.entropy)).getD 0
   return ({ w with db := { w.db with backupInfo := info } }, ⟨txid, b.idx, entropy⟩)
 
 /-- `mint_end`: a lock not confirmed yet gives `mintLockNotFound` and leaves the mint initiated;

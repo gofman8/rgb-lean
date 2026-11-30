@@ -127,9 +127,8 @@ def assetRowOf (schema : AssetSchema) (g : Genesis) (now : Nat) (circulating : O
     | some (.rejectListUrl u), _ => some (.url u)
     | _, some (.rejectListLocation l) => some l
     | _, _ => none
-  -- the model commits a linked contract as its asset id's text
   let linkedFromContract := match glob Schemas.gsLinkedFromContract with
-    | some (.contractId d) => some d.data
+    | some (.contractId d) => some (linkedContractText d)
     | _ => none
   { idx := 0, id := toString g.contractId, schema, addedAt := now
     name := (spec.map (·.name.s)).getD

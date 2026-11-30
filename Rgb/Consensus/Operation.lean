@@ -121,9 +121,16 @@ inductive SealClosingStrategy where
   | firstOpretOrTapret
   deriving DecidableEq, Ord, Hashable, Repr, Inhabited
 
-/-- Compressed public key (33 bytes) of a named secret key. -/
+instance : Encode SealClosingStrategy := ⟨fun | .firstOpretOrTapret => encode (0 : Nat)⟩
+
+/-- Longest name of a secret key, in UTF-8 bytes: the public key holds the whole name. -/
+def maxSignerLen : Nat := 31
+
+/-- Compressed public key (33 bytes) of a named secret key: `0x02`, the name's length, its
+bytes and zero padding, so distinct names of at most `maxSignerLen` bytes have distinct keys. -/
 def pubkeyOf (signer : String) : Bytes :=
-  0x02 :: Bytes.le (Digest.of "secp256k1:pk" [encode signer]).fingerprint.toNat 32
+  let b := Bytes.ofString signer
+  0x02 :: b.length.toUInt8 :: (b ++ List.replicate maxSignerLen 0).take maxSignerLen
 
 /-- A 64-byte compact ECDSA signature attached to a transition; not part of its
 id. The model keeps the signing key's name and the signed digest. -/
@@ -135,9 +142,11 @@ structure Signature where
 /-- Sign a digest with a named key. -/
 def Signature.sign (signer : String) (msg : Digest) : Signature := ⟨signer, msg⟩
 
-/-- ECDSA verification: the signature is by the key of `pubkey`, over `msg`. -/
+/-- ECDSA verification: the signature is by the key of `pubkey`, over `msg`; a key whose name
+the public key cannot hold signs nothing. -/
 def Signature.verify (sig : Signature) (pubkey : Bytes) (msg : Digest) : Bool :=
-  pubkeyOf sig.signer == pubkey && sig.msg == msg
+  (Bytes.ofString sig.signer).length ≤ maxSignerLen && pubkeyOf sig.signer == pubkey &&
+    sig.msg == msg
 
 structure Genesis where
   ffv : Ffv := {}
@@ -168,10 +177,10 @@ structure Transition where
 
 The id commits to: version, nonce, type (for genesis: schema id, timestamp,
 issuer, chain net and closing strategy; for a transition: contract id and
-transition type), and the merkle roots of metadata, global state, inputs and
-assignments. An assignment commits to its type, its state and its *concealed*
-seal, so concealing or revealing a seal never changes the id. The signature is
-not committed. -/
+transition type), the strict hash of the metadata, and the merkle roots of global
+state, inputs and assignments. An assignment commits to its type, its state and its
+*concealed* seal, so concealing or revealing a seal never changes the id. The
+signature is not committed. -/
 
 /-- Commitment leaf of an assignment: type, state and concealed seal. -/
 def assignmentLeaves {σ : Type} [SealKind σ] (a : Assignments σ) : List String :=
@@ -188,8 +197,8 @@ def Genesis.id (g : Genesis) : OpId :=
   ⟨Digest.of Tag.operation
     [encode g.ffv, encode (0xFFFFFFFFFFFFFFFF : UInt64), "G",
       encode g.schemaId, encode g.timestamp, encode g.issuer.s, encode g.chainNet,
-      metadataCommit g.metadata, encode (globalLeaves g.globals), encode ([] : List String),
-      encode (assignmentLeaves g.assignments)]⟩
+      encode g.sealClosingStrategy, metadataCommit g.metadata, encode (globalLeaves g.globals),
+      encode ([] : List String), encode (assignmentLeaves g.assignments)]⟩
 
 def Genesis.contractId (g : Genesis) : ContractId := ⟨g.id.d⟩
 

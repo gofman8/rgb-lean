@@ -450,6 +450,39 @@ def inspectNiaFascia (entropy : Option UInt64) (maxBundles : Nat := 4)
     4 .regtest
   == .error (.rgbInspection
     s!"fascia witness ID {niaW.witnessId} does not match PSBT TXID {(mkTx [utxoB] []).txid}")
+-- a fascia whose MPC block does not carry its entropy is inspected only with the entropy given;
+-- a wrong one is caught by the commitment it gives
+def noEntropy : FasciaFile :=
+  let w := niaFascia.sealWitness
+  .file 2000 (some { niaFascia with sealWitness := { w with mpcBlock.entropy := none } }) false
+#guard inspectNiaFascia none 4 noEntropy == .error (.rgbInspection
+  ("the MPC commitment of the fascia doesn't carry the entropy it was built with, " ++
+    "which then has to be given"))
+#guard (inspectNiaFascia (some 5) 4 noEntropy).map (·.txid) == .ok niaTxid
+#guard match inspectNiaFascia (some 6) 4 noEntropy with
+  | .error (.rgbInspection d) => d.startsWith s!"witness {psbtTx.txid} doesn't commit to "
+  | _ => false
+
+-- type numbers in inspection errors: global state, metadata and transition types in hex
+def ctxG : String := s!"genesis of contract {niaCid}"
+def noNominal : Genesis := { niaGenesis with globals := niaGenesis.globals.erase gsNominal }
+#guard (genesisInfo niaCid .nia noNominal).map (·.name)
+  == .error (.rgbInspection s!"{ctxG}: missing 0x07D0 global")
+#guard transitionGlobal "ctx" gsTicker ⟨.amount 1⟩
+  == .error (.rgbInspection "ctx: unknown global state type: 0x0BC3")
+#guard transitionMetadata "ctx" ⟨7⟩ ⟨.amount 1⟩
+  == .error (.rgbInspection "ctx: unknown metadata type: 0x0007")
+#guard (transitionInfo niaCid none { niaTransfer with transitionType := ⟨2⟩ } .bitcoinRegtest
+    niaW.witnessId [] none).map (·.opid)
+  == .error (.rgbInspection s!"bundle for contract {niaCid}: unknown transition type: 0x0002")
+-- a linked contract shows as the asset id the wallet committed
+#guard transitionGlobal "ctx" gsLinkedToContract ⟨linkedContractValue "rgb:abc"⟩
+  == .ok (.linkedToContract "rgb:abc")
+def linkedGlobals : GlobalState :=
+  (niaGenesis.globals.insert gsMaxSupply [⟨.amount 1000⟩]).insert gsLinkedFromContract
+    [⟨linkedContractValue "rgb:abc"⟩]
+#guard (genesisInfo niaCid .ifa { niaGenesis with globals := linkedGlobals }).map
+  (·.linkedFromContract) == .ok (some "rgb:abc")
 
 /-! ## SPV proofs -/
 

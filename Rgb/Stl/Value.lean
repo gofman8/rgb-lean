@@ -117,12 +117,12 @@ def wellFormed : StrictValue → Bool
   | burnReason v => v.valid
   | article v => v.valid
   | attachmentType _ n => 1 ≤ n.length && n.length ≤ 20 && n.toList.all Charset.isAsciiPrintable
-  | burnMeta v => v.burnProofs.all ProofOfReserves.valid && v.burnProofs.length ≤ 65535
-  | issueMeta v => v.reserves.all ProofOfReserves.valid && v.reserves.length ≤ 65535
+  | burnMeta v => v.burnProofs.all ProofOfReserves.valid && v.burnProofs.length ≤ Bound.u16
+  | issueMeta v => v.reserves.all ProofOfReserves.valid && v.reserves.length ≤ Bound.u16
   | bytes32 b => b.length == 32
   | pubkey b => b.length == 33
   | signature b => b.length == 64
-  | raw _ b => b.length ≤ 65535
+  | raw _ b => b.length ≤ Bound.u16
   | _ => true
 
 /-- The value decodes as `sem`: the strict-type check of structured state. -/
@@ -144,7 +144,22 @@ def toBytes : StrictValue → Bytes
   | bytes32 b => b
   | v => Bytes.ofString (reprStr v)
 
-instance : Encode StrictValue := ⟨fun v => encode (reprStr v)⟩
+/-- A value commits to its type and every field: ids inside it commit whole (`encode`). -/
+instance : Encode StrictValue := ⟨fun v =>
+  let t (n : Nat) (parts : List String) : String := encFields (encode n :: parts)
+  match v with
+  | assetSpec v => t 0 [encode v] | contractSpec v => t 1 [encode v]
+  | contractTerms v => t 2 [encode v] | amount v => t 3 [encode v] | details v => t 4 [encode v]
+  | name v => t 5 [encode v] | ticker v => t 6 [encode v] | unicodeTicker v => t 7 [encode v]
+  | precision v => t 8 [encode v] | tokenData v => t 9 [encode v] | tokenIndex v => t 10 [encode v]
+  | allocation i f => t 11 [encode i, encode f] | rejectListUrl v => t 12 [encode v]
+  | rejectListLocation v => t 13 [encode v] | bridgeLocation v => t 14 [encode v]
+  | evmContract v => t 15 [encode v] | blockNumber v => t 16 [encode v]
+  | burnReason v => t 17 [encode v] | burnMeta v => t 18 [encode v] | issueMeta v => t 19 [encode v]
+  | opId v => t 20 [encode v] | contractId v => t 21 [encode v] | article v => t 22 [encode v]
+  | attachmentType i n => t 23 [encode i, encode n] | bytes32 v => t 24 [encode v]
+  | pubkey v => t 25 [encode v] | signature v => t 26 [encode v]
+  | raw s b => t 27 [encode s, encode b]⟩
 
 end StrictValue
 

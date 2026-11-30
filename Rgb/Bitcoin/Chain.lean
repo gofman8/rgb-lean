@@ -37,6 +37,9 @@ structure Block where
   txs : List Tx
   deriving Repr, Inhabited
 
+/-- Most sats there can be (`MAX_MONEY`): 21 million bitcoin. -/
+def maxMoney : Nat := 21000000 * 100000000
+
 /-- Why the chain refuses a transaction. -/
 inductive BroadcastError where
   | missingInput (o : Outpoint)
@@ -44,7 +47,15 @@ inductive BroadcastError where
   | conflictInMempool (o : Outpoint)
   | noInputs
   | noOutputs
+  /-- The outputs hold more than `maxMoney` together. -/
+  | outputsTooLarge (total : Nat)
+  /-- The transaction spends an outpoint twice. -/
+  | duplicateInput (o : Outpoint)
   | valueExceedsInputs (inputs outputs : Nat)
+  /-- The fee is below the mempool's minimum for the size ("min relay fee not met"). -/
+  | minFeeNotMet (fee minFee : Nat)
+  /-- The fee is above what a broadcast accepts for the size ("max-fee-exceeded"). -/
+  | maxFeeExceeded (fee maxFee : Nat)
   deriving DecidableEq, Repr
 
 structure Chain where
@@ -52,6 +63,10 @@ structure Chain where
   mempool : List Tx := []
   /-- Time of the next block. -/
   clock : Int := 1700000000
+  /-- Lowest fee rate the mempool accepts, in sat/vB; 0 accepts any. -/
+  minFeeRate : Nat := 0
+  /-- Highest fee rate a broadcast accepts, in sat/vB (`maxfeerate` of `sendrawtransaction`). -/
+  maxFeeRate : Nat := 10000
   deriving Repr, Inhabited
 
 namespace Chain
@@ -93,10 +108,19 @@ def spender? (c : Chain) (o : Outpoint) : Option Tx := c.allTxs.find? (·.spends
 
 def isUnspent (c : Chain) (o : Outpoint) : Bool := (c.output? o).isSome && (c.spender? o).isNone
 
-/-- Add a transaction to the mempool, refusing double spends. -/
+/-- Sats of the known outputs a transaction spends. -/
+def inputValue (c : Chain) (tx : Tx) : Nat :=
+  ((tx.inputs.filterMap fun i => c.output? i.prevout).map (·.value.toNat)).sum
+
+/-- Add a transaction to the mempool: some inputs and outputs, at most `maxMoney` out, no
+outpoint spent twice, every input unspent (no double spend), no more out than in, and the fee
+at the mempool's minimum. -/
 def broadcast (c : Chain) (tx : Tx) : Except BroadcastError Chain := do
   if tx.inputs.isEmpty then throw .noInputs
   if tx.outputs.isEmpty then throw .noOutputs
+  if tx.totalOut > maxMoney then throw (.outputsTooLarge tx.totalOut)
+  let prevouts := tx.inputs.map (·.prevout)
+  if let some o := prevouts.find? (prevouts.count · > 1) then throw (.duplicateInput o)
   let mut inValue := 0
   for i in tx.inputs do
     match c.output? i.prevout with
@@ -106,7 +130,18 @@ def broadcast (c : Chain) (tx : Tx) : Except BroadcastError Chain := do
       if (c.mempool.find? (·.spends i.prevout)).isSome then throw (.conflictInMempool i.prevout)
       if (c.spender? i.prevout).isSome then throw (.inputSpent i.prevout)
   if tx.totalOut > inValue then throw (.valueExceedsInputs inValue tx.totalOut)
+  let minFee := c.minFeeRate * tx.vsize
+  if inValue - tx.totalOut < minFee then throw (.minFeeNotMet (inValue - tx.totalOut) minFee)
   return { c with mempool := c.mempool ++ [tx] }
+
+/-- Broadcast through a node (`sendrawtransaction`): the mempool's rules, then a fee of at most
+`maxFeeRate` for the size. -/
+def sendRaw (c : Chain) (tx : Tx) : Except BroadcastError Chain := do
+  let c' ← c.broadcast tx
+  let fee := c.inputValue tx - tx.totalOut
+  let maxFee := c.maxFeeRate * tx.vsize
+  if fee > maxFee then throw (.maxFeeExceeded fee maxFee)
+  return c'
 
 /-- Mine the whole mempool into a new block. -/
 def mine (c : Chain) : Chain :=

@@ -682,7 +682,7 @@ def transitionGlobal (ctx : String) (t : GlobalStateType) (v : RevealedData) :
     | _ => invalid "burnReason"
   else if t == Schemas.gsLinkedToContract then
     match v.v with
-    | .contractId d => .ok (.linkedToContract (toString (ContractId.mk d)))
+    | .contractId d => .ok (.linkedToContract (linkedContractText d))
     | _ => invalid "linkedToContract"
   else .error (.rgbInspection s!"{ctx}: unknown global state type: {t}")
 
@@ -861,7 +861,7 @@ def genesisInfo (cid : ContractId) (schema : AssetSchema) (g : Genesis) :
   return { chainNet := g.chainNet.prefix_, timestamp := g.timestamp, issuer := g.issuer.s, name
            ticker, details, precision := precision.decimals
            issuedSupply := issuedSupply.map (·.toNat), maxSupply := maxSupply.map (·.toNat)
-           linkedFromContract := linkedFrom.map fun d => toString (ContractId.mk d)
+           linkedFromContract := linkedFrom.map linkedContractText
            bridgeLocation := bridge, rejectList, media, outputs }
 
 /-- `consignment_inspection`: inputs resolve from genesis or from a transition listed under its
@@ -974,8 +974,7 @@ def fasciaInspection (tx : Tx) (f : Fascia) (entropy : Option UInt64) (maxBundle
   for (cid, b) in f.bundles.toList do
     ops := ops ++ [← bundleInfo cid none chainNet b tx true false (fun _ => none) (fun _ => none)]
   let messages := OrdMap.ofList (f.bundles.toList.map fun (cid, b) => (cid, b.bundleId))
-  let carried : Option UInt64 := some f.sealWitness.mpcTree.entropy
-  let e ← match entropy, carried with
+  let e ← match entropy, f.sealWitness.mpcBlock.entropy with
     | some g, some c =>
       if g != c then
         throw (.rgbInspection (s!"the MPC commitment of the fascia was built with entropy {c}, " ++

@@ -42,10 +42,13 @@ def minValue : Occurrences → Nat
 
 def maxValue : Occurrences → Nat
   | once | noneOrOnce => 1
-  | noneOrMore | onceOrMore => 65535
+  | noneOrMore | onceOrMore => Bound.u16
   | noneOrUpTo m | onceOrUpTo m => m.toNat
   | exactly n => n.toNat
   | range _ b => b.toNat
+
+/-- The `(min, max)` pair as a range, the form an occurrence is encoded in. -/
+def asRange (o : Occurrences) : Occurrences := .range o.minValue.toUInt16 o.maxValue.toUInt16
 
 /-- Accept `count` items (`Occurrences::check`). -/
 def check (o : Occurrences) (count : Nat) : Except OccurrencesMismatch Unit :=
@@ -59,8 +62,8 @@ def ofRange (min max : UInt16) : Except OccurrencesError Occurrences :=
   else .ok <|
     if min == 0 && max == 1 then noneOrOnce
     else if min == 1 && max == 1 then once
-    else if min == 0 && max == 65535 then noneOrMore
-    else if min == 1 && max == 65535 then onceOrMore
+    else if min == 0 && max.toNat == Bound.u16 then noneOrMore
+    else if min == 1 && max.toNat == Bound.u16 then onceOrMore
     else if min == 0 then noneOrUpTo max
     else if min == 1 then onceOrUpTo max
     else if min == max then exactly min

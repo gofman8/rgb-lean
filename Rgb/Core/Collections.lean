@@ -4,9 +4,9 @@ import Rgb.Core.Digest
 # Confined collections
 
 RGB data types are strict-encoded with confined collections: every vector, map
-and blob carries a minimum and a maximum length. The model keeps plain lists and
-states each bound as a check, so a value that breaks a bound is representable
-and the check that refuses it is explicit.
+and blob carries a minimum and a maximum length. The model keeps plain lists, so a
+value that breaks a bound is representable; the size-class maxima live in `Bound`,
+and the checks of each type use them.
 -/
 
 namespace Rgb
@@ -22,18 +22,6 @@ def u24 : Nat := 16777215
 def u32 : Nat := 4294967295
 def u64 : Nat := 18446744073709551615
 end Bound
-
-/-- A confinement bound was broken. -/
-inductive ConfinementError where
-  | undersize (what : String) (len min : Nat)
-  | oversize (what : String) (len max : Nat)
-  deriving DecidableEq, Repr
-
-/-- Check `min ≤ len ≤ max` for the collection named `what`. -/
-def checkLen (what : String) (len min max : Nat) : Except ConfinementError Unit :=
-  if len < min then .error (.undersize what len min)
-  else if len > max then .error (.oversize what len max)
-  else .ok ()
 
 /-- An ordered map kept as a list sorted by key with unique keys (a `BTreeMap`). -/
 structure OrdMap (κ : Type) (ν : Type) where

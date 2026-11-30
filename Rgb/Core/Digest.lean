@@ -52,7 +52,8 @@ namespace Digest
 /-- Commit to the encoded `parts` under `tag`. -/
 def of (tag : String) (parts : List String) : Digest := ⟨tag, String.join parts⟩
 
-/-- FNV-1a over the tag and data: a short display name, never compared. -/
+/-- FNV-1a over the tag and data: a 64-bit hash of the digest. It names the digest in text
+(`short`) and gives the numbers the model reads where RGB reads a hash as a number. -/
 def fingerprint (d : Digest) : UInt64 :=
   (d.tag ++ "#" ++ d.data).foldl
     (fun h c => (h ^^^ c.toNat.toUInt64) * 1099511628211) 14695981039346656037

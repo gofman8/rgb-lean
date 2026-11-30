@@ -3,7 +3,8 @@ import Rgb.Bitcoin.Merkle
 /-!
 # Chain scenarios
 
-Checks of the simulated chain that the RGB scenarios rely on.
+Checks of the simulated chain that the RGB scenarios rely on, and the rules it relays
+transactions by.
 -/
 
 namespace Rgb.Examples.ChainScenario
@@ -13,7 +14,7 @@ open Rgb
 def alice : Script := .p2wpkh "alice"
 def bob : Script := .p2wpkh "bob"
 
-def funded : Chain × Outpoint := (Chain.mk [] [] 1700000000).fund alice 100000
+def funded : Chain × Outpoint := ({} : Chain).fund alice 100000
 def c0 : Chain := funded.1
 def coin : Outpoint := funded.2
 
@@ -48,6 +49,31 @@ def c1 : Chain := (c0.broadcast pay).toOption.getD c0
 
 -- a rollback returns mined transactions to the mempool
 #guard ((c1.mine).rollback 1).witnessOrd pay.txid == .tentative
+
+/-- Why the chain refused a transaction, if it did. -/
+def refusal : Except BroadcastError Chain → Option BroadcastError
+  | .error e => some e
+  | .ok _ => none
+
+-- a transaction spending one coin twice is refused, its value is not counted twice
+def spendTwice : Tx :=
+  { inputs := [⟨coin, 0xFFFFFFFD⟩, ⟨coin, 0⟩], outputs := [⟨150000, bob⟩] }
+#guard refusal (c0.broadcast spendTwice) == some (.duplicateInput coin)
+-- outputs may hold at most all the bitcoin there can be
+def rich : Chain × Outpoint := c0.fund alice (maxMoney + 2).toUInt64 1
+def spendRich (out : Nat) : Tx :=
+  { inputs := [⟨rich.2, 0⟩], outputs := [⟨out.toUInt64, bob⟩] }
+#guard refusal (rich.1.broadcast (spendRich (maxMoney + 1)))
+  == some (.outputsTooLarge (maxMoney + 1))
+#guard refusal (rich.1.broadcast (spendRich maxMoney)) == none
+-- `pay` leaves a fee of 1000 sats: the mempool's minimum fee rate and a node's maximum apply
+#guard pay.vsize == 155
+#guard refusal ({ c0 with minFeeRate := 7 }.broadcast pay) == some (.minFeeNotMet 1000 1085)
+#guard refusal ({ c0 with minFeeRate := 6 }.broadcast pay) == none
+#guard refusal ({ c0 with maxFeeRate := 6 }.sendRaw pay) == some (.maxFeeExceeded 1000 930)
+#guard refusal ({ c0 with maxFeeRate := 7 }.sendRaw pay) == none
+-- the maximum is a rule of a broadcast through a node, not of the mempool
+#guard refusal ({ c0 with maxFeeRate := 6 }.broadcast pay) == none
 
 end Rgb.Examples.ChainScenario
 

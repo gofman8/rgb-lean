@@ -3,7 +3,8 @@ import Rgb.Commit.Dbc
 /-!
 # Commitment scenarios
 
-Multi-protocol commitments, opret and tapret anchoring, and SPV proofs.
+Multi-protocol commitments and the merkle blocks witnesses keep, opret and tapret
+anchoring (tapret partners on either side), and SPV proofs.
 -/
 
 namespace Rgb.Examples.CommitScenario
@@ -53,8 +54,45 @@ def tapTx : Tx := { inputs := [spend], outputs := [⟨1000, tapretScript "ikey" 
 #guard (DbcProof.tapret { internalKey := "ikey", partner := some (.rightLeaf (.tapret c 1)) }).verify c tapTx
   == .error .impossibleMessage
 
+/-- The partner is on its side of the commitment leaf with nonce `n`. -/
+def inOrder (p : TapretNodePartner) (n : UInt8) : Bool :=
+  ({ internalKey := "ikey", partner := some p, nonce := n } : TapretProof).outputKey c matches .ok _
+def nonces : List UInt8 := (List.range 16).map (·.toUInt8)
+def script : TapScript := .other "OP_TRUE"
+def branch : TapretNodePartner :=
+  .rightBranch (TapScript.other "a").leafHash (TapScript.other "b").leafHash
+
+-- the nonce moves the commitment leaf: every kind of partner is in order for some nonces only
+#guard [.leftNode script.leafHash, .rightLeaf script, branch].all fun p =>
+  nonces.any (inOrder p) && nonces.any (!inOrder p ·)
+-- a node goes on exactly one side of the leaf
+#guard nonces.all fun n => inOrder (.leftNode script.leafHash) n != inOrder (.rightLeaf script) n
+-- a key committing through a right leaf partner verifies with a nonce that keeps it in order
+def rightNonce : UInt8 := (nonces.find? (inOrder (.rightLeaf script))).getD 0
+def rightProof : TapretProof :=
+  { internalKey := "ikey", partner := some (.rightLeaf script), nonce := rightNonce }
+def rightTx : Tx := { inputs := [spend], outputs := [⟨1000, .p2tr (tapTweak "ikey"
+  (some (tapBranch (TapScript.tapret c rightNonce).leafHash script.leafHash)))⟩] }
+#guard (DbcProof.tapret rightProof).verify c rightTx == .ok ()
+#guard nonces.all fun n => inOrder (.rightLeaf script) n ||
+  (DbcProof.tapret { rightProof with nonce := n }).verify c rightTx == .error .impossibleMessage
+
+-- a witness keeps a merkle block: the one of a whole tree reveals every leaf and the entropy
+def block : MerkleBlock := .ofTree tree
+#guard block.commitment == c && block.entropy == some 42 && block.leaves.length == 5
+#guard (List.range 5).all fun i => block.proof? (cid i) == tree.proof? (cid i)
+-- the block of one proof has the same commitment and no entropy; a merge keeps the base's
+def proof0 : MerkleProof := (tree.proof? (cid 0)).getD default
+def block0 : MerkleBlock := (MerkleBlock.ofProof proof0 (cid 0) (bid 0)).toOption.getD default
+#guard (block0.commitment, block0.entropy, block0.leaves.length) == (c, none, 1)
+#guard (block0.merge block).map (fun b => (b.entropy, b.leaves.length)) == .ok (none, 5)
+#guard (block.merge block0).map (·.entropy) == .ok (some 42)
+-- blocks of different commitments do not merge; a proof of another position builds none
+#guard block.merge { block0 with commitment := (bid 9).d } == .error ⟨c, (bid 9).d⟩
+#guard (MerkleBlock.ofProof { proof0 with pos := proof0.pos + 1 } (cid 0) (bid 0)) matches .error _
+
 -- SPV: a mined transaction's proof validates against its block header
-def chain : Chain := ((Chain.mk [] [] 1700000000).fund (.p2wpkh "a") 5000).1
+def chain : Chain := (({} : Chain).fund (.p2wpkh "a") 5000).1
 def fundTxid : Txid := chain.blocks.head!.txs.head!.txid
 #guard ((chain.spvProof? fundTxid).bind fun p => (chain.header? p.blockHeight).map fun h =>
   p.validate fundTxid h) == some (.ok ())

@@ -37,7 +37,7 @@ def alice0 : Wallet := (Wallet.create dataOf (keysOf "alice")).toOption.get!
 
 /-- Fund Alice's first vanilla address with 100000 sats. -/
 def fundAddr : Script × Wallet := alice0.getAddress
-def world0 : World := { chain := ((Chain.mk [] [] 1700000000).fund fundAddr.1 100000 0).1, now := 1700000000 }
+def world0 : World := { chain := (({} : Chain).fund fundAddr.1 100000 0).1, now := 1700000000 }
 def alice1 : Wallet := fundAddr.2
 def online : Wallet × Online × Result Unit := alice1.goOnline world0
 def alice2 : Wallet := online.1
@@ -120,5 +120,32 @@ def pendingUtxos : Wallet × Tx := (alice2.createUtxosBegin world0 false (feeRat
   matches .error (.insufficientBitcoins _ _)
 #guard ((pendingUtxos.1.abortPendingVanillaTx pendingUtxos.2.txid).map (·.listPendingVanillaTxs)) == .ok []
 #guard (alice2.abortPendingVanillaTx pendingUtxos.2.txid).map (·.coloredNext) == .error .cannotAbortPendingVanillaTx
+
+-- ending it again counts as its broadcast once the chain knows the transaction, in the mempool
+-- or mined (`broadcast_tx`)
+def ended : Wallet × World × Nat :=
+  (pendingUtxos.1.vanillaEnd world0 pendingUtxos.2 .createUtxos).toOption.get!
+#guard ended.2.2 == 5 && ended.1.listPendingVanillaTxs == []
+#guard (ended.1.vanillaEnd ended.2.1 pendingUtxos.2 .createUtxos).map (·.2.2) == .ok 5
+#guard (ended.1.vanillaEnd { ended.2.1 with chain := ended.2.1.chain.mine } pendingUtxos.2
+  .createUtxos).map (·.2.2) == .ok 5
+
+/-! ## Fee rates the node refuses -/
+
+/-- Alice's first vanilla address holds 10 000 000 sats. -/
+def richWorld : World := { chain := (({} : Chain).fund fundAddr.1 10000000 0).1, now := 1700000000 }
+def payee : Script := .other "payee"
+/-- The fee rate of a `send_btc` to `payee`, if it is broadcast. -/
+def sendAt (world : World) (rate : Nat) : Result Nat :=
+  (alice2.sendBtc world onl payee 1000 rate).map fun (_, w, t) =>
+    let tx := (w.chain.findTx? t).get!
+    (w.chain.inputValue tx - tx.totalOut) / tx.vsize
+
+-- a node refuses a fee rate above its `maxfeerate` (10 000 sat/vB by default)
+#guard sendAt richWorld 10000 == .ok 10000
+#guard sendAt richWorld 20000 matches .error (.maxFeeExceeded _)
+-- and a mempool can refuse one below its minimum
+#guard sendAt { richWorld with chain := { richWorld.chain with minFeeRate := 5 } } 2
+  matches .error (.minFeeNotMet _)
 
 end Rgb.Examples.WalletScenario

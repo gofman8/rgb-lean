@@ -9,9 +9,9 @@ and metadata exist, which operations may carry them and how many, and which
 validation routine each operation runs. The schema id commits to all of it, and
 genesis commits to the schema id.
 
-Validation routines are AluVM code in RGB. Here a routine is referenced by a
-`LibSite` (library id and entry offset), and the model's VM maps each site of a
-standard library to a Lean function (see `Rgb.Consensus.Vm`).
+Validation routines are AluVM code. A routine is referenced by a `LibSite`
+(library id and entry offset), and the model's VM runs the library's instructions
+from that offset (see `Rgb.Consensus.Vm`).
 -/
 
 namespace Rgb
@@ -103,9 +103,19 @@ structure Schema where
 
 namespace Schema
 
-/-- The schema id commits to every field. -/
+/-- Every occurrence as its `(min, max)` pair, the only form a schema commits to. -/
+def committedForm (s : Schema) : Schema :=
+  let r {κ : Type} (m : OrdMap κ Occurrences) := m.mapValues Occurrences.asRange
+  let ts (d : TransitionDetails) : TransitionDetails :=
+    let t := d.transitionSchema
+    { d with transitionSchema :=
+        { t with globals := r t.globals, inputs := r t.inputs, assignments := r t.assignments } }
+  let g := { s.genesis with globals := r s.genesis.globals, assignments := r s.genesis.assignments }
+  { s with genesis := g, transitions := s.transitions.mapValues ts }
+
+/-- The schema id commits to every field, an occurrence by its `(min, max)` pair. -/
 def schemaId (s : Schema) : SchemaId :=
-  ⟨Digest.of Tag.schema [encode s.ffv, encode s.name, encode (reprStr s)]⟩
+  ⟨Digest.of Tag.schema [encode s.ffv, encode s.name, encode (reprStr s.committedForm)]⟩
 
 def assignmentType? (s : Schema) (name : String) : Option AssignmentType :=
   (s.ownedTypes.toList.find? (·.2.name == name)).map (·.1)

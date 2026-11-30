@@ -9,7 +9,9 @@ that can hold allocations; `send_btc` pays from the vanilla keychain only;
 transaction (and reserves its inputs unless it is a dry run) and an `_end` that
 broadcasts the signed one.
 
-Fees use a fixed size model (`vsize`); dust limits are those of the output type.
+Fees use the model's fixed size formula (`Tx.vsizeOf`). Dust limits are those of the output
+type; an external address (`Script.other`) gets the P2WPKH limit, as the model keeps no address
+type for it.
 -/
 
 namespace Rgb.Lib
@@ -20,10 +22,7 @@ def checkFeeRate (rate : Nat) : Result Unit :=
   else if rate * 250 > Bound.u64 then .error (.invalidFeeRate "value overflows")
   else .ok ()
 
-/-- Virtual size of a transaction in the model: 11 + 58 per input + 43 per output. -/
-def vsize (inputs outputs : Nat) : Nat := 11 + 58 * inputs + 43 * outputs
-
-/-- Smallest relayable output value of a script. -/
+/-- Smallest relayable output value of a script; the P2WPKH one for an external address. -/
 def dustLimit : Script → Nat
   | .p2tr _ => 330
   | .opReturn _ => 0
@@ -31,6 +30,16 @@ def dustLimit : Script → Nat
 
 /-- Map a chain refusal to the wallet error (`FailedBroadcast`). -/
 def broadcastError (e : BroadcastError) : Error := .failedBroadcast (reprStr e)
+
+/-- `broadcast_tx` through the indexer's node: a fee rate it refuses gives `minFeeNotMet` or
+`maxFeeExceeded`, as rgb-lib reads a bitcoind or electrum indexer's refusals; another refusal
+counts as a broadcast when the chain knows the transaction. -/
+def broadcastOn (c : Chain) (tx : Tx) : Result Chain :=
+  match c.sendRaw tx with
+  | .ok c' => .ok c'
+  | .error (.minFeeNotMet ..) => .error (.minFeeNotMet (toString tx.txid))
+  | .error (.maxFeeExceeded ..) => .error (.maxFeeExceeded (toString tx.txid))
+  | .error e => if (c.findTx? tx.txid).isSome then .ok c else .error (broadcastError e)
 
 /-- After a broadcast: the transaction's inputs are spent, its outputs exist. -/
 def Db.markBroadcast (db : Db) (tx : Tx) : Db :=
@@ -49,10 +58,10 @@ def buildTx (inputs : List (Outpoint × Nat)) (outputs : List TxOut) (change : S
   for o in outputs do
     if o.value.toNat < dustLimit o.script then throw .outputBelowDustLimit
   let available := (inputs.map (·.2)).sum
-  let feeNoChange := feeRate * vsize inputs.length outputs.length
+  let feeNoChange := feeRate * Tx.vsizeOf inputs.length outputs.length
   let needed := (outputs.map (·.value.toNat)).sum + feeNoChange
   if available < needed then throw (.insufficientBitcoins needed available)
-  let feeWithChange := feeRate * vsize inputs.length (outputs.length + 1)
+  let feeWithChange := feeRate * Tx.vsizeOf inputs.length (outputs.length + 1)
   let rest := available - (outputs.map (·.value.toNat)).sum
   let outs := if rest ≥ feeWithChange + dustLimit change then outputs ++ [⟨(rest - feeWithChange).toUInt64, change⟩]
     else outputs
@@ -101,7 +110,7 @@ def createUtxosBegin (w : Wallet) (world : World) (upTo : Bool) (num : Option Na
   return (w, tx)
 
 /-- End a vanilla operation: drop its reservations, register colored outputs,
-broadcast, mark the spent colored inputs. Returns the colored outputs made. -/
+broadcast (`broadcastOn`), mark the spent colored inputs. Returns the colored outputs made. -/
 def vanillaEnd (w : Wallet) (world : World) (tx : Tx) (type : WalletTransactionType) :
     Result (Wallet × World × Nat) := do
   let txid := tx.txid
@@ -117,7 +126,7 @@ def vanillaEnd (w : Wallet) (world : World) (tx : Tx) (type : WalletTransactionT
   let colored := tx.outputs.zipIdx.filter fun (o, _) => w.isColored o.script
   for (o, i) in colored do
     db := (db.setTxo (tx.outpoint i) o.value.toNat (exists_ := false)).2
-  let chain ← (world.chain.broadcast tx).mapError broadcastError
+  let chain ← broadcastOn world.chain tx
   db := db.markBroadcast tx
   return ({ w with db }, { world with chain }, colored.length)
 
@@ -165,7 +174,7 @@ def drainTo (w : Wallet) (world : World) (o : Online) (script : Script) (feeRate
   let inputs := w.vanillaUtxos world.chain ++
     ((w.db.txos.filter fun t => !t.spent && world.chain.isUnspent t.outpoint).map fun t => (t.outpoint, t.btcAmount))
   let total := (inputs.map (·.2)).sum
-  let fee := feeRate * vsize inputs.length 1
+  let fee := feeRate * Tx.vsizeOf inputs.length 1
   if total < fee + dustLimit script then throw (.insufficientBitcoins (fee + dustLimit script) total)
   let tx := mkTx (inputs.map (·.1)) [⟨(total - fee).toUInt64, script⟩]
   let (w, world, _) ← w.vanillaEnd world tx .drain

@@ -53,27 +53,39 @@ def transition? (b : TransitionBundle) (opid : OpId) : Option Transition :=
   (b.knownTransitions.find? (·.opid == opid)).map (·.transition)
 
 /-- Sort known transitions so each follows the bundle transitions it spends from,
-keeping their order otherwise (`sort_known_transitions`). -/
+keeping their order otherwise (`sort_known_transitions`): depth first from each
+transition in order, its first unsorted parent in input order goes before it. -/
 def sortKnown (b : TransitionBundle) : TransitionBundle :=
-  let rec place (fuel : Nat) (pending : List KnownTransition) (out : List KnownTransition) :
-      List KnownTransition :=
-    match fuel with
-    | 0 => out ++ pending
-    | fuel + 1 =>
-      match pending.find? (fun kt => kt.transition.inputs.all fun i =>
-          !(pending.any fun p => p.opid == i.op && p.opid != kt.opid)) with
-      | none => out ++ pending
-      | some kt => place fuel (pending.filter (·.opid != kt.opid)) (out ++ [kt])
-  { b with knownTransitions := place b.knownTransitions.length b.knownTransitions [] }
+  -- a stack of opids to place; a step pushes a parent, places the top, or drops a placed one
+  let rec walk (fuel : Nat) (stack : List OpId) (unsorted sorted : List KnownTransition) :
+      List KnownTransition × List KnownTransition :=
+    match fuel, stack with
+    | 0, _ | _, [] => (unsorted, sorted)
+    | fuel + 1, top :: rest =>
+      match unsorted.find? (·.opid == top) with
+      | none => walk fuel rest unsorted sorted
+      | some kt =>
+        match kt.transition.inputs.find? (fun i => unsorted.any (·.opid == i.op)) with
+        | some i => walk fuel (i.op :: stack) unsorted sorted
+        | none => walk fuel rest (unsorted.filter (·.opid != top)) (sorted ++ [kt])
+  let kts := b.knownTransitions
+  let (rest, sorted) := kts.foldl (fun (acc : List KnownTransition × List KnownTransition) kt =>
+    walk (3 * kts.length + 2) [kt.opid] acc.1 acc.2) (kts, [])
+  { b with knownTransitions := sorted ++ rest }
 
 /-- Reveal a transition the input map references (`reveal_transition`): returns
-whether it was added. -/
+whether it was added. It goes last, and the known transitions are sorted again
+when one of them spends from it. -/
 def revealTransition (b : TransitionBundle) (t : Transition) :
     Except BundleError (TransitionBundle × Bool) :=
   let opid := t.id
   if !(b.inputMapOpids.contains opid) then .error (.unrelatedTransition opid)
   else if b.knows opid then .ok (b, false)
-  else .ok (({ b with knownTransitions := b.knownTransitions ++ [KnownTransition.mk opid t] } : TransitionBundle).sortKnown, true)
+  else
+    let hasKnownChild := b.inputMap.toList.any fun (o, child) => o.op == opid && b.knows child
+    let b' : TransitionBundle :=
+      { b with knownTransitions := b.knownTransitions ++ [KnownTransition.mk opid t] }
+    .ok (if hasKnownChild then b'.sortKnown else b', true)
 
 /-- Keep only the transition `opid`, concealing the others (`to_concealed_except`). -/
 def concealedExcept (b : TransitionBundle) (opid : OpId) : Except BundleError TransitionBundle :=

@@ -128,7 +128,7 @@ def beginOperation (w : Wallet) (now : Nat) (assetId : String) (selected : List 
       ts := [split, { contractId := cid, transitionType := Schemas.tsBurn
                       inputs := [⟨split.id, Schemas.osAsset, 0⟩], globals }]
   | .link linkedTo =>
-    let linked : RevealedData := ⟨.contractId (Digest.of "asset-id" [linkedTo])⟩
+    let linked : RevealedData := ⟨linkedContractValue linkedTo⟩
     ts := [{ contractId := cid, transitionType := Schemas.tsLink, inputs := ofType Schemas.osLink
              globals := OrdMap.ofList [(Schemas.gsLinkedToContract, [linked])] }]
   | .mint beforeBlock lr =>

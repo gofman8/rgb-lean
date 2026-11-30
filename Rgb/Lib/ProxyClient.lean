@@ -170,12 +170,9 @@ def broadcastDeadline (expiresAt : Option String) (grace : Nat) (invoiceExpirati
 
 end ProxyClient
 
-/-- `broadcast_tx`: a transaction the chain refuses counts as broadcast when the chain knows it
-already. -/
+/-- `broadcast_tx` on the world's chain (`broadcastOn`). -/
 def broadcastTx (tx : Tx) : Net Unit := do
-  let c := (← get).chain
-  match c.broadcast tx with
-  | .ok c' => modify fun w => { w with chain := c' }
-  | .error e => if (c.findTx? tx.txid).isNone then throw (broadcastError e)
+  let c ← Net.ofResult (broadcastOn (← get).chain tx)
+  modify fun w => { w with chain := c }
 
 end Rgb.Lib

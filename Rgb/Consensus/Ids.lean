@@ -70,10 +70,15 @@ instance : Encode AssignmentType := ⟨fun t => encode t.v⟩
 instance : Encode GlobalStateType := ⟨fun t => encode t.v⟩
 instance : Encode MetaType := ⟨fun t => encode t.v⟩
 instance : Encode TransitionType := ⟨fun t => encode t.v⟩
+
+/-- A type number as `0x` and four uppercase hex digits (`0x{:04X}`). -/
+def typeHex (v : UInt16) : String := "0x" ++ (Hex.ofNat v.toNat 4).toUpper
+
+/-- An assignment type shows in decimal; the other type numbers in hex. -/
 instance : ToString AssignmentType := ⟨fun t => toString t.v⟩
-instance : ToString GlobalStateType := ⟨fun t => toString t.v⟩
-instance : ToString MetaType := ⟨fun t => toString t.v⟩
-instance : ToString TransitionType := ⟨fun t => toString t.v⟩
+instance : ToString GlobalStateType := ⟨fun t => typeHex t.v⟩
+instance : ToString MetaType := ⟨fun t => typeHex t.v⟩
+instance : ToString TransitionType := ⟨fun t => typeHex t.v⟩
 
 /-- The assignment type every standard fungible schema uses for its asset
 (`AssignmentType::ASSET`). -/
