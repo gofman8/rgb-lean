@@ -17,7 +17,7 @@ open Rgb Rgb.Lib Rgb.Examples.WalletScenario
 
 /-- Bob: a wallet with five colored UTXOs on the same chain. -/
 def bob0 : Wallet := (Wallet.create dataOf (keysOf "bob")).toOption.get!
-def bobFund : Script × Wallet := bob0.getAddress
+def bobFund : Script × Wallet := bob0.getAddress world1.now
 def worldB : World := { world1 with chain := (world1.chain.fund bobFund.1 50000 9).1 }
 def bobOnline : Wallet × Online × Result Unit := bobFund.2.goOnline worldB
 def bobO : Online := bobOnline.2.1
@@ -31,7 +31,7 @@ def alice5 : Wallet := aliceOn.1
 def aliceO : Online := aliceOn.2.1
 
 #guard aliceOn.2.2 == .ok ()
-#guard alice5.assetBalance usdt == ⟨1000, 1000, 1000⟩
+#guard alice5.assetBalance usdt == .ok ⟨1000, 1000, 1000⟩
 
 /-! ## Blind receive and send, out of band -/
 
@@ -53,7 +53,7 @@ def statusOf (w : Wallet) (i : Nat) : Option TransferStatus := (w.db.batch? i).m
   == .error (.assetNotFound usdt)
 -- the receive waits for its counterparty and reserves a slot on a Bob UTXO
 #guard statusOf bob2 invoice.batchTransferIdx == some .waitingCounterparty
-#guard (bob2.listUnspents.filter (·.pendingBlinded == 1)).length == 1
+#guard ((bob2.listUnspents world2.chain).filter (·.pendingBlinded == 1)).length == 1
 
 def toBob : Recipient := { recipientId := invoice.recipientId, assignment := .fungible 600 }
 
@@ -66,7 +66,17 @@ def consignment : Consignment := (ended.2.2.headD default).2
 
 -- Alice waits for Bob's ACK; her 600 are pending out, the 400 change pending in
 #guard alice6.transferStatuses usdt |>.map (·.2.1) |>.contains .waitingCounterparty
-#guard alice6.assetBalance usdt == ⟨1000, 400, 0⟩
+#guard alice6.assetBalance usdt == .ok ⟨1000, 400, 0⟩
+/-- The change UTXOs `list_transfers` shows for Alice's send in `w`. -/
+def sendChange (w : Wallet) : Option (List Outpoint) :=
+  (((w.listTransfers (.id usdt)).toOption.getD []).find? (·.kind == .send)).map (·.changeUtxos)
+/-- Alice with a second change coloring on the send's change UTXO. -/
+def twoChanges : Wallet :=
+  let extra := (alice6.db.colorings.filter (·.type == .change)).map
+    fun c => { c with idx := c.idx + 1000 }
+  { alice6 with db := { alice6.db with colorings := alice6.db.colorings ++ extra } }
+-- a change UTXO is listed once, however many change colorings put state on it
+#guard (sendChange alice6).map (·.length) == some 1 && sendChange twoChanges == sendChange alice6
 -- the consignment carries genesis and the transfer bundle
 #guard consignment.bundles.length == 1 && consignment.genesis.contractId.d.data != ""
 
@@ -76,7 +86,7 @@ def bobGot : Wallet × World × List (Nat × RefreshedTransfer) :=
 def bob3 : Wallet := bobGot.1
 
 #guard bobGot.2.2 == [(invoice.batchTransferIdx, ⟨some .waitingBroadcast, none⟩)]
-#guard bob3.assetBalance usdt == ⟨0, 600, 0⟩
+#guard bob3.assetBalance usdt == .ok ⟨0, 600, 0⟩
 
 /-- Alice receives the ACK and broadcasts. -/
 def acked : Wallet × World × Option Txid := (alice6.provideOutOfBandAck world2 aliceO invoice.recipientId).toOption.get!
@@ -91,8 +101,8 @@ def bobDone : Wallet × World × List (Nat × RefreshedTransfer) := (bob3.refres
 def aliceDone : Wallet × World × List (Nat × RefreshedTransfer) := (alice7.refresh world3 aliceO).toOption.get!
 
 #guard bobDone.1.transferStatuses usdt == [(invoice.batchTransferIdx, .settled, .receiveBlind)]
-#guard bobDone.1.assetBalance usdt == ⟨600, 600, 600⟩
-#guard aliceDone.1.assetBalance usdt == ⟨400, 400, 400⟩
+#guard bobDone.1.assetBalance usdt == .ok ⟨600, 600, 600⟩
+#guard aliceDone.1.assetBalance usdt == .ok ⟨400, 400, 400⟩
 -- Bob's stash knows every revealed allocation of the history (Alice's issuance of
 -- 600 + 400, her change of 400, his 600); what Bob owns is what sits on his UTXOs
 #guard ((bobDone.1.stock.allocations consignment.contractId).map (·.2.2)).length == 4
@@ -101,9 +111,10 @@ def aliceDone : Wallet × World × List (Nat × RefreshedTransfer) := (alice7.re
 
 /-! ## Rules of send -/
 
--- more than the wallet holds
+-- more than the wallet holds: the error carries what the selected inputs hold
 #guard (alice5.sendBegin world2 aliceO [(usdt, [{ toBob with assignment := .fungible 2000 }])] false 1 1
-    (world2.now + 3600)).map (·.2.txid) == .error (.insufficientAssignments usdt 1000)
+    (world2.now + 3600)).map (·.2.txid)
+  == .error (.insufficientAssignments usdt { fungible := 1000 })
 -- a zero amount, an empty recipient map, an operation expiring too soon
 #guard (alice5.sendBegin world2 aliceO [(usdt, [{ toBob with assignment := .fungible 0 }])] false 1 1
     (world2.now + 3600)).map (·.2.txid) == .error .invalidAmountZero
@@ -168,7 +179,7 @@ def bobWit : Wallet × World × List (Nat × RefreshedTransfer) :=
 #guard (bobWit.1.db.txos.filter (·.pendingWitness)).length == 1
 def witWorld : World := { bobWit.2.1 with chain := bobWit.2.1.chain.mine }
 def bobWitDone : Wallet × World × List (Nat × RefreshedTransfer) := (bobWit.1.refresh witWorld bobO).toOption.get!
-#guard bobWitDone.1.assetBalance usdt == ⟨50, 50, 50⟩
+#guard bobWitDone.1.assetBalance usdt == .ok ⟨50, 50, 50⟩
 #guard (bobWitDone.1.db.txos.filter (·.pendingWitness)).length == 0
 /-- Two witness receives of Bob paid by one transaction, the first expiring sooner. -/
 def twoA : Wallet × ReceiveData :=
@@ -204,7 +215,7 @@ def late : World := { world2 with now := world2.now + 86400 + 1 }
 def bobFailed : Wallet × World × Result Bool := bob2.failTransfers late bobO
 #guard bobFailed.2.2 == .ok true && statusOf bobFailed.1 invoice.batchTransferIdx == some .failed
 -- the reserved slot is free again
-#guard (bobFailed.1.listUnspents.filter (·.pendingBlinded == 1)).length == 0
+#guard ((bobFailed.1.listUnspents late.chain).filter (·.pendingBlinded == 1)).length == 0
 #guard ((bobFailed.1.deleteTransfers late.now (some invoice.batchTransferIdx)).map fun (w, d) =>
   (d, statusOf w invoice.batchTransferIdx)) == .ok (true, none)
 -- a settled transfer cannot be failed
@@ -223,6 +234,12 @@ def keepsSendAllOut (w : Wallet) : Bool := w.db.txos.any (·.outpoint.txid == se
 #guard sendAllFailed.2.2 == .ok true && keepsSendAllOut sendAllFailed.1 &&
   (sendAllFailed.1.deleteTransfers world2.now (some sendAllIdx)).map (keepsSendAllOut ·.1)
     == .ok false
+-- its failed input colorings are not listed, the settled issuance allocations are; the change
+-- output, registered before broadcast, is listed as not existing
+#guard ((sendAllFailed.1.listUnspents world2.chain).flatMap (·.rgbAllocations)).map
+  (fun a => (a.assignment, a.settled)) == [(.fungible 600, true), (.fungible 400, true)]
+#guard ((sendAllFailed.1.listUnspents world2.chain).filter fun u =>
+  u.utxo.colorable && !u.utxo.exists_).length == 1
 
 /-! ## The paths taken are allowed by the status machine -/
 

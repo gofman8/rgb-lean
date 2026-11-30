@@ -45,6 +45,12 @@ def origins : List Opout := [p, t]
 -- blank lines are skipped, unknown lines are counted as invalid
 #guard (RejectList.parse parseName "  t \n\nnonsense\n!c").2 == 1
 #guard (list "  t \n\nnonsense\n!c").allows c
+-- lines are trimmed of Unicode white space (`str::trim`): form feed, vertical tab, no-break and
+-- ideographic spaces; a line of white space only is blank, not invalid
+#guard (list "\x0Ct\u00A0\n\u3000!c\x0B").rejects t && (list "\x0Ct\u00A0\n\u3000!c\x0B").allows c
+#guard (RejectList.parse parseName "\x0C\n\u00A0\r\n\u2028\nt").2 == 0
+-- a character outside `White_Space` stays: a zero-width space makes the line invalid
+#guard (RejectList.parse parseName "\u200Bt").2 == 1
 
 -- EVM list: pending rejects count at once, pending allows are ignored
 def evm : EvmRejectList :=

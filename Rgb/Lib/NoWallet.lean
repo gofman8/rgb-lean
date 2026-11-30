@@ -200,23 +200,28 @@ def customResolver (r : ClaimResolver) : ClaimResolver :=
   { r with isConfirmed := fun ex loc c => (r.isConfirmed ex loc c).map fun (ok, _) => (ok, ex) }
 
 /-- `resolve_claims`: confirm each claim in order. A mint the resolver found expired stops at
-once with `mintLockExpired`; the opids of the other unconfirmed claims are returned. -/
+once with `mintLockExpired`; the opids of the other unconfirmed claims are returned. A resolver's
+own `unconfirmed` error counts as an unconfirmed claim of the opid it names; any other error
+stops at once. -/
 def resolveClaims (pv : PendingValidation) (r : CheckedClaimResolver) (claims : List Claim) :
     Except Error (PendingValidation × List OpId) := do
   let mut pv := pv
   let mut unconfirmed : List OpId := []
   let mut expired : List OpId := []
   for c in claims do
-    let (ok, ex) ← (r.isConfirmed expired c).mapError ClaimResolverError.toError
+    let (ok, ex, opid) ← match r.isConfirmed expired c with
+      | .ok (ok, ex) => pure (ok, ex, c.opid)
+      | .error (.unconfirmed o) => pure (false, expired, o)
+      | .error e => throw e.toError
     expired := ex
     if ok then
       match pv.resolveClaim c with
       | .ok pv' => pv := pv'
       | .error e => throw (ClaimResolverError.validation e).toError
-    else if expired.contains c.opid then
-      throw (.mintLockExpired (toString c.opid) c.beforeBlock.toNat)
+    else if expired.contains opid then
+      throw (.mintLockExpired (toString opid) c.beforeBlock.toNat)
     else
-      unconfirmed := unconfirmed ++ [c.opid]
+      unconfirmed := unconfirmed ++ [opid]
   return (pv, unconfirmed)
 
 /-- Phase 1, then the claims (`validate_with_claims`): the first claim left unconfirmed fails
@@ -269,6 +274,33 @@ structure RejectListResolver where
   /-- The entries of a reject list contract. -/
   getEvmRejectList : EvmContract → Except Error EvmRejectList
 
+/-- The canonical reason phrase of an HTTP status code (`StatusCode::canonical_reason`). -/
+def canonicalReason? (code : Nat) : Option String :=
+  [ (100, "Continue"), (101, "Switching Protocols"), (102, "Processing"), (103, "Early Hints")
+  , (200, "OK"), (201, "Created"), (202, "Accepted"), (203, "Non Authoritative Information")
+  , (204, "No Content"), (205, "Reset Content"), (206, "Partial Content")
+  , (207, "Multi-Status"), (208, "Already Reported"), (226, "IM Used")
+  , (300, "Multiple Choices"), (301, "Moved Permanently"), (302, "Found"), (303, "See Other")
+  , (304, "Not Modified"), (305, "Use Proxy"), (307, "Temporary Redirect")
+  , (308, "Permanent Redirect"), (400, "Bad Request"), (401, "Unauthorized")
+  , (402, "Payment Required"), (403, "Forbidden"), (404, "Not Found")
+  , (405, "Method Not Allowed"), (406, "Not Acceptable"), (407, "Proxy Authentication Required")
+  , (408, "Request Timeout"), (409, "Conflict"), (410, "Gone"), (411, "Length Required")
+  , (412, "Precondition Failed"), (413, "Payload Too Large"), (414, "URI Too Long")
+  , (415, "Unsupported Media Type"), (416, "Range Not Satisfiable"), (417, "Expectation Failed")
+  , (418, "I'm a teapot"), (421, "Misdirected Request"), (422, "Unprocessable Entity")
+  , (423, "Locked"), (424, "Failed Dependency"), (425, "Too Early"), (426, "Upgrade Required")
+  , (428, "Precondition Required"), (429, "Too Many Requests")
+  , (431, "Request Header Fields Too Large"), (451, "Unavailable For Legal Reasons")
+  , (500, "Internal Server Error"), (501, "Not Implemented"), (502, "Bad Gateway")
+  , (503, "Service Unavailable"), (504, "Gateway Timeout"), (505, "HTTP Version Not Supported")
+  , (506, "Variant Also Negotiates"), (507, "Insufficient Storage"), (508, "Loop Detected")
+  , (510, "Not Extended"), (511, "Network Authentication Required") ].lookup code
+
+/-- An HTTP status as `StatusCode` displays it: the code and its reason phrase. -/
+def httpStatusText (code : Nat) : String :=
+  s!"{code} {(canonicalReason? code).getD "<unknown status code>"}"
+
 /-- Details of a refused list. -/
 def rejectListErrorText : RejectListError → String
   | .finalizedOutOfRange f n => s!"{f} finalized entries reported out of {n}"
@@ -276,7 +308,7 @@ def rejectListErrorText : RejectListError → String
   | .unsupportedScheme s => s!"unsupported reject list URL scheme: {s}"
   | .tooLarge => s!"reject list too large: more than {maxRejectListSize} bytes"
   | .notAscii => "reject list is not ASCII"
-  | .httpStatus c => s!"reject list request failed: HTTP {c}"
+  | .httpStatus c => s!"reject list request failed: HTTP {httpStatusText c}"
 
 /-- Read a reject list from its source (`RejectList::resolve`), with the number of invalid
 lines of a URL list; `known` are the operations opid texts name. -/
@@ -991,12 +1023,15 @@ def fasciaInspection (tx : Tx) (f : Fascia) (entropy : Option UInt64) (maxBundle
   return { txid := toString tx.txid, closeMethod := f.sealWitness.dbcProof.method
            commitmentHex := toString tree.commitment, operations := ops }
 
-/-- `inspect_fascia`; the PSBT is its unsigned transaction. Without a wallet an input outside
-the bundle shows its opout only, and no schema checks the assignment types. -/
-def inspectFascia (psbt : Tx) (path : String) (file : FasciaFile) (entropy : Option UInt64)
-    (maxFasciaSize maxBundles : Nat) (network : BitcoinNetwork) : Except Error RgbInspection := do
+/-- `inspect_fascia`: the PSBT text is read first (`Psbt::from_str`), as its unsigned
+transaction or the text of its parse error; then the fascia file. Without a wallet an input
+outside the bundle shows its opout only, and no schema checks the assignment types. -/
+def inspectFascia (psbt : Except String Tx) (path : String) (file : FasciaFile)
+    (entropy : Option UInt64) (maxFasciaSize maxBundles : Nat) (network : BitcoinNetwork) :
+    Except Error RgbInspection := do
+  let tx ← psbt.mapError .invalidPsbt
   let f ← fasciaFromFile path file maxFasciaSize
-  fasciaInspection psbt f entropy maxBundles network.chainNet
+  fasciaInspection tx f entropy maxBundles network.chainNet
 
 /-! ## SPV proofs -/
 

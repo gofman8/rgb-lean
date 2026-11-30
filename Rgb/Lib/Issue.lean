@@ -62,20 +62,25 @@ def checkContractAddress (a : String) : Result EvmAddress :=
 where
   invalid : Error := .invalidEvmContractAddress "address must be 20 hex-encoded bytes"
 
-/-- `get_total_issue_amount`: at least one amount unless empty is allowed, none
-zero, the sum fits `u64`. -/
+/-- The sum of `amounts`, added left to right (`try_fold`): a zero fails with
+`invalidAmountZero` and a partial sum above `u64::MAX` with `tooHigh`, whichever comes first. -/
+def sumAmounts (amounts : List Nat) (tooHigh : Error) : Result Nat :=
+  amounts.foldlM (fun acc x => do
+    if x == 0 then throw .invalidAmountZero
+    if acc + x > Bound.u64 then throw tooHigh
+    return acc + x) 0
+
+/-- `get_total_issue_amount`: at least one amount unless empty is allowed, then `sumAmounts`. -/
 def totalIssueAmount (amounts : List Nat) (allowEmpty : Bool := false) : Result Nat := do
   if amounts.isEmpty && !allowEmpty then throw .noIssuanceAmounts
-  if amounts.contains 0 then throw .invalidAmountZero
-  let s := amounts.sum
-  if s > Bound.u64 then throw .tooHighIssuanceAmounts
-  return s
+  sumAmounts amounts .tooHighIssuanceAmounts
 
-/-- `get_total_inflation_amount`: none zero; the sum and `issued + sum` fit `u64`. -/
+/-- `get_total_inflation_amount`: `sumAmounts`, then, for a list that is not empty,
+`issued + sum` fits `u64`. -/
 def totalInflationAmount (amounts : List Nat) (issued : Nat) : Result Nat := do
-  if amounts.contains 0 then throw .invalidAmountZero
-  let s := amounts.sum
-  if s > Bound.u64 || issued + s > Bound.u64 then throw .tooHighInflationAmounts
+  let s ← sumAmounts amounts .tooHighInflationAmounts
+  if amounts.isEmpty then return 0
+  if issued + s > Bound.u64 then throw .tooHighInflationAmounts
   return s
 
 namespace Wallet
@@ -95,8 +100,18 @@ def pickIssueUtxos (w : Wallet) (needsEmpty : List Bool) (now : Nat) : Result (L
 /-- A linked-from contract must be known, of a schema with links, and not linked yet. -/
 def checkLinkedFrom (w : Wallet) (id : String) : Result Unit := do
   let some a := w.db.asset? id | throw (.unknownLinkedContract id)
-  if !a.schema.supportsLink then throw (.invalidLinkedContract id s!"schema {reprStr a.schema} doesn't support links")
-  if let some to := a.linkedToContract then throw (.invalidLinkedContract id s!"it's already linked to contract {to}")
+  if !a.schema.supportsLink then
+    throw (.invalidLinkedContract id s!"schema {a.schema.name} doesn't support links")
+  if let some to := a.linkedToContract then
+    throw (.invalidLinkedContract id s!"it's already linked to contract {to}")
+
+/-- The linked-from contract of an issuance: its id must read as a contract id (the model reads
+an asset id by its prefix), then, unless the contract checks are skipped, `checkLinkedFrom`. -/
+def checkLinkedFromId (w : Wallet) (linkedFrom : Option String) (skipContractChecks : Bool) :
+    Result Unit := do
+  let some l := linkedFrom | return ()
+  if !l.startsWith assetIdPrefix then throw (.invalidContractId l)
+  if !skipContractChecks then w.checkLinkedFrom l
 
 /-- Validate the genesis, import it, and record the issuance as a settled transfer. -/
 def finalizeIssuance (w : Wallet) (now : Nat) (schema : AssetSchema) (g : Genesis)
@@ -199,12 +214,14 @@ def issueAssetUda (w : Wallet) (now : Nat) (ticker name : String) (details : Opt
       details, precision, initialSupply := 1, timestamp := now }
 
 /-- `issue_asset_ifa(...)`: issued amounts, inflation rights (max supply = issued
-+ inflation), an optional reject list URL, link right and linked-from contract. -/
++ inflation), an optional reject list URL, link right and linked-from contract, whose checks
+`skipContractChecks` skips. -/
 def issueAssetIfa (w : Wallet) (now : Nat) (ticker name : String) (precision : Nat)
     (amounts inflationAmounts : List Nat) (rejectListUrl : Option String := none)
-    (linkRight : Bool := false) (linkedFrom : Option String := none) : Result (Wallet × DbAsset) := do
+    (linkRight : Bool := false) (linkedFrom : Option String := none)
+    (skipContractChecks : Bool := false) : Result (Wallet × DbAsset) := do
   w.checkSchemaSupport .ifa
-  if let some l := linkedFrom then w.checkLinkedFrom l
+  w.checkLinkedFromId linkedFrom skipContractChecks
   let issued ← totalIssueAmount amounts (allowEmpty := true)
   let infl ← totalInflationAmount inflationAmounts issued
   if issued == 0 && infl == 0 then throw .noIssuanceAmounts
@@ -246,12 +263,14 @@ def issueAssetIfa (w : Wallet) (now : Nat) (ticker name : String) (precision : N
   return (w, a)
 
 /-- `issue_asset_bfa(...)`: mint rights on empty UTXOs, the bridge contract, an
-optional EVM reject list on the same chain, link right and linked-from contract. -/
+optional EVM reject list on the same chain, link right and linked-from contract, whose checks
+`skipContractChecks` skips. -/
 def issueAssetBfa (w : Wallet) (now : Nat) (ticker name : String) (precision : Nat) (mintRights : Nat)
     (chainId : Nat) (contractAddress : String) (rejectListAddress : Option String := none)
-    (linkRight : Bool := false) (linkedFrom : Option String := none) : Result (Wallet × DbAsset) := do
+    (linkRight : Bool := false) (linkedFrom : Option String := none)
+    (skipContractChecks : Bool := false) : Result (Wallet × DbAsset) := do
   w.checkSchemaSupport .bfa
-  if let some l := linkedFrom then w.checkLinkedFrom l
+  w.checkLinkedFromId linkedFrom skipContractChecks
   if mintRights == 0 then throw .noMintRights
   checkUnicodeTicker ticker
   let addr ← checkContractAddress contractAddress

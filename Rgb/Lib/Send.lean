@@ -137,7 +137,7 @@ def selectInputs (_w : Wallet) (assetId : String) (need : AssignmentsCollection)
     if !useful then continue
     picked := picked ++ [t]
     got := (held l).foldl (fun c a => c.add a.assignment) got
-  if !got.enough need then throw (.insufficientAssignments assetId got.fungible)
+  if !got.enough need then throw (.insufficientAssignments assetId got)
   return picked
 
 /-- State allocated on a UTXO in the stash, for one contract. -/

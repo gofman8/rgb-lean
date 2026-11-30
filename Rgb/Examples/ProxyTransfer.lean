@@ -152,7 +152,7 @@ def bobRef : Refreshed := refreshed bobR wS bobO
 -- the proxy may drop the consignment; the transfer keeps its quota slot
 #guard (proxyOf bobRef.2.1).transferList iid1 == .ok [(tidP, .retrieved)]
 -- the payment is pending in Bob's balance
-#guard bobRef.1.assetBalance usdt == ⟨0, 600, 0⟩
+#guard bobRef.1.assetBalance usdt == .ok ⟨0, 600, 0⟩
 -- a released transaction missing from the mempool is broadcast again until the deadline
 def evicted : World := { bobRef.2.1 with chain := bobRef.2.1.chain.evict begunP.2.txid }
 #guard ((refreshed bobRef.1 evicted bobO).2.1.chain.findMempool? begunP.2.txid).isSome
@@ -180,9 +180,9 @@ def bobDoneP : Refreshed := refreshed bobRef.1 (mined aliceRef.2.1) bobO
 def aliceDoneP : Refreshed := refreshed aliceRef.1 bobDoneP.2.1 aliceO
 
 -- Bob holds the 600 he received
-#guard bobDoneP.1.assetBalance usdt == ⟨600, 600, 600⟩
+#guard bobDoneP.1.assetBalance usdt == .ok ⟨600, 600, 600⟩
 -- Alice holds her change of 400
-#guard aliceDoneP.1.assetBalance usdt == ⟨400, 400, 400⟩
+#guard aliceDoneP.1.assetBalance usdt == .ok ⟨400, 400, 400⟩
 -- both transfers are settled
 #guard statusOf bobDoneP.1 inv1.batchTransferIdx == some .settled &&
   statusOf aliceDoneP.1 sendIdx == some .settled
@@ -255,7 +255,7 @@ def bobW : Refreshed := refreshed rw.1 endedW.2.1 bobO
 #guard (bobW.1.db.txos.filter (·.pendingWitness)).length == 1
 def bobWDone : Wallet := (refreshed bobW.1 (mined bobW.2.1) bobO).1
 -- once settled, Bob holds the 50 on it
-#guard bobWDone.assetBalance usdt == ⟨50, 50, 50⟩ &&
+#guard bobWDone.assetBalance usdt == .ok ⟨50, 50, 50⟩ &&
   (bobWDone.db.txos.filter (·.pendingWitness)).isEmpty
 -- a witness receive keeps no retention deadline
 #guard (rw.1.db.batch? rw.2.2.batchTransferIdx).bind (·.retentionDeadline) == none
@@ -473,7 +473,7 @@ def iidQ : String := invoiceId rq.2.2.recipientId rq.2.2.publicKey
 -- the invoice row is live until the retention deadline plus the clock skew margin
 #guard rq.1.db.invoices.map (fun i => (i.quota, i.deadline)) == [(2, exp + 86400 + 300)]
 -- its UTXO keeps a slot for each transfer it can still take
-#guard (rq.1.listUnspents.map (·.pendingBlinded)).contains 2
+#guard ((rq.1.listUnspents rq.2.1.chain).map (·.pendingBlinded)).contains 2
 def q1 : Wallet × PendingOp := (aliceBegin alice5 rq.2.1 [toProxy rq.2.2 100]).toOption.get!
 def q1e : Wallet × World × List (String × Consignment) := aliceEnd q1 rq.2.1
 def q2 : Wallet × PendingOp := (aliceBegin q1e.1 q1e.2.1 [toProxy rq.2.2 100]).toOption.get!
@@ -494,7 +494,7 @@ def aliceQ : Refreshed := refreshed q2e.1 bobQ.2.1 aliceO
 #guard outcomes aliceQ == [⟨some .waitingConfirmations, none⟩, ⟨some .waitingConfirmations, none⟩]
 def bobQDone : Wallet := (refreshed bobQ.1 (mined aliceQ.2.1) bobO).1
 -- Bob holds both payments
-#guard bobQDone.assetBalance usdt == ⟨200, 200, 200⟩
+#guard bobQDone.assetBalance usdt == .ok ⟨200, 200, 200⟩
 -- the discovered transfer's path is one of the status machine
 #guard validPath true [.waitingCounterparty, .waitingConfirmations, .settled]
 /-- A receive of Bob's with quota `q` through `eps`: its recipient id or its error. -/
@@ -510,7 +510,7 @@ def quotaReceive (eps : List String) (q : Nat) : Result String :=
   == .error (.invalidQuota "a blind invoice can receive at most 5 transfers")
 /-- The most slots a UTXO of Bob's keeps at time `t`. -/
 def slotsAt (t : Nat) : Nat :=
-  ((rq.1.listUnspents (now := some t)).map (·.pendingBlinded)).foldl max 0
+  ((rq.1.listUnspents rq.2.1.chain (now := some t)).map (·.pendingBlinded)).foldl max 0
 -- the invoice keeps both its slots until its deadline, then only its receive's
 #guard slotsAt (exp + 86400 + 299) == 2 && slotsAt (exp + 86400 + 300) == 1
 
@@ -531,7 +531,7 @@ def bobRBatch : DbBatchTransfer := (bobR.db.batch? inv1.batchTransferIdx).getD d
 def expired : Wallet × World × Result Bool := bobR.failTransfers (wR.setTime (exp + 301)) bobO
 #guard expired.2.2 == .ok true && statusOf expired.1 inv1.batchTransferIdx == some .failed
 -- its UTXO is free again
-#guard (expired.1.listUnspents.filter (·.pendingBlinded > 0)).isEmpty
+#guard ((expired.1.listUnspents expired.2.1.chain).filter (·.pendingBlinded > 0)).isEmpty
 
 /-! ## Failing a send: the signed transaction is revoked -/
 
@@ -640,7 +640,7 @@ def copied : World :=
 def bobCopy : Refreshed := refreshed rq.1 copied bobO
 -- the copy pays with the same transaction: it is refused, the payment credited once
 #guard outcomes bobCopy == [⟨some .waitingConfirmations, none⟩, ⟨some .failed, none⟩] &&
-  (bobCopy.1.assetBalance usdt).future == 100
+  (bobCopy.1.assetBalance usdt).map (·.future) == .ok 100
 -- the refused copy is deleted on the proxy
 #guard ((proxyOf bobCopy.2.1).transferList iidQ).map (·.length) == .ok 1
 def copyIdx : Nat := ((bobCopy.2.2.find? (·.2.updatedStatus == some .failed)).map (·.1)).getD 0

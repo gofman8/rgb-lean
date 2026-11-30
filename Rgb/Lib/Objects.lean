@@ -91,7 +91,8 @@ structure AssetInfo where
   linkedToContract : Option String := none
   deriving DecidableEq, Repr, Inhabited
 
-/-- What a wallet holds of one asset on one UTXO, summed (`AssignmentsCollection`). -/
+/-- Assignments of one asset, summed: what an operation needs, or what its inputs hold
+(`AssignmentsCollection`). -/
 structure AssignmentsCollection where
   fungible : Nat := 0
   nonFungible : Bool := false

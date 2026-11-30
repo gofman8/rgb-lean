@@ -8,9 +8,11 @@ import Rgb.Consensus.Validation
 rgb-lib reads an EVM chain through a JSON-RPC node and never sends transactions to it.
 It reads:
 
-* from the bridge contract of a BFA asset, the lock that confirms a mint
-  (`getFundsInBlock(lockId, amount)`: the inclusion block plus one, or zero) as of the
-  latest finalized block, and the circulating supply (`circulatingSupply()`);
+* from the bridge contract of a BFA asset, the lock of a mint
+  (`getFundsInBlock(lockId, amount)`: the inclusion block plus one, or zero): as of the latest
+  finalized block for its status, which confirms the mint (`mint_lock_status`), and as of the
+  latest block for whether it is recorded in time, finalized or not (`mint_lock_recorded`); and
+  the circulating supply (`circulatingSupply()`);
 * from an `IRgbRejectList` contract, a reject list (`length()`, then `entries(start, end)`
   in pages);
 * the chain id, the latest block and the latest finalized block.
@@ -71,12 +73,17 @@ inductive Attempt where
   | answered (status : Nat)
   /-- Not sent: timed out, or failed otherwise (a refused connection, a failed lookup). -/
   | notSent (timeout : Bool)
+  /-- Not built (reqwest's builder error): an RPC URL that does not parse, has no host, or is
+  not `http` or `https`. -/
+  | notBuilt
   deriving DecidableEq, Repr
 
-/-- A temporary failure: HTTP 502, 503 or 504, or a send failure other than a timeout. -/
+/-- A temporary failure: HTTP 502, 503 or 504, or a send failure other than a timeout or a
+request that could not be built. -/
 def Attempt.temporary : Attempt → Bool
   | .answered s => s == 502 || s == 503 || s == 504
   | .notSent timeout => !timeout
+  | .notBuilt => false
 
 /-- The attempts `post` makes when they go as `outcomes` (`EvmClient::post`). -/
 def attemptsMade (outcomes : List Attempt) : List Attempt :=

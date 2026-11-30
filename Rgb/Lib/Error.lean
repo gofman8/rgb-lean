@@ -1,4 +1,4 @@
-import Rgb.Lib.Enums
+import Rgb.Lib.Objects
 
 /-!
 # rgb-lib errors
@@ -25,7 +25,8 @@ inductive Error where
   /-- An `Online` object of another session. -/
   | cannotChangeOnline
   | cannotCombinePsbts
-  /-- Only failed transfers can be deleted (and not those of a live reusable invoice). -/
+  /-- Only failed transfers can be deleted, not those of a live reusable invoice, nor, with
+  `no_asset_only`, a batch with an asset. -/
   | cannotDeleteBatchTransfer
   /-- `_end` of an operation not in a status that can end. -/
   | cannotEndTransfer (txid : String)
@@ -62,8 +63,9 @@ inductive Error where
   | inexistentWalletManifest (path : String)
   /-- No UTXO has a free allocation slot. -/
   | insufficientAllocationSlots
-  /-- The wallet holds less of the asset than the operation needs. -/
-  | insufficientAssignments (assetId : String) (available : Nat)
+  /-- The wallet holds less of the asset than the operation needs; `available` is what the
+  selected inputs hold. -/
+  | insufficientAssignments (assetId : String) (available : AssignmentsCollection)
   | insufficientBitcoins (needed available : Nat)
   | internal (details : String)
   | invalidAddress (details : String)
@@ -199,6 +201,9 @@ inductive Error where
 
 /-- Wallet results. -/
 abbrev Result (α : Type) := Except Error α
+
+/-- `invalidPsbt` text of a string that is not base64 (`PsbtParseError`). -/
+def psbtParseError : String := "error in PSBT base64 encoding"
 
 /-- `BitcoinNetwork::try_from(ChainNet)`: a Liquid chain net fails with its layer 1. -/
 def BitcoinNetwork.ofChainNet (c : ChainNet) : Result BitcoinNetwork :=

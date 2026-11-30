@@ -276,14 +276,24 @@ def WitnessVersion.descriptorFn : WitnessVersion → String
 
 /-- `list_transfers` asset filter. -/
 inductive AssetFilter where
+  /-- Any asset, or none. -/
   | anyOrNone
+  /-- Transfers of no asset. -/
   | none
   | id (assetId : String)
   deriving DecidableEq, Repr, Inhabited
 
+/-- The filter admits an asset transfer of asset `assetId`. -/
+def AssetFilter.admits (f : AssetFilter) (assetId : Option String) : Bool :=
+  match f with
+  | .anyOrNone => true
+  | .none => assetId.isNone
+  | .id x => assetId == some x
+
 /-- `list_transfers` scope. -/
 inductive TransferScope where
   | all
+  /-- The batches of this transaction (the TXID's text). -/
   | txid (t : String)
   | batchTransfer (idx : Nat)
   deriving DecidableEq, Repr, Inhabited

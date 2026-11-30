@@ -179,10 +179,20 @@ def newColoredAddress (w : Wallet) : Script × Wallet :=
   let w := if w.data.addressReuseColoredAuto then { w with coloredNext := max w.coloredNext 1 } else w
   (w.coloredScript w.coloredNext, { w with coloredNext := w.coloredNext + 1 })
 
-/-- A vanilla address: #0 with vanilla reuse, else the next one (`get_address`). -/
-def getAddress (w : Wallet) : Script × Wallet :=
+/-- A vanilla address: #0 with vanilla reuse, else the next one (`get_output_address`). -/
+def vanillaAddress (w : Wallet) : Script × Wallet :=
   if w.data.addressReuseVanilla then (w.vanillaScript 0, { w with vanillaNext := max w.vanillaNext 1 })
   else (w.vanillaScript w.vanillaNext, { w with vanillaNext := w.vanillaNext + 1 })
+
+/-- `update_backup_info`: an operation changed the wallet at `now`, so an older backup misses it. -/
+def updateBackupInfo (w : Wallet) (now : Nat) : Wallet :=
+  let info := { w.db.backupInfo with lastOperationTimestamp := now }
+  { w with db := { w.db with backupInfo := info } }
+
+/-- `get_address`: a vanilla address (`vanillaAddress`); a backup becomes required. -/
+def getAddress (w : Wallet) (now : Nat) : Script × Wallet :=
+  let (s, w) := w.vanillaAddress
+  (s, w.updateBackupInfo now)
 
 /-! ## Creation and going online -/
 
@@ -207,10 +217,12 @@ def checkOnline (w : Wallet) (o : Online) : Result Unit :=
   | none => .error .offline
   | some id => if id == o.id then .ok () else .error .cannotChangeOnline
 
-/-- Register colored outputs the chain shows (`sync` of the colored keychain). -/
+/-- Register the unspent colored outputs the chain shows (`sync_wallet` of the colored keychain
+without spent outputs, `list_unspent`). -/
 def sync (w : Wallet) (c : Chain) : Wallet :=
   let outs := c.allTxs.flatMap fun tx => tx.outputs.zipIdx.filterMap fun (o, i) =>
-    if w.isColored o.script then some (tx.outpoint i, o.value.toNat) else none
+    if w.isColored o.script && c.isUnspent (tx.outpoint i) then some (tx.outpoint i, o.value.toNat)
+    else none
   let db := outs.foldl (fun db (op, v) =>
     let known := db.txos.any fun t => t.outpoint == op && t.exists_
     if known then db else (db.setTxo op v).2) w.db
@@ -239,9 +251,11 @@ def parseProxyAuthKeys (keys : List (String × String)) :
   return out
 
 /-- Go online (`go_online`): the proxy authentication keys, then the EVM chains are checked (a
-failure leaves the wallet as it was); then the session is set; then the UTXOs the database
-thinks unspent must be unspent on chain, or spent by this wallet's own outgoing transfer
-waiting for its counterparty. After a failed consistency check the wallet is online. -/
+failure leaves the wallet as it was); then the session is set, keeping the id of a session the
+wallet has (the model has one indexer). Unless skipped, the consistency check then syncs the
+unspent colored outputs, and the UTXOs the database thinks unspent must be unspent on chain, or
+spent by this wallet's own outgoing transfer waiting for its counterparty. A failed consistency
+check leaves the wallet online, without the outputs it synced (its database changes roll back). -/
 def goOnline (w : Wallet) (world : World) (skipConsistencyCheck : Bool := false)
     (evmChains : List (Nat × Evm.EvmChain) := []) (proxyAuthKeys : List (String × String) := []) :
     Wallet × Online × Result Unit :=
@@ -251,17 +265,19 @@ def goOnline (w : Wallet) (world : World) (skipConsistencyCheck : Bool := false)
   match Evm.checkEvmChains world.evmNet (w.data.supportedSchemas.contains .bfa) evmChains with
   | .error e => (w, ⟨w.onlineId.getD 0⟩, .error e)
   | .ok chains =>
-  let w := { (w.sync world.chain) with
-    onlineId := some world.now, evmChains := chains, proxyAuthKeys := keys }
-  let o : Online := ⟨world.now⟩
+  let o : Online := ⟨w.onlineId.getD world.now⟩
+  let w := { w with onlineId := some o.id, evmChains := chains, proxyAuthKeys := keys }
   if skipConsistencyCheck then (w, o, .ok ()) else
-  let ownWaiting := w.db.batchTransfers.filter fun b => !b.incoming && b.status == .waitingCounterparty
+  let synced := w.sync world.chain
+  let ownWaiting := synced.db.batchTransfers.filter fun b =>
+    !b.incoming && b.status == .waitingCounterparty
   let spentByOwn (op : Outpoint) : Bool := ownWaiting.any fun b =>
-    b.txid.any fun t => (w.pending.find? (·.txid == t)).any (·.tx.spends op)
-  let diff := w.db.txos.filter fun t =>
+    b.txid.any fun t => (synced.pending.find? (·.txid == t)).any (·.tx.spends op)
+  let diff := synced.db.txos.filter fun t =>
     !t.spent && t.exists_ && !world.chain.isUnspent t.outpoint && !spentByOwn t.outpoint
-  (w, o, if diff.isEmpty then .ok ()
-    else .error (.inconsistency s!"spent bitcoins with another wallet: {diff.map (·.outpoint)}"))
+  if diff.isEmpty then (synced, o, .ok ())
+  else
+    (w, o, .error (.inconsistency s!"spent bitcoins with another wallet: {diff.map (·.outpoint)}"))
 
 /-- A fresh operation key (`gen_ed25519`); its seed names the wallet, the time and a counter. -/
 def newOperationKey (w : Wallet) (now : Nat) : ProxyCrypto.SecretKey × Wallet :=
@@ -270,11 +286,6 @@ def newOperationKey (w : Wallet) (now : Nat) : ProxyCrypto.SecretKey × Wallet :
 
 /-- EVM RPC URLs by chain id (`evm_rpc_urls`). -/
 def evmRpcUrls (w : Wallet) : Evm.EvmRpcUrls := w.evmChains.map fun (id, c) => (id, c.rpcUrl)
-
-/-- `update_backup_info`: an operation changed the wallet at `now`, so an older backup misses it. -/
-def updateBackupInfo (w : Wallet) (now : Nat) : Wallet :=
-  let info := { w.db.backupInfo with lastOperationTimestamp := now }
-  { w with db := { w.db with backupInfo := info } }
 
 /-! ## Allocations and slots -/
 
@@ -316,9 +327,9 @@ def getUtxo (w : Wallet) (exclude : List Outpoint) (pendingOperation : Bool)
 
 /-! ## Balances -/
 
-/-- Asset balance (`get_asset_balance`): settled, future and spendable, each
+/-- Balance of a known asset (`DbTxn::get_asset_balance`): settled, future and spendable, each
 capped at `u64::MAX`. -/
-def assetBalance (w : Wallet) (assetId : String) (now : Option Nat := none) : Balance :=
+def balanceOf (w : Wallet) (assetId : String) (now : Option Nat := none) : Balance :=
   let all := w.db.txos.map fun t => (t, w.db.allocationsOn t, w.db.pendingBlinded t now)
   let mine (a : LocalRgbAllocation) : Bool := a.assetId == some assetId
   let amt (a : LocalRgbAllocation) : Nat := a.assignment.mainAmount
@@ -359,12 +370,29 @@ def asset? (w : Wallet) (id : String) : Result DbAsset :=
   | some a => .ok a
   | none => .error (.assetNotFound id)
 
-/-- Unspent colored outputs with their allocations (`list_unspents`). -/
-def listUnspents (w : Wallet) (settledOnly : Bool := false) (now : Option Nat := none) :
-    List Unspent :=
-  (w.unspents now).map fun (t, allocs, pb) =>
-    ⟨⟨t.outpoint, t.btcAmount, true, t.exists_⟩,
-     (allocs.filter fun a => !settledOnly || a.settled).map fun a => ⟨a.assetId, a.assignment, a.settled⟩, pb⟩
+/-- `get_asset_balance`: the asset must be known (`check_asset_exists`), then `balanceOf`. -/
+def assetBalance (w : Wallet) (assetId : String) (now : Option Nat := none) : Result Balance := do
+  let _ ← w.asset? assetId
+  return w.balanceOf assetId now
+
+/-- `list_unspents`: colored TXOs not spent, or spent with a coloring of a transfer waiting for
+confirmations, with their settled or future allocations (only the settled ones with
+`settledOnly`); a spent TXO left with none is dropped. Then the vanilla UTXOs the chain shows,
+not colorable. `now` tells which reusable invoices are live. -/
+def listUnspents (w : Wallet) (c : Chain) (settledOnly : Bool := false)
+    (now : Option Nat := none) : List Unspent :=
+  let waiting := (w.db.assetTransfers.filter fun a =>
+    (w.db.batch? a.batchTransferIdx).any (·.status == .waitingConfirmations)).map (·.idx)
+  let almostSpent := (w.db.colorings.filter (waiting.contains ·.assetTransferIdx)).map (·.txoIdx)
+  let colored := (w.db.txos.filter fun t => !t.spent || almostSpent.contains t.idx).filterMap
+    fun t =>
+      let allocs := (w.db.allocationsOn t).filter fun a => a.settled || a.future
+      if allocs.isEmpty && t.spent then none
+      else some ⟨⟨t.outpoint, t.btcAmount, true, t.exists_⟩,
+        (allocs.filter fun a => !settledOnly || a.settled).map
+          fun a => ⟨a.assetId, a.assignment, a.settled⟩,
+        w.db.pendingBlinded t now⟩
+  colored ++ (w.vanillaUtxos c).map fun (op, v) => ⟨⟨op, v, false, true⟩, [], 0⟩
 
 /-- Kind of a transfer as `list_transfers` shows it: an incoming one by its recipient type, an
 outgoing one by the transition its operation recorded. -/
@@ -390,26 +418,40 @@ def assetInfo (w : Wallet) (a : DbAsset) (now : Option Nat := none) : AssetInfo 
   { assetId := a.id, schema := a.schema, ticker := a.ticker, name := a.name, details := a.details
     precision := a.precision, issuedSupply := a.initialSupply, maxSupply := a.maxSupply.getD a.initialSupply
     knownCirculatingSupply := a.knownCirculatingSupply.getD a.initialSupply, timestamp := a.timestamp
-    addedAt := a.addedAt, balance := w.assetBalance a.id now, rejectList := a.rejectList
+    addedAt := a.addedAt, balance := w.balanceOf a.id now, rejectList := a.rejectList
     bridgeLocation := a.bridgeLocation, linkedFromContract := a.linkedFromContract
     linkedToContract := a.linkedToContract }
 
-/-- Assets of the requested schemas (all when none is given), in schema order (`list_assets`),
-with their balances as of `now`. -/
+/-- Assets of the requested schemas (all when none is given), with their balances as of `now`
+(`list_assets`): one list per schema, in `AssetSchema.all` order, whatever order or repetition
+the request has. -/
 def listAssets (w : Wallet) (schemas : List AssetSchema := []) (now : Option Nat := none) :
     List AssetInfo :=
-  let ss := if schemas.isEmpty then AssetSchema.all else schemas
+  let ss := if schemas.isEmpty then AssetSchema.all else AssetSchema.all.filter schemas.contains
   ss.flatMap fun s => (w.db.assets.filter (·.schema == s)).map (w.assetInfo · now)
 
-/-- Transfers of an asset as `list_transfers` shows them. -/
-def listTransfers (w : Wallet) (assetId : Option String) : Result (List TransferView) := do
-  if let some id := assetId then
-    if (w.db.asset? id).isNone then throw (.assetNotFound id)
+/-- Transfers as `list_transfers` shows them, by transfer index: those of user-driven asset
+transfers the filter matches, in the scope's batches. A filter's asset must be known; an unknown
+batch index is refused, an unknown TXID gives no transfer. -/
+def listTransfers (w : Wallet) (filter : AssetFilter) (scope : TransferScope := .all) :
+    Result (List TransferView) := do
+  if let .id x := filter then
+    let _ ← w.asset? x
+  let batches ← match scope with
+    | .all => pure none
+    | .txid t => pure (some ((w.db.batchTransfers.filter (·.txid.map toString == some t)).map
+        (·.idx)))
+    | .batchTransfer i =>
+      if (w.db.batch? i).isNone then throw (.batchTransferNotFound i) else pure (some [i])
   return (w.db.transfers.filterMap fun t =>
     (w.db.assetTransfers.find? (·.idx == t.assetTransferIdx)).bind fun a =>
-      if a.assetId != assetId || !a.userDriven then none else
+      if !filter.admits a.assetId || !a.userDriven ||
+        !(batches.all (·.contains a.batchTransferIdx)) then none else
       (w.db.batch? a.batchTransferIdx).map fun b =>
         let colorings := w.db.coloringsOf a.idx
+        -- the TXOs of the change colorings, by index, each once
+        let changeTxos := ((colorings.filter (·.type == .change)).filterMap
+          (w.db.txoByIdx? ·.txoIdx)).mergeSort (·.idx ≤ ·.idx)
         { idx := t.idx, batchTransferIdx := b.idx, createdAt := b.createdAt, updatedAt := b.updatedAt
           status := b.status, requestedAssignment := t.requestedAssignment
           assignments := (colorings.filter (·.type != .input)).map (·.assignment)
@@ -418,8 +460,7 @@ def listTransfers (w : Wallet) (assetId : Option String) : Result (List Transfer
             | some (.blind o) => some o
             | some (.witness (some v)) => b.txid.map (⟨·, v⟩)
             | _ => none
-          changeUtxos := ((colorings.filter (·.type == .change)).filterMap fun c =>
-            (w.db.txoByIdx? c.txoIdx).map (·.outpoint))
+          changeUtxos := changeTxos.eraseDups.map (·.outpoint)
           expirationTimestamp := b.expiration })
 
 /-- Status of every transfer of an asset, by batch index. -/

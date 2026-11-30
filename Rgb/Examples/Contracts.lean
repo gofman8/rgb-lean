@@ -33,14 +33,27 @@ def mainnetWallet : Wallet :=
 #guard (bob1.importContract world2.now exported (size := 16 * 1024 * 1024 + 1)) matches .error (.fileTooLarge _ _)
 
 -- fee estimation: exact targets, interpolation, bounds
-def estimates : List (Nat × Nat) := [(1, 20), (6, 10), (144, 2)]
+def estimates : List (Nat × Rat) := [(1, 20), (6, 10), (144, 2)]
 #guard Wallet.feeEstimation estimates 6 == .ok 10
 #guard Wallet.feeEstimation estimates 3 == .ok 16
 #guard Wallet.feeEstimation estimates 0 == .error .invalidEstimationBlocks
 #guard Wallet.feeEstimation estimates 1009 == .error .invalidEstimationBlocks
 #guard Wallet.feeEstimation [] 6 == .error .cannotEstimateFees
 #guard Wallet.feeEstimation estimates 500 == .error (.internal "esplora map doesn't contain the expected keys")
+-- the interpolation is not rounded, either way; estimates are fractional sat/vB
+#guard Wallet.feeEstimation [(1, 20), (6, 11)] 3 == .ok 16.4
+#guard Wallet.feeEstimation [(1, 10), (6, 11)] 3 == .ok 10.4
+#guard Wallet.feeEstimation [(1, 1.5), (6, 2.5)] 6 == .ok 2.5
+-- it needs the wallet's session first
+#guard alice5.getFeeEstimation aliceO estimates 3 == .ok 16
+#guard bob0.getFeeEstimation aliceO estimates 0 == .error .offline
+#guard alice5.getFeeEstimation ⟨0⟩ estimates 3 == .error .cannotChangeOnline
 
+-- importing a contract makes a backup required
+#guard (bob1.importContract (world2.now + 9) exported).map (·.db.backupInfo.lastOperationTimestamp)
+  == .ok (world2.now + 9)
+-- BDK finalizes a PSBT when every input is final, so one with no input
+#guard Wallet.finalizePsbt (mkTx [] []) == .ok (mkTx [] [])
 
 /-! ## An IFA asset imported or received -/
 
@@ -90,6 +103,6 @@ def bobSettled130 : Wallet :=
   (bobGot130.1.refresh { acked.2.1 with chain := acked.2.1.chain.mine } bobO).toOption.get!.1
 -- then 130
 #guard knownSupply bobSettled130 == some 130 &&
-  bobSettled130.assetBalance ifaId == ⟨130, 130, 130⟩
+  bobSettled130.assetBalance ifaId == .ok ⟨130, 130, 130⟩
 
 end Rgb.Examples.ContractsScenario

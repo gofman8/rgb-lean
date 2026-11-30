@@ -54,11 +54,11 @@ def bobMO : Online := onB.2.1
 
 /-- The mint rights a wallet holds settled. -/
 def rights (w : Wallet) : Nat :=
-  ((w.listUnspents.flatMap (·.rgbAllocations)).filter fun a =>
+  (((w.listUnspents wm0.chain).flatMap (·.rgbAllocations)).filter fun a =>
     a.assetId == some bfa && a.assignment == .mintRight && a.settled).length
 
 -- three mint rights on three UTXOs; a BFA asset issues nothing at genesis
-#guard rights aliceM == 3 && aliceM.assetBalance bfa == ⟨0, 0, 0⟩
+#guard rights aliceM == 3 && aliceM.assetBalance bfa == .ok ⟨0, 0, 0⟩
 -- both wallets went online with the bridge's chain
 #guard onA.2.2 == .ok () && onB.2.2 == .ok ()
 
@@ -202,8 +202,8 @@ def lockM : LockId := LockId.of mintOpid mintOp.txid
   [⟨toString mintOpid, lockM, 500, 80, 1, addressText bridgeAddress⟩]
 -- the locks it waits for are saved
 #guard (bobC1.1.mintLocks.map fun (_, p) => p.claims.map (·.lockId)) == [[lockM]]
--- nothing is received yet
-#guard bobC1.1.assetBalance bfa == ⟨0, 0, 0⟩ && (bobC1.1.db.asset? bfa).isNone
+-- nothing is received yet: the asset is unknown, so is its balance
+#guard bobC1.1.assetBalance bfa == .error (.assetNotFound bfa) && (bobC1.1.db.asset? bfa).isNone
 -- a checked received mint cannot be failed: it expires by its lock only
 #guard (bobC1.1.failTransfers bobC1.2.1 bobMO (some inv.batchTransferIdx)).2.2
   == .error .cannotFailBatchTransfer
@@ -237,7 +237,7 @@ def bobC3 : Refreshed := refreshed bobC2.1 wFinal bobMO
     (a.ticker, a.bridgeLocation, a.knownCirculatingSupply))
   == some (some "₿TC", some (.evm ⟨1, bridgeAddress⟩), some 500)
 -- the 500 are pending in
-#guard bobC3.1.assetBalance bfa == ⟨0, 500, 0⟩
+#guard bobC3.1.assetBalance bfa == .ok ⟨0, 500, 0⟩
 -- the proxy may drop the consignment
 #guard (proxyOf bobC3.2.1).transferList invId == .ok [(mintTid, .retrieved)]
 
@@ -271,9 +271,9 @@ def aliceDoneM : Refreshed := refreshed aliceE1 bobDoneM.2.1 aliceMO
 #guard statusOf bobDoneM.1 inv.batchTransferIdx == some .settled &&
   statusOf aliceDoneM.1 mintIdx == some .settled
 -- Bob holds the 500 minted
-#guard bobDoneM.1.assetBalance bfa == ⟨500, 500, 500⟩
+#guard bobDoneM.1.assetBalance bfa == .ok ⟨500, 500, 500⟩
 -- Alice holds no asset, two mint rights left
-#guard aliceDoneM.1.assetBalance bfa == ⟨0, 0, 0⟩ && rights aliceDoneM.1 == 2
+#guard aliceDoneM.1.assetBalance bfa == .ok ⟨0, 0, 0⟩ && rights aliceDoneM.1 == 2
 -- both know the circulating supply the bridge accounts
 #guard ((bobDoneM.1.listAssets [.bfa]).map (·.knownCirculatingSupply)) == [500] &&
   ((aliceDoneM.1.listAssets [.bfa]).map (·.knownCirculatingSupply)) == [500]
@@ -384,10 +384,10 @@ def bobY : Refreshed := refreshed rcv4.1 m4.2.1 bobMO
 def bobNoEvm : Wallet := (bob1.goOnline wm0).1
 def rcv5 : Wallet × World × ReceiveData :=
   (bobNoEvm.blindReceive wm0 none (.fungible 500) (wm0.now + 86400) [endpoint]
-    (online := some ⟨wm0.now⟩)).toOption.get!
+    (online := some bobMO)).toOption.get!
 def m5 : Wallet × World × Wallet.MintBeginResult :=
   (mintBy aliceM rcv5.2.1 (toMint rcv5.2.2 500) 80).toOption.get!
-def bobZ : Refreshed := refreshed rcv5.1 m5.2.1 ⟨wm0.now⟩
+def bobZ : Refreshed := refreshed rcv5.1 m5.2.1 bobMO
 -- without an RPC URL for the bridge's chain the receiver waits, without checking the mint
 #guard reported bobZ rcv5.2.2.batchTransferIdx == some ⟨none, none⟩ &&
   bobZ.1.getReceivedMint rcv5.2.2.recipientId == []
@@ -396,16 +396,16 @@ def bobZ : Refreshed := refreshed rcv5.1 m5.2.1 ⟨wm0.now⟩
 def bobNear : Wallet := (bob1.goOnline wm0 (evmChains := [(1, ⟨evmUrl, 5, 20⟩)])).1
 def rcv6 : Wallet × World × ReceiveData :=
   (bobNear.blindReceive wm0 none (.fungible 500) (wm0.now + 86400) [endpoint]
-    (online := some ⟨wm0.now⟩)).toOption.get!
+    (online := some bobMO)).toOption.get!
 def m6 : Wallet × World × Wallet.MintBeginResult :=
   (mintBy aliceM rcv6.2.1 (toMint rcv6.2.2 500) 80).toOption.get!
 -- a mint committing to a block too far after the latest one, its lock not recorded: refused
-#guard reported (refreshed rcv6.1 m6.2.1 ⟨wm0.now⟩) rcv6.2.2.batchTransferIdx
+#guard reported (refreshed rcv6.1 m6.2.1 bobMO) rcv6.2.2.batchTransferIdx
   == some ⟨some .failed, none⟩
 /-- The lock of that mint recorded at block 52, not finalized. -/
 def wRec6 : World :=
   withLedger m6.2.1 (ledgerAt 55 50 [⟨LockId.of m6.2.2.opid m6.2.2.op.txid, 500, 52⟩] 500)
-def bobRec6 : Refreshed := refreshed rcv6.1 wRec6 ⟨wm0.now⟩
+def bobRec6 : Refreshed := refreshed rcv6.1 wRec6 bobMO
 -- with its lock recorded the bound does not apply: the mint is checked and waits
 #guard reported bobRec6 rcv6.2.2.batchTransferIdx == some ⟨none, none⟩ &&
   (bobRec6.1.getReceivedMint rcv6.2.2.recipientId).length == 1

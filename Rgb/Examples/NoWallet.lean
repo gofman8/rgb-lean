@@ -235,6 +235,41 @@ def validateMintWith (r : Option ClaimResolver) :=
 #guard (CheckedClaimResolver.check (.custom 137 fun _ => true) (.evm bridge)).map (fun _ => ())
   == .error (.wrongChainId 1 137)
 
+/-- A BFA genesis granting a mint right on `utxoA` and one on `utxoB`. -/
+def twoRights : Genesis :=
+  { bfaGenesis none with assignments := OrdMap.ofList [(osMint, .declarative
+      [.revealed ⟨utxoA.txid, utxoA.vout, 3⟩, .revealed ⟨utxoB.txid, utxoB.vout, 4⟩])] }
+/-- The mint spending right `no`, to its own seal on output 1. -/
+def mintNo (no : UInt16) : Transition :=
+  let out : GraphSeal := GraphSeal.witnessVout 1 (9 + no.toUInt64)
+  { mintOf twoRights with
+    inputs := [⟨twoRights.id, osMint, no⟩]
+    assignments := OrdMap.ofList [(osAsset, .fungible [(.revealed out, ⟨500⟩)])] }
+/-- Both mints in one witness. -/
+def twoW : WitnessBundle := witnessOf twoRights.contractId [utxoA, utxoB] [mintNo 0, mintNo 1]
+/-- The claim of the mint that sorts first in `Claim` order, which is confirmed first. -/
+def firstClaim : Claim :=
+  let cs := [0, 1].map fun no => Claim.lock (mintNo no).id twoW.witnessId 500 30
+  (cs.mergeSort fun a b => compare a b != .gt).head!
+/-- A resolver answering `first` for `firstClaim` and `second` for the other claim. -/
+def answering (first second : Except ClaimResolverError Bool) : ClaimResolver where
+  evmChainId := .ok 1
+  isConfirmed ex _ c := (if c == firstClaim then first else second).map (·, ex)
+def validateTwo (r : ClaimResolver) :=
+  validateConsignmentWithResolver "two.rgb"
+    (.transfer { transfer := true, genesis := twoRights, bundles := [twoW] })
+    (chain0.resolver .bitcoinRegtest) (some r) none none
+    { opts with offchainTxid := some (toString twoW.witnessId) }
+
+#guard (validateTwo (answering (.ok true) (.ok true))).map (·.assetSchema) == .ok .bfa
+-- a resolver's own unconfirmed error counts as an unconfirmed claim, so a later claim's error
+-- is reported; when no claim fails otherwise, the first unconfirmed one is
+#guard validateTwo
+    (answering (.error (.unconfirmed firstClaim.opid)) (.error (.resolverIssue "down")))
+  == .error (.network "down")
+#guard validateTwo (answering (.error (.unconfirmed firstClaim.opid)) (.ok false))
+  == .error (.mintLockNotFound (toString firstClaim.opid))
+
 /-! ## Reject lists -/
 
 def listUrl : String := "https://issuer.example/list"
@@ -257,6 +292,9 @@ def validateListed (rl : Option RejectListResolver) :=
   == [mintRightSpent, minted]
 -- a rejected terminal output refuses the consignment
 #guard validateListed (some (bodyList (toString minted)))
+  == .error (.consignmentRejected [toString minted])
+-- with a form feed before it and a vertical tab after it: trimmed, the same line
+#guard validateListed (some (bodyList ("\x0C" ++ toString minted ++ "\x0B")))
   == .error (.consignmentRejected [toString minted])
 -- the latest line wins: reject then allow accepts it
 #guard validateListed (some (bodyList s!"{minted}\n!{minted}")) matches .ok _
@@ -286,9 +324,10 @@ def web (body : String) : Web := fun u =>
 #guard fetchUrlRejectList (web "x") listUrl == .ok "x"
 #guard fetchUrlRejectList (web "x") "ftp://issuer.example/list"
   == .error (.rejectListService "unsupported reject list URL scheme: ftp")
--- a redirect is not followed: it is a failed request
+-- a redirect is not followed: it is a failed request, its status shown with its reason phrase
 #guard fetchUrlRejectList (web "x") "https://issuer.example/moved"
-  == .error (.rejectListService "reject list request failed: HTTP 302")
+  == .error (.rejectListService "reject list request failed: HTTP 302 Found")
+#guard httpStatusText 404 == "404 Not Found" && httpStatusText 599 == "599 <unknown status code>"
 #guard fetchUrlRejectList (web "x") "issuer.example"
   == .error (.rejectListService "relative URL without a base")
 #guard fetchUrlRejectList (web "é") listUrl
@@ -319,7 +358,8 @@ def validateEvmListed (entries : List RejectListRecord) :=
 def otherChainListed : Minted := mintedOf (bfaGenesis (some (.evm ⟨137, listAddress⟩)))
 #guard validateMint (net (ledger 20 [⟨otherChainListed.lockId, 500, 10⟩])) urls otherChainListed
   == .error (.noEvmRpcUrl 137)
--- the node reports how many leading entries are finalized; pages hold the rest
+-- the node reports how many leading entries are finalized; pages read every entry as of the
+-- latest block
 #guard ((listLedger [⟨evmMinted, true, 10⟩, ⟨evmMinted, false, 22⟩]).node.rejectListEntries
     listAddress).map (·.finalized) == .ok 1
 -- pages of one entry read the same list as pages of a thousand
@@ -394,6 +434,8 @@ def saved : PendingMintLocks :=
 #guard attemptsMade [.answered 503, .notSent false, .answered 502, .answered 200]
   == [.answered 503, .notSent false, .answered 502]
 #guard attemptsMade [.notSent true, .answered 200] == [.notSent true]
+-- a request that cannot be built (an RPC URL that does not parse) is not sent again either
+#guard attemptsMade [.notBuilt, .answered 200] == [.notBuilt]
 
 /-! ## Inspection -/
 
@@ -432,7 +474,7 @@ def psbtTx : Tx := niaFascia.sealWitness.tx
 
 def inspectNiaFascia (entropy : Option UInt64) (maxBundles : Nat := 4)
     (file : FasciaFile := .file 2000 (some niaFascia) false) :=
-  inspectFascia psbtTx "op.fascia" file entropy 4096 maxBundles .regtest
+  inspectFascia (.ok psbtTx) "op.fascia" file entropy 4096 maxBundles .regtest
 
 -- without a wallet an input outside the bundle shows its opout only
 #guard (inspectNiaFascia none).map (fun i => i.operations.map fun o => o.transitions.map (·.inputs))
@@ -446,10 +488,17 @@ def inspectNiaFascia (entropy : Option UInt64) (maxBundles : Nat := 4)
   == .error (.fileTooLarge "op.fascia" 4096)
 #guard inspectNiaFascia none 4 (.file 2000 (some niaFascia) true)
   == .error (.invalidFilePath "op.fascia")
-#guard inspectFascia (mkTx [utxoB] []) "op.fascia" (.file 2000 (some niaFascia) false) none 4096
-    4 .regtest
+#guard inspectFascia (.ok (mkTx [utxoB] [])) "op.fascia" (.file 2000 (some niaFascia) false) none
+    4096 4 .regtest
   == .error (.rgbInspection
     s!"fascia witness ID {niaW.witnessId} does not match PSBT TXID {(mkTx [utxoB] []).txid}")
+-- the PSBT text is read first: one that is not a PSBT wins over a missing or too large file
+#guard inspectFascia (.error psbtParseError) "inexistent" .missing none 4096 4 .regtest
+  == .error (.invalidPsbt psbtParseError)
+#guard inspectFascia (.error psbtParseError) "op.fascia" (.file 5000 (some niaFascia) false) none
+    4096 4 .regtest == .error (.invalidPsbt psbtParseError)
+#guard inspectFascia (.ok psbtTx) "inexistent" .missing none 4096 4 .regtest
+  == .error (.invalidFilePath "inexistent")
 -- a fascia whose MPC block does not carry its entropy is inspected only with the entropy given;
 -- a wrong one is caught by the commitment it gives
 def noEntropy : FasciaFile :=

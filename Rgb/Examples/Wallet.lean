@@ -36,7 +36,7 @@ def alice0 : Wallet := (Wallet.create dataOf (keysOf "alice")).toOption.get!
   matches .error (.invalidPubkey _)
 
 /-- Fund Alice's first vanilla address with 100000 sats. -/
-def fundAddr : Script × Wallet := alice0.getAddress
+def fundAddr : Script × Wallet := alice0.getAddress 1700000000
 def world0 : World := { chain := (({} : Chain).fund fundAddr.1 100000 0).1, now := 1700000000 }
 def alice1 : Wallet := fundAddr.2
 def online : Wallet × Online × Result Unit := alice1.goOnline world0
@@ -55,14 +55,24 @@ def alice3 : Wallet := created.1
 def world1 : World := { created.2.1 with chain := created.2.1.chain.mine }
 
 #guard created.2.2 == 5
-#guard (alice3.listUnspents).length == 5
+-- the five colored UTXOs, then the vanilla change, which cannot be colored
+#guard (alice3.listUnspents world1.chain).map (·.utxo.colorable)
+  == [true, true, true, true, true, false]
 -- with up_to, enough free UTXOs means nothing to do
-#guard (alice3.createUtxosBegin world1 true (feeRate := 1)).map (·.2.txid) == .error .allocationsAlreadyAvailable
+#guard (alice3.createUtxosBegin world1 onl true (feeRate := 1)).map (·.2.txid)
+  == .error .allocationsAlreadyAvailable
 -- fee rate bounds
-#guard (alice3.createUtxosBegin world1 false (feeRate := 0)).map (·.2.txid)
+#guard (alice3.createUtxosBegin world1 onl false (feeRate := 0)).map (·.2.txid)
   == .error (.invalidFeeRate "value under minimum 1")
-#guard (alice3.createUtxosBegin world1 false (size := some 0) (feeRate := 1)).map (·.2.txid)
+#guard (alice3.createUtxosBegin world1 onl false (size := some 0) (feeRate := 1)).map (·.2.txid)
   == .error .invalidAmountZero
+-- the begin needs the wallet's session first
+#guard (alice1.createUtxosBegin world1 onl false (feeRate := 0)).map (·.2.txid) == .error .offline
+#guard (alice3.createUtxosBegin world1 ⟨0⟩ false (feeRate := 0)).map (·.2.txid)
+  == .error .cannotChangeOnline
+-- going online again keeps the session: an earlier handle stays valid
+def again : Wallet × Online × Result Unit := alice3.goOnline { world1 with now := world1.now + 5 }
+#guard again.2.1 == onl && again.1.checkOnline onl == .ok ()
 -- a watch-only wallet cannot sign
 #guard ({ alice2 with keys := { alice2.keys with mnemonic := none } }.createUtxos world0 onl false)
   matches .error .watchOnly
@@ -74,8 +84,8 @@ def alice4 : Wallet := issued.1
 def usdt : String := issued.2.id
 
 -- two allocations on two UTXOs, the whole supply settled and spendable
-#guard alice4.assetBalance usdt == ⟨1000, 1000, 1000⟩
-#guard ((alice4.listUnspents).filter (·.rgbAllocations.length > 0)).length == 2
+#guard alice4.assetBalance usdt == .ok ⟨1000, 1000, 1000⟩
+#guard ((alice4.listUnspents world1.chain).filter (·.rgbAllocations.length > 0)).length == 2
 #guard alice4.transferStatuses usdt == [(alice4.db.batchTransfers.getLast!.idx, .settled, .issuance)]
 -- input checks, in rgb-lib's order
 #guard (alice3.issueAssetNia 1 "USDT" "Tether" 2 []).map (·.2.id) == .error .noIssuanceAmounts
@@ -124,6 +134,11 @@ def addr1 : String := "0x0000000000000000000000000000000000000001"
   == .error (.internal "invalid name")
 #guard (alice3.issueAssetNia 1 "USDT" "Tether" 2 [18446744073709551615, 1]).map (·.2.id)
   == .error .tooHighIssuanceAmounts
+-- amounts are added in order: an overflow before a zero is reported, a zero before an overflow
+#guard totalIssueAmount [18446744073709551615, 1, 0] == .error .tooHighIssuanceAmounts
+#guard totalIssueAmount [0, 18446744073709551615, 1] == .error .invalidAmountZero
+#guard totalInflationAmount [18446744073709551615, 1, 0] 0 == .error .tooHighInflationAmounts
+#guard totalInflationAmount [5] 18446744073709551615 == .error .tooHighInflationAmounts
 -- each amount needs its own UTXO
 #guard (alice3.issueAssetNia 1 "USDT" "Tether" 2 [1, 1, 1, 1, 1, 1]).map (·.2.id) == .error .insufficientAllocationSlots
 -- a schema the wallet does not support
@@ -131,7 +146,8 @@ def addr1 : String := "0x0000000000000000000000000000000000000001"
   == .error (.unsupportedSchema .cfa)
 
 -- UDA: one token; IFA: inflation rights need empty UTXOs; BFA: mint rights
-#guard ((alice3.issueAssetUda 1 "NFT" "Unique" none 0).map fun (w, a) => w.assetBalance a.id) == .ok ⟨1, 1, 1⟩
+#guard ((alice3.issueAssetUda 1 "NFT" "Unique" none 0).bind fun (w, a) => w.assetBalance a.id)
+  == .ok ⟨1, 1, 1⟩
 #guard ((alice3.issueAssetIfa 1 "INF" "Inflatable" 0 [100] [50] (linkRight := true)).map
   fun (_, a) => (a.initialSupply, a.maxSupply)) == .ok (100, some 150)
 #guard (alice3.issueAssetIfa 1 "INF" "Inflatable" 0 [] []).map (·.2.id) == .error .noIssuanceAmounts
@@ -140,32 +156,63 @@ def addr1 : String := "0x0000000000000000000000000000000000000001"
 #guard (alice3.issueAssetBfa 1 "₿" "Bridged" 0 2 1 "0000").map (·.2.id)
   == .error (.invalidEvmContractAddress "address must start with 0x")
 #guard ((alice3.issueAssetBfa 1 "₿" "Bridged" 0 2 1 "0x0000000000000000000000000000000000000001").map
-  fun (w, a) => (w.listUnspents.filter (·.rgbAllocations.any (·.assignment == .mintRight))).length == 2 &&
+  fun (w, a) => ((w.listUnspents world1.chain).filter
+    (·.rgbAllocations.any (·.assignment == .mintRight))).length == 2 &&
     a.initialSupply == 0) == .ok true
 -- the bridge contract address is read as its 20 bytes, from hex of either case
 def bridgeAddr : String := "0x" ++ String.ofList (List.replicate 38 '0') ++ "Ff"
 #guard ((alice3.issueAssetBfa 1 "₿" "Bridged" 0 2 1 bridgeAddr).map (·.2.bridgeLocation))
   == .ok (some (.evm ⟨1, ⟨List.replicate 19 0 ++ [255]⟩⟩))
+-- the contract an asset is linked from: its id must read as a contract id (before the amounts),
+-- then, unless the contract checks are skipped, it must be a known asset of a schema with links
+#guard (alice4.issueAssetIfa 1 "INF" "Inflatable" 0 [] [] (linkedFrom := some "garbage")).map
+  (·.2.id) == .error (.invalidContractId "garbage")
+#guard (alice4.issueAssetBfa 1 "₿" "Bridged" 0 0 1 addr1 (linkedFrom := some "garbage")).map
+  (·.2.id) == .error (.invalidContractId "garbage")
+#guard (alice4.issueAssetIfa 1 "INF" "Inflatable" 0 [100] [] (linkedFrom := some usdt)).map
+  (·.2.id) == .error (.invalidLinkedContract usdt "schema Nia doesn't support links")
+#guard (alice4.issueAssetIfa 1 "INF" "Inflatable" 0 [100] [] (linkedFrom := some "rgb:x")).map
+  (·.2.id) == .error (.unknownLinkedContract "rgb:x")
+#guard (alice4.issueAssetIfa 1 "INF" "Inflatable" 0 [100] [] (linkedFrom := some "rgb:x")
+  (skipContractChecks := true)).map (·.2.linkedFromContract) == .ok (some "rgb:x")
+#guard (alice4.issueAssetBfa 1 "₿" "Bridged" 0 2 1 addr1 (linkedFrom := some "rgb:x")
+  (skipContractChecks := true)).map (·.2.linkedFromContract) == .ok (some "rgb:x")
+
+/-! ## Balances and listings -/
+
+-- the balance of an asset the wallet does not know is refused
+#guard alice4.assetBalance "rgb:none" == .error (.assetNotFound "rgb:none")
+/-- Alice with an NIA and a UDA asset. -/
+def alice4u : Wallet := (alice4.issueAssetUda 1700000800 "NFT" "Unique" none 0).toOption.get!.1
+-- assets are listed by schema in the library's order, each schema once
+#guard (alice4u.listAssets [.uda, .nia, .uda]).map (·.schema) == [.nia, .uda]
+#guard (alice4u.listAssets).map (·.schema) == [.nia, .uda]
 
 /-! ## Pending vanilla transactions -/
 
 -- a non-dry-run begin reserves its inputs until it ends or is aborted
-def pendingUtxos : Wallet × Tx := (alice2.createUtxosBegin world0 false (feeRate := 1)).toOption.get!
+def pendingUtxos : Wallet × Tx :=
+  (alice2.createUtxosBegin world0 onl false (feeRate := 1)).toOption.get!
 #guard (pendingUtxos.1.listPendingVanillaTxs).map (·.2) == [.createUtxos]
 -- reserved inputs cannot be used by another begin
-#guard (pendingUtxos.1.createUtxosBegin world0 false (feeRate := 1)).map (·.2.txid)
+#guard (pendingUtxos.1.createUtxosBegin world0 onl false (feeRate := 1)).map (·.2.txid)
   matches .error (.insufficientBitcoins _ _)
-#guard ((pendingUtxos.1.abortPendingVanillaTx pendingUtxos.2.txid).map (·.listPendingVanillaTxs)) == .ok []
-#guard (alice2.abortPendingVanillaTx pendingUtxos.2.txid).map (·.coloredNext) == .error .cannotAbortPendingVanillaTx
+#guard ((pendingUtxos.1.abortPendingVanillaTx pendingUtxos.2.txid world0.now).map
+  (·.listPendingVanillaTxs)) == .ok []
+#guard (alice2.abortPendingVanillaTx pendingUtxos.2.txid world0.now).map (·.coloredNext)
+  == .error .cannotAbortPendingVanillaTx
 
 -- ending it again counts as its broadcast once the chain knows the transaction, in the mempool
 -- or mined (`broadcast_tx`)
 def ended : Wallet × World × Nat :=
-  (pendingUtxos.1.vanillaEnd world0 pendingUtxos.2 .createUtxos).toOption.get!
+  (pendingUtxos.1.vanillaEnd world0 onl pendingUtxos.2 .createUtxos).toOption.get!
 #guard ended.2.2 == 5 && ended.1.listPendingVanillaTxs == []
-#guard (ended.1.vanillaEnd ended.2.1 pendingUtxos.2 .createUtxos).map (·.2.2) == .ok 5
-#guard (ended.1.vanillaEnd { ended.2.1 with chain := ended.2.1.chain.mine } pendingUtxos.2
+#guard (ended.1.vanillaEnd ended.2.1 onl pendingUtxos.2 .createUtxos).map (·.2.2) == .ok 5
+#guard (ended.1.vanillaEnd { ended.2.1 with chain := ended.2.1.chain.mine } onl pendingUtxos.2
   .createUtxos).map (·.2.2) == .ok 5
+-- the end needs the wallet's session too
+#guard (ended.1.vanillaEnd ended.2.1 ⟨0⟩ pendingUtxos.2 .createUtxos).map (·.2.2)
+  == .error .cannotChangeOnline
 
 /-! ## Fee rates the node refuses -/
 
@@ -184,5 +231,57 @@ def sendAt (world : World) (rate : Nat) : Result Nat :=
 -- and a mempool can refuse one below its minimum
 #guard sendAt { richWorld with chain := { richWorld.chain with minFeeRate := 5 } } 2
   matches .error (.minFeeNotMet _)
+
+/-! ## Draining -/
+
+-- BDK's coin selection refuses inputs that do not pay the fee without the output, needing that
+-- fee; then an output below dust once its own fee is paid, needing the dust limit and with what
+-- is left after the whole fee available
+#guard (alice2.drainTo world0 onl payee 1450).map (·.2.2)
+  == .error (.insufficientBitcoins 100050 100000)
+#guard (alice2.drainTo world0 onl payee 891).map (·.2.2) == .error (.insufficientBitcoins 294 208)
+#guard (alice2.drainTo world0 onl payee 890).map (fun (_, w, t) => (w.chain.findTx? t).isSome)
+  == .ok true
+
+/-! ## Backup info -/
+
+/-- The time of a wallet's last operation, which a later backup must follow. -/
+def lastOp (w : Wallet) : Nat := w.db.backupInfo.lastOperationTimestamp
+def later : World := { world0 with now := world0.now + 7 }
+-- getting an address, ending a vanilla transaction, a begin that reserves its inputs and an
+-- abort each make a backup required, at their time
+#guard lastOp (alice0.getAddress 1700000003).2 == 1700000003
+#guard (alice2.createUtxos later onl false).map (lastOp ·.1) == .ok later.now
+#guard (alice2.sendBtc later onl payee 1000 1).map (lastOp ·.1) == .ok later.now
+#guard (alice2.drainTo later onl payee 1).map (lastOp ·.1) == .ok later.now
+#guard (alice2.createUtxosBegin later onl false (feeRate := 1)).map (lastOp ·.1) == .ok later.now
+#guard (pendingUtxos.1.abortPendingVanillaTx pendingUtxos.2.txid later.now).map lastOp
+  == .ok later.now
+-- a dry run does not
+#guard (alice2.createUtxosBegin later onl false (feeRate := 1) (dryRun := true)).map (lastOp ·.1)
+  == .ok (lastOp alice2)
+
+/-! ## The consistency check of going online -/
+
+/-- An output to Alice's colored address #10, which another wallet spends before she sees it. -/
+def unseen : Chain × Outpoint := world1.chain.fund (alice3.coloredScript 10) 700 77
+def spentUnseen : World :=
+  let spend := mkTx [unseen.2] [⟨600, .p2wpkh "x"⟩]
+  { world1 with chain := ((unseen.1.broadcast spend).toOption.get!).mine }
+/-- Whether going online in `world` leaves a row for that output. -/
+def registers (world : World) (skip : Bool := false) : Bool :=
+  (alice3.goOnline world skip).1.db.txos.any (·.outpoint == unseen.2)
+-- only unspent outputs are synced: a spent one gets no row and no inconsistency
+#guard (alice3.goOnline spentUnseen).2.2 == .ok () && !registers spentUnseen
+#guard registers { world1 with chain := unseen.1 }
+-- the sync is part of the consistency check: skipped, nothing is synced
+#guard !registers { world1 with chain := unseen.1 } (skip := true)
+/-- That output unspent, and one of Alice's UTXOs spent by another wallet. -/
+def stolenWorld : World :=
+  let thief := mkTx [(alice3.db.txos.head!).outpoint] [⟨500, .p2wpkh "thief"⟩]
+  { world1 with chain := (unseen.1.broadcast thief).toOption.get! }
+-- a failed check leaves the wallet online, without the rows its sync added
+#guard (alice3.goOnline stolenWorld).2.2 matches .error (.inconsistency _)
+#guard !registers stolenWorld && (alice3.goOnline stolenWorld).1.checkOnline onl == .ok ()
 
 end Rgb.Examples.WalletScenario

@@ -18,11 +18,12 @@ inductive RejectListSource where
   | evm (c : EvmContract)
   deriving DecidableEq, Repr, Inhabited
 
-/-- Most entries of a URL list. -/
+/-- Most entries of a list kept by an EVM contract; a URL list is bounded in bytes only, by
+`maxRejectListSize`, which this bound sizes. -/
 def maxRejectListEntries : Nat := 100000
 /-- Longest line: `!`, 64 hex chars, `/`, a `u16`, `/`, a `u16`, CRLF. -/
 def maxRejectListLineSize : Nat := 1 + 64 + 1 + 5 + 1 + 5 + 2
-/-- Largest URL list body accepted. -/
+/-- Largest URL list body accepted; its lines are not counted. -/
 def maxRejectListSize : Nat := maxRejectListEntries * maxRejectListLineSize
 
 /-- Rejected and allowed opouts; an opout is in at most one set (`RejectList`). -/
@@ -30,6 +31,17 @@ structure RejectList where
   reject : List Opout := []
   allow : List Opout := []
   deriving DecidableEq, Repr, Inhabited
+
+/-- `char::is_whitespace`: the Unicode `White_Space` characters. -/
+def isWhiteSpace (c : Char) : Bool :=
+  let n := c.toNat
+  (0x09 ≤ n && n ≤ 0x0D) || n == 0x20 || n == 0x85 || n == 0xA0 || n == 0x1680 ||
+    (0x2000 ≤ n && n ≤ 0x200A) || n == 0x2028 || n == 0x2029 || n == 0x202F || n == 0x205F ||
+    n == 0x3000
+
+/-- `str::trim`: leading and trailing `White_Space` removed. -/
+def trimWhiteSpace (s : String) : String :=
+  String.ofList ((s.toList.dropWhile isWhiteSpace).reverse.dropWhile isWhiteSpace).reverse
 
 namespace RejectList
 
@@ -42,12 +54,12 @@ def insert (l : RejectList) (o : Opout) (allow : Bool) : RejectList :=
   let a := l.allow.filter (· != o)
   if allow then { reject := r, allow := a ++ [o] } else { reject := r ++ [o], allow := a }
 
-/-- Parse a URL list body: one opout per line, `!` marks an allowed opout, blank
-lines are skipped, a line that is not an opout is counted and ignored. Returns
-the list and the number of invalid lines. `parseOpout` reads `<opid>/<ty>/<no>`. -/
+/-- Parse a URL list body: one opout per line, trimmed as `str::trim` does; `!` marks an allowed
+opout, blank lines are skipped, a line that is not an opout is counted and ignored. Returns the
+list and the number of invalid lines. `parseOpout` reads `<opid>/<ty>/<no>`. -/
 def parse (parseOpout : String → Option Opout) (body : String) : RejectList × Nat :=
   (body.splitOn "\n").foldl (fun (acc : RejectList × Nat) line =>
-    let t := line.trimAscii.toString
+    let t := trimWhiteSpace line
     if t.isEmpty then acc
     else
       let (allow, rest) := if t.startsWith "!" then (true, (t.drop 1).toString) else (false, t)

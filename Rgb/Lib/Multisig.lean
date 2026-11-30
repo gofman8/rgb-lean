@@ -254,9 +254,6 @@ def combine? (a b : Psbt) : Option Psbt :=
 
 end Psbt
 
-/-- `invalidPsbt` text of a string that is not a PSBT (`PsbtParseError`). -/
-def psbtParseError : String := "error in PSBT base64 encoding"
-
 /-- Operation data of a send, inflation or burn (`InfoBatchTransfer`): what the checks
 read. -/
 structure BatchTransferData where

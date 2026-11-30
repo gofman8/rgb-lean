@@ -68,11 +68,14 @@ def buildTx (inputs : List (Outpoint × Nat)) (outputs : List TxOut) (change : S
   return mkTx (inputs.map (·.1)) outs
 
 /-- Vanilla change address: #0 with vanilla reuse, else the next one. -/
-def vanillaChange (w : Wallet) : Script × Wallet := w.getAddress
+def vanillaChange (w : Wallet) : Script × Wallet := w.vanillaAddress
 
-/-- `create_utxos_begin`: how many colored outputs to make and the unsigned transaction. -/
-def createUtxosBegin (w : Wallet) (world : World) (upTo : Bool) (num : Option Nat := none)
-    (size : Option Nat := none) (feeRate : Nat) (dryRun : Bool := false) : Result (Wallet × Tx) := do
+/-- `create_utxos_begin`: online, then how many colored outputs to make and the unsigned
+transaction; unless a dry run, its inputs are reserved and a backup becomes required. -/
+def createUtxosBegin (w : Wallet) (world : World) (o : Online) (upTo : Bool)
+    (num : Option Nat := none) (size : Option Nat := none) (feeRate : Nat)
+    (dryRun : Bool := false) : Result (Wallet × Tx) := do
+  w.checkOnline o
   checkFeeRate feeRate
   let mut n := num.getD utxoNum
   if upTo then
@@ -107,12 +110,15 @@ def createUtxosBegin (w : Wallet) (world : World) (upTo : Bool) (num : Option Na
     w := { w with db := { db with
       walletTransactions := db.walletTransactions ++ [⟨i, tx.txid, .createUtxos⟩]
       reserved := db.reserved ++ tx.inputs.map fun inp => ⟨inp.prevout, some i, none⟩ } }
+    w := w.updateBackupInfo world.now
   return (w, tx)
 
-/-- End a vanilla operation: drop its reservations, register colored outputs,
-broadcast (`broadcastOn`), mark the spent colored inputs. Returns the colored outputs made. -/
-def vanillaEnd (w : Wallet) (world : World) (tx : Tx) (type : WalletTransactionType) :
-    Result (Wallet × World × Nat) := do
+/-- End a vanilla operation (`create_utxos_end`, `send_btc_end`, `drain_to_end`): online, then
+drop its reservations, register colored outputs, broadcast (`broadcastOn`), mark the spent
+colored inputs; a backup becomes required. Returns the colored outputs made. -/
+def vanillaEnd (w : Wallet) (world : World) (o : Online) (tx : Tx)
+    (type : WalletTransactionType) : Result (Wallet × World × Nat) := do
+  w.checkOnline o
   let txid := tx.txid
   if w.pending.any (·.txid == txid) then throw (.wrongOperation (toString txid))
   if let some wt := w.db.walletTransactions.find? (·.txid == txid) then
@@ -128,7 +134,7 @@ def vanillaEnd (w : Wallet) (world : World) (tx : Tx) (type : WalletTransactionT
     db := (db.setTxo (tx.outpoint i) o.value.toNat (exists_ := false)).2
   let chain ← broadcastOn world.chain tx
   db := db.markBroadcast tx
-  return ({ w with db }, { world with chain }, colored.length)
+  return ({ w with db }.updateBackupInfo world.now, { world with chain }, colored.length)
 
 /-- Vanilla transactions begun and not ended: they still reserve their inputs
 (`list_pending_vanilla_txs`). -/
@@ -136,21 +142,23 @@ def listPendingVanillaTxs (w : Wallet) : List (Txid × WalletTransactionType) :=
   (w.db.walletTransactions.filter fun wt => w.db.reserved.any (·.forVanilla == some wt.idx)).map
     fun wt => (wt.txid, wt.type)
 
-/-- Release the inputs of a pending vanilla transaction (`abort_pending_vanilla_tx`). -/
-def abortPendingVanillaTx (w : Wallet) (txid : Txid) : Result Wallet := do
+/-- Release the inputs of a pending vanilla transaction (`abort_pending_vanilla_tx`) at `now`;
+a backup becomes required. -/
+def abortPendingVanillaTx (w : Wallet) (txid : Txid) (now : Nat) : Result Wallet := do
   let some wt := w.db.walletTransactions.find? (·.txid == txid) | throw .cannotAbortPendingVanillaTx
   if !(w.db.reserved.any (·.forVanilla == some wt.idx)) then throw .cannotAbortPendingVanillaTx
-  return { w with db := { w.db with
+  let w := { w with db := { w.db with
     walletTransactions := w.db.walletTransactions.filter (·.idx != wt.idx)
     reserved := w.db.reserved.filter (·.forVanilla != some wt.idx) } }
+  return w.updateBackupInfo now
 
 /-- `create_utxos`: begin, sign, end. A watch-only wallet cannot sign. -/
 def createUtxos (w : Wallet) (world : World) (o : Online) (upTo : Bool) (num : Option Nat := none)
     (size : Option Nat := none) (feeRate : Nat := 1) : Result (Wallet × World × Nat) := do
   if w.keys.watchOnly then throw .watchOnly
   w.checkOnline o
-  let (w, tx) ← w.createUtxosBegin world upTo num size feeRate (dryRun := true)
-  w.vanillaEnd world tx .createUtxos
+  let (w, tx) ← w.createUtxosBegin world o upTo num size feeRate (dryRun := true)
+  w.vanillaEnd world o tx .createUtxos
 
 /-- `send_btc`: pay `amount` sats to `script` from the vanilla keychain only. -/
 def sendBtc (w : Wallet) (world : World) (o : Online) (script : Script) (amount feeRate : Nat) :
@@ -161,11 +169,13 @@ def sendBtc (w : Wallet) (world : World) (o : Online) (script : Script) (amount 
   let inputs := (w.vanillaUtxos world.chain).filter fun (op, _) => !w.db.reservedVanilla.contains op
   let (chg, w) := w.vanillaChange
   let tx ← buildTx inputs [⟨amount.toUInt64, script⟩] chg feeRate
-  let (w, world, _) ← w.vanillaEnd world tx .sendBtc
+  let (w, world, _) ← w.vanillaEnd world o tx .sendBtc
   return (w, world, tx.txid)
 
-/-- `drain_to`: sweep every UTXO of both keychains to `script`; colored UTXOs
-are spent too, so their allocations are lost. -/
+/-- `drain_to`: sweep every UTXO of both keychains to `script`; colored UTXOs are spent too, so
+their allocations are lost. BDK's coin selection refuses inputs that do not pay the fee without
+the output (needing that fee), then an output below dust once its own fee is paid (needing the
+dust limit, with what is left after the whole fee available). -/
 def drainTo (w : Wallet) (world : World) (o : Online) (script : Script) (feeRate : Nat) :
     Result (Wallet × World × Txid) := do
   if w.keys.watchOnly then throw .watchOnly
@@ -174,10 +184,13 @@ def drainTo (w : Wallet) (world : World) (o : Online) (script : Script) (feeRate
   let inputs := w.vanillaUtxos world.chain ++
     ((w.db.txos.filter fun t => !t.spent && world.chain.isUnspent t.outpoint).map fun t => (t.outpoint, t.btcAmount))
   let total := (inputs.map (·.2)).sum
+  let feeNoOutput := feeRate * Tx.vsizeOf inputs.length 0
+  if total < feeNoOutput then throw (.insufficientBitcoins feeNoOutput total)
   let fee := feeRate * Tx.vsizeOf inputs.length 1
-  if total < fee + dustLimit script then throw (.insufficientBitcoins (fee + dustLimit script) total)
+  if total - fee < dustLimit script then
+    throw (.insufficientBitcoins (dustLimit script) (total - fee))
   let tx := mkTx (inputs.map (·.1)) [⟨(total - fee).toUInt64, script⟩]
-  let (w, world, _) ← w.vanillaEnd world tx .drain
+  let (w, world, _) ← w.vanillaEnd world o tx .drain
   return (w, world, tx.txid)
 
 end Wallet

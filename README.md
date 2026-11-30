@@ -59,7 +59,7 @@ layer keys assets by these texts.
 | Wallet | `Lib.*` | rgb-lib: constants, enums, all 166 errors, objects, database, wallet state, balances, UTXO slots, vanilla operations, issuance of the five schemas, receive, send, refresh, out-of-band exchange, fail and delete, inflate, burn, link, BFA mints (begin, end, received mints waiting for their bridge locks), reject lists, the transfer status machine |
 | Proxies | `Lib.ProxyCrypto`, `Lib.Proxy`, `Lib.ProxyClient` | proxy protocol 1.0, a proxy server, the wallet through proxies |
 | EVM | `Lib.Evm` | the JSON-RPC reads rgb-lib makes (bridge lock records, circulating supply, reject-list contracts in pages), retries, ABI decoding, mint lock statuses, the lock check of a sent mint, claim resolvers, the EVM chain checks of `go_online` |
-| No-wallet API | `Lib.NoWallet` | `validate_consignment` and `validate_consignment_with_resolver` in rgb-lib's check order (offchain witness, claims, both phases, reject lists), consignment and fascia inspection, `fill_spv_proofs` |
+| No-wallet API | `Lib.NoWallet` | `validate_consignment` and `validate_consignment_with_resolver` in rgb-lib's check order (offchain witness, phase 1, claims, phase 2, reject lists), consignment and fascia inspection, `fill_spv_proofs` |
 
 ## Bounds at a glance
 
@@ -86,11 +86,11 @@ the modules that state each bound.
 | fee rate of a relayed transaction | at least the mempool's minimum (none by default); through `sendrawtransaction` at most `maxfeerate` (10 000 sat/vB by default) | `Bitcoin.Chain` |
 | fee estimation target | 1 to 1 008 blocks | `Lib.Contracts` |
 | imported contract | at most 16 MiB | `Lib.Constants` |
-| reject list | at most 100 000 entries, 7 900 000 bytes | `Lib.RejectList` |
+| reject list at a URL | at most 7 900 000 bytes, lines not counted | `Lib.RejectList` |
 | sender proxy retention grace a receiver accepts | at least one day | `Lib.Constants` |
 | EVM reject list read | pages of 1 000 entries, at most 100 000 entries | `Lib.Evm`, `Lib.RejectList` |
 | block a mint's lock is included before | after the block after the latest, `min_mint_lock_blocks` to `max_mint_lock_blocks` after the latest | `Lib.Evm` |
-| EVM request retries | 2, after HTTP 502/503/504 or a send failure other than a timeout | `Lib.Evm` |
+| EVM request retries | 2, after HTTP 502/503/504 or a send failure other than a timeout or a request that cannot be built | `Lib.Evm` |
 
 ## Scenarios (`Rgb/Examples`)
 
@@ -116,7 +116,9 @@ the modules that state each bound.
 - `Wallet`, `Transfer`, `Operations2`: two rgb-lib wallets: setup, issuance,
   blind and witness receives, sends, donations, out-of-band exchange, refresh,
   settlement, balances, inflate, burn, link and their listing, failing and
-  deleting transfers; vanilla transactions ended twice; fee rates a node refuses.
+  deleting transfers; unspents, transfers and assets as the listings show them;
+  vanilla transactions ended twice; fee rates a node refuses; drains BDK refuses;
+  the operations that make a backup required; the sync of going online.
 - `SafeHeight`: a payment settled with zero confirmations and forwarded at once;
   the next receiver waits for the history to be mined; listings; the
   consistency check of `go_online`.
@@ -140,18 +142,19 @@ the modules that state each bound.
   mint at its end, by `fail_transfers` and at the receiver; mints a receiver
   refuses; mints to invoices asking for no amount; a checked mint whose inputs
   are spent elsewhere; mint rights moved by a send.
-- `Contracts`: contract import and export, fee estimation; an IFA asset imported
-  or received and its known circulating supply.
+- `Contracts`: contract import and export, fee estimation (exact, online); an IFA
+  asset imported or received and its known circulating supply.
 - `Psbt`: double spends and copies that do not merge inside a PSBT, opret host,
   commit rules in rgb-psbt-utils' order, a host that is final.
-- `RejectList`: reject-list decisions.
+- `RejectList`: reject-list decisions; lines trimmed of Unicode white space.
 - `Invoice`: amounts and allocations as text, the test invoices of
   rgb-invoicing read back unchanged, every parse error and which one wins,
   the builder, the assignment each schema accepts.
-- `NoWallet`: mint lock statuses, claims on the wrong chain, safe heights,
-  reject-listed outputs from URL and EVM lists, BFA mints with a confirmed,
-  pending or expired lock, inspection (a fascia without its entropy, type
-  numbers, linked contracts, media digests), SPV proof filling.
+- `NoWallet`: mint lock statuses, claims on the wrong chain, claims a custom
+  resolver leaves unconfirmed, safe heights, reject-listed outputs from URL and
+  EVM lists, BFA mints with a confirmed, pending or expired lock, inspection (a
+  PSBT that does not parse, a fascia without its entropy, type numbers, linked
+  contracts, media digests), SPV proof filling.
 
 ## Theorems (`Rgb/Properties`, `Rgb/Lib/StateMachine`)
 
@@ -172,7 +175,9 @@ the modules that state each bound.
 ## Model simplifications
 
 - Ids, keys and signatures are symbolic (see above); transactions carry no
-  witnesses, and signing returns the unsigned transaction.
+  witnesses: signing returns the unsigned transaction, and finalizing never
+  refuses one, where BDK refuses an input it cannot satisfy.
+- Fee estimates are exact rationals, where rgb-lib computes an `f64`.
 - Strict types are represented by the standard types themselves; a value
   conforms to a semantic type when it is of that type and within its bounds.
 - Fees use a fixed size formula; dust limits are those of the output type, and an

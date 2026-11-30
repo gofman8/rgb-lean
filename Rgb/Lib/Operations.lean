@@ -132,9 +132,10 @@ def beginOperation (w : Wallet) (now : Nat) (assetId : String) (selected : List 
     ts := [{ contractId := cid, transitionType := Schemas.tsLink, inputs := ofType Schemas.osLink
              globals := OrdMap.ofList [(Schemas.gsLinkedToContract, [linked])] }]
   | .mint beforeBlock lr =>
-    -- one mint right is spent and not assigned again; the amount goes to the recipient
+    -- one mint right is spent and not assigned again; the amount goes to the recipient. Without
+    -- one nothing the inputs hold counts towards a mint's need, so none is reported available
     let some (right, _) := states.find? (·.1.ty == Schemas.osMint)
-      | throw (.insufficientAssignments assetId 0)
+      | throw (.insufficientAssignments assetId {})
     let amount := lr.assignment.mainAmount.toUInt64
     let bound : RevealedData := ⟨.blockNumber ⟨beforeBlock.toUInt64⟩⟩
     ts := [{ contractId := cid, transitionType := Schemas.tsMint, inputs := [right]

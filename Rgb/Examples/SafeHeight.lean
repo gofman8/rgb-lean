@@ -15,7 +15,7 @@ open Rgb Rgb.Lib Rgb.Examples.WalletScenario Rgb.Examples.TransferScenario
 
 /-- Carol: funded, online, five colored UTXOs. -/
 def carol0 : Wallet := (Wallet.create dataOf (keysOf "carol")).toOption.get!
-def carolFund : Script × Wallet := carol0.getAddress
+def carolFund : Script × Wallet := carol0.getAddress world2.now
 def wC : World := { world2 with chain := (world2.chain.fund carolFund.1 50000 21).1 }
 def carolOn : Wallet × Online × Result Unit := carolFund.2.goOnline wC
 def carolO : Online := carolOn.2.1
@@ -39,7 +39,7 @@ def carolSettled : Wallet := (carolGot.1.refresh wC2 carolO).toOption.get!.1
 
 -- with zero confirmations a transaction in the mempool settles
 #guard wC2.chain.confirmations toCarol.2.txid == 0
-#guard carolSettled.assetBalance usdt == ⟨300, 300, 300⟩
+#guard carolSettled.assetBalance usdt == .ok ⟨300, 300, 300⟩
 
 /-- Carol pays 100 to Bob, who asks for one confirmation. -/
 def bobRecv : Wallet × ReceiveData :=
@@ -65,7 +65,7 @@ def bobSafe : Wallet := (bobGot.1.refresh wC4 bobO).toOption.get!.1
 def bobDone : Wallet := (bobSafe.refresh wC4 bobO).toOption.get!.1
 #guard (bobSafe.db.batch? bobRecv.2.batchTransferIdx).map (·.status) == some .waitingConfirmations
 #guard (bobDone.db.batch? bobRecv.2.batchTransferIdx).map (·.status) == some .settled
-#guard bobDone.assetBalance usdt == ⟨100, 100, 100⟩
+#guard bobDone.assetBalance usdt == .ok ⟨100, 100, 100⟩
 -- the path is one rgb-lib takes
 #guard validPath true [.waitingCounterparty, .waitingSafeHeight, .waitingConfirmations, .settled]
 
@@ -75,10 +75,19 @@ def bobDone : Wallet := (bobSafe.refresh wC4 bobO).toOption.get!.1
 #guard (bobDone.listAssets).map (fun a => (a.schema, a.balance)) == [(.nia, ⟨100, 100, 100⟩)]
 #guard (bobDone.listAssets [.uda]).isEmpty
 -- Carol's transfers of the asset: received 300 (settled), sent 100 (waiting confirmations)
-#guard ((carolSettled.listTransfers (some usdt)).map fun l => l.map (·.kind)) == .ok [.receiveBlind]
-#guard ((toBobEnd.1.listTransfers (some usdt)).map fun l => l.map (fun t => (t.kind, t.status)))
+#guard ((carolSettled.listTransfers (.id usdt)).map fun l => l.map (·.kind)) == .ok [.receiveBlind]
+#guard ((toBobEnd.1.listTransfers (.id usdt)).map fun l => l.map (fun t => (t.kind, t.status)))
   == .ok [(.receiveBlind, .settled), (.send, .waitingConfirmations)]
-#guard (bob1.listTransfers (some "rgb:none")) matches .error (.assetNotFound _)
+#guard (bob1.listTransfers (.id "rgb:none")) matches .error (.assetNotFound _)
+-- by transaction: only its transfers; an unknown TXID gives none, an unknown batch is refused
+#guard ((toBobEnd.1.listTransfers (.id usdt) (.txid (toString toBob.2.txid))).map fun l =>
+  l.map (·.kind)) == .ok [.send]
+#guard (toBobEnd.1.listTransfers .anyOrNone (.txid "00000000")).map (·.length) == .ok 0
+#guard (toBobEnd.1.listTransfers .anyOrNone (.batchTransfer 999)).map (·.length)
+  == .error (.batchTransferNotFound 999)
+-- a receive of any asset is listed under no asset until a consignment names the asset
+#guard ((bobRecv.1.listTransfers .none).map fun l => l.map (·.kind)) == .ok [.receiveBlind]
+#guard (toBobEnd.1.listTransfers .none).map (·.length) == .ok 0
 
 /-! ## The consistency check -/
 
