@@ -272,6 +272,13 @@ def cW : Consignment := (endedW.2.2.headD default).2
 def addrW : Script := rw.1.coloredScript (rw.1.coloredNext - 1)
 /-- The blinding both keys derive. -/
 def blW : UInt64 := (deriveShared ⟨bobWSeed⟩ aliceWPk).sealBlinding
+
+-- Bob derives it from the bytes of Alice's key, its hex read in either case; no key, no blinding
+#guard ProxyClient.sealBlinding ⟨bobWSeed⟩ aliceWPk == some blW
+#guard aliceWPk.toUpper != aliceWPk &&
+  ProxyClient.sealBlinding ⟨bobWSeed⟩ aliceWPk.toUpper == some blW
+#guard [aliceWPk ++ "00", "zz"].all (ProxyClient.sealBlinding ⟨bobWSeed⟩ · == none)
+
 /-- Destinations of a consignment for Bob's witness receive: vout and assignments received. -/
 def destsW (c : Consignment) : List (Nat × Nat) :=
   (Wallet.findPayments c (.witnessVout addrW) (some blW)).map fun (_, v, r) => (v, r.length)

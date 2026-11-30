@@ -20,7 +20,8 @@ The model is symbolic:
   `deriveShared a b.pk = deriveShared b a.pk` by construction. Secrecy is assumed and not
   modelled.
 * An encrypted blob keeps its payload and the key and plaintext hash it is sealed with. It opens
-  exactly with that key and hash; any other bytes fail with the error `decrypt_stream` gives them.
+  with that key and any hash whose bytes 13 to 31, the nonce base, are those it was sealed with;
+  any other bytes fail with the error `decrypt_stream` gives them.
 -/
 
 namespace Rgb.Lib.ProxyCrypto
@@ -77,17 +78,15 @@ structure SecretKey where
 /-- Hex of the key's public key, as the protocol exchanges it. -/
 def SecretKey.pk (sk : SecretKey) : String := sha256Hex ("ed25519/public/" ++ sk.seed)
 
-/-- Hex that decodes to 32 bytes, the length `verifying_key_from_bytes` requires; every such key
-is a valid point in the model. -/
-def isPubkeyHex (s : String) : Bool := (Hex.toBytes? s).isSome && s.length == 64
-
 /-- The counterparty key check of `shared_key_and_hash`: hex (else `internal`), then 32 bytes
-(`verifying_key_from_bytes`, else `invalidPubkey`). -/
-def checkCounterpartyPk (s : String) : Except Error Unit :=
+(`verifying_key_from_bytes`, else `invalidPubkey`; any 32 bytes are a point in the model). The
+key comes back in lowercase hex, as the shared keys derive from its bytes. -/
+def checkCounterpartyPk (s : String) : Except Error String :=
   match Hex.toBytes? s with
   | none => .error (.internal "invalid counterparty pubkey")
   | some b =>
-    if b.length == 32 then .ok () else .error (.invalidPubkey "invalid Ed25519 public key length")
+    if b.length == 32 then .ok (Hex.ofBytes b)
+    else .error (.invalidPubkey "invalid Ed25519 public key length")
 
 /-- `decode_hash_hex`: 32 bytes of hex of either case, written back in lowercase (the bytes the
 nonce derives from); else `internal`. -/
@@ -95,6 +94,11 @@ def decodeHashHex (s : String) : Except Error String :=
   match (Hex.toBytes? s).filter (·.length == 32) with
   | some b => .ok (Hex.ofBytes b)
   | none => .error (.internal "invalid plaintext hash")
+
+/-- The nonce base `encrypt_stream` and `decrypt_stream` take from a plaintext hash: bytes 13 to
+31 of its 32; none for text that is not 32 bytes of hex. -/
+def nonceBase? (plainHash : String) : Option Bytes :=
+  ((Hex.toBytes? plainHash).filter (·.length == 32)).map (·.drop 13)
 
 /-- An Ed25519 signature: the signer's public key and the hash of the signed message. -/
 structure Ed25519Sig where
@@ -230,7 +234,7 @@ structure Sealed where
   version : UInt8 := encVersion
   /-- Symmetric key the chunks are sealed with. -/
   key : String
-  /-- Hex SHA-256 of the plaintext the sender gave, whose tail is the nonce base. -/
+  /-- Hex SHA-256 of the plaintext the sender gave, whose bytes 13 to 31 are the nonce base. -/
   plainHash : String
   payload : Payload
   deriving DecidableEq, Repr, Inhabited
@@ -240,9 +244,11 @@ namespace Sealed
 /-- Bytes of the blob. -/
 def len (s : Sealed) : Nat := sealedLen s.payload.len
 
-/-- The model's bytes of the blob. -/
+/-- The model's bytes of the blob: like the chunks `encrypt_stream` seals, they depend on the key,
+the nonce base and the plaintext only. -/
 def render (s : Sealed) : String :=
-  s!"sealed/{s.version}/{s.key}/{s.plainHash}/" ++ s.payload.render
+  let base := ((nonceBase? s.plainHash).map Hex.ofBytes).getD s.plainHash
+  s!"sealed/{s.version}/{s.key}/{base}/" ++ s.payload.render
 
 end Sealed
 
@@ -312,13 +318,15 @@ def cutBodyMsg (body : Nat) : String :=
   let last := if body % encChunkSize == 0 then encChunkSize else body % encChunkSize
   if body == 0 || last < tagLen then truncatedBlobMsg else authFailedMsg
 
-/-- Open a sealed blob kept to its first `len` bytes. -/
+/-- Open a sealed blob kept to its first `len` bytes: no associated data, so only the key and the
+nonce base of the hash authenticate it. -/
 private def openSealed (s : Sealed) (len : Nat) (key plainHash : String) :
     Except Error Payload :=
   if len == 0 then .error (.invalidEncryptedBlob emptyBlobMsg)
   else if s.version != encVersion then .error (.invalidEncryptedBlob (versionMsg s.version))
   else
-    let authentic := s.key == key && s.plainHash == plainHash
+    let base := nonceBase? s.plainHash
+    let authentic := s.key == key && base.isSome && base == nonceBase? plainHash
     if len ≥ s.len then
       if authentic then .ok s.payload else .error (.invalidEncryptedBlob (foreignBodyMsg (len - 1)))
     else if authentic then .error (.invalidEncryptedBlob (cutBodyMsg (len - 1)))
@@ -331,7 +339,7 @@ def plainBodyMsg (p : Payload) : String :=
   | some v => if v != encVersion then versionMsg v else foreignBodyMsg (p.len - 1)
 
 /-- `decrypt_blob(blob, sym_key, H(plaintext))`: the payload exactly when the blob is sealed,
-whole and unchanged, with this key and plaintext hash. -/
+whole and unchanged, with this key and a plaintext hash of the same nonce base. -/
 def Blob.decrypt (b : Blob) (key plainHash : String) : Except Error Payload :=
   match b with
   | .plain p => .error (.invalidEncryptedBlob (plainBodyMsg p))
@@ -362,8 +370,8 @@ def Blob.decryptWith (b : Blob) (enc : Encryption) (key plainHash : String) :
 counterparty key first, then `decryptWith` reads the blob with the key they share. -/
 def Blob.decryptShared (b : Blob) (enc : Encryption) (own : SecretKey)
     (theirPk plainHash : String) : Except Error Payload := do
-  checkCounterpartyPk theirPk
-  b.decryptWith enc (deriveShared own theirPk).symKey plainHash
+  let pk ← checkCounterpartyPk theirPk
+  b.decryptWith enc (deriveShared own pk).symKey plainHash
 
 /-! ## Proof of work -/
 

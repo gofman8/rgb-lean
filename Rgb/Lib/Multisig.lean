@@ -154,18 +154,30 @@ def repeatedKeysError : String :=
   "Error from bdk descriptor: Miniscript error: " ++
     "Miniscript contains repeated pubkeys or pubkeyhashes"
 
-/-- Checks of `MultisigWallet::new`; returns the descriptors and the wallet directory name.
-Addresses come from the hub, so no reuse. BDK refuses a side whose `multi_a` repeats a key
-(`setup_bdk`, after the wallet directory is made): a cosigner listed twice, or two cosigners
-with the same fingerprint and xpub (and vanilla keychain) on a side. -/
+/-- The cosigner with its fingerprint in lowercase: BDK reads either case as the same bytes. -/
+def Cosigner.lowerFingerprint (c : Cosigner) : Cosigner :=
+  { c with masterFingerprint := c.masterFingerprint.toLower }
+
+/-- Checks of `MultisigWallet::new` but the data directory's; returns the descriptors and the
+wallet directory name. Addresses come from the hub, so no reuse. BDK refuses a side whose
+`multi_a` repeats a key: the same fingerprint bytes, xpub and vanilla keychain. -/
 def MultisigKeys.checkNewWallet (k : MultisigKeys) (data : WalletData) :
     Result (WalletDescriptors × String) := do
   if data.addressReuseVanilla || data.addressReuseColoredAuto then
     throw (.unsupportedAddressReuse "multisig wallets don't support it")
   let d ← k.buildDescriptors data.bitcoinNetwork
-  let keys ← k.keys data.bitcoinNetwork
+  -- `setup_new_wallet`
+  if data.maxAllocationsPerUtxo == 0 then throw .noMaxAllocationsPerUtxo
+  -- `setup_bdk`
+  let byValue : MultisigKeys := { k with cosigners := k.cosigners.map (·.lowerFingerprint) }
+  let keys ← byValue.keys data.bitcoinNetwork
   let repeats (l : List String) : Bool := l.eraseDups.length != l.length
   if repeats (keys.map (·.1)) || repeats (keys.map (·.2)) then throw (.internal repeatedKeysError)
+  -- `setup_rgb`
+  if data.supportedSchemas.isEmpty then throw .noSupportedSchemas
+  if data.bitcoinNetwork == .mainnet && !data.allowRecklessSchemas then
+    if let some s := data.supportedSchemas.find? (!·.allowedOnMainnet) then
+      throw (.cannotUseSchemaOnMainnet s)
   return (d, d.multisigDirName)
 
 namespace Multisig
@@ -806,13 +818,8 @@ def percentDecode : List Char → List Char
   | c :: rest => c :: percentDecode rest
   | [] => []
 
-/-- Whether `go_online` takes a hub URL (`Url::parse`, then an `http` or `https` scheme and a
-host), approximated, not the URL grammar: controls and spaces around it and tabs and newlines
-in it are dropped; the scheme is read in either case; the `/` and `\` after it are skipped; the
-authority runs to `/`, `\`, `?` or `#`; after its last `@`, a host and an optional `:` with a
-port up to 65535. The host is an IPv6 address in brackets, or a nonempty name holding, once
-`%HH` is decoded, no control, space or character a host name forbids (IDNA and IPv4 numbers
-are not checked). -/
+/-- Whether `go_online` takes a hub URL: `Url::parse` with an `http` or `https` scheme and a
+host, approximated; IDNA and IPv4 numbers are not checked. -/
 def validHubUrl (url : String) : Bool := Id.run do
   let cs := url.toList.filter fun c => c != '\t' && c != '\n' && c != '\r'
   let trim (l : List Char) : List Char := l.dropWhile (·.toNat ≤ 32)
@@ -826,9 +833,9 @@ def validHubUrl (url : String) : Bool := Id.run do
   let hostPort := (authority.reverse.takeWhile (· != '@')).reverse
   let (hostOk, afterHost) := match hostPort with
     | '[' :: r =>
-      let inside := r.takeWhile (· != ']')
-      ((Rgb.Invoice.Uri.readV6 inside) == some [] && r.drop inside.length != [],
-        r.drop (inside.length + 1))
+      match Rgb.Invoice.Uri.readV6 r with
+      | some (']' :: after) => (true, after)
+      | _ => (false, [])
     | l =>
       let name := l.takeWhile (· != ':')
       let decoded := percentDecode name
@@ -1174,11 +1181,8 @@ def acceptIssuance (files : List FileMetadata) : Result String := do
     | _ => throw (unexpected "media digest mismatch")
   return assetId
 
-/-- Import a receive as batch transfer `batchIdx` (`import_receive_data`), in order: its data,
-the invoice (`Invoice::new`) and its transport endpoints, the secret seal of a blind receive or
-the witness output the invoice pays, the seed. The recipient id and the public key returned are
-the invoice's. A witness receive whose invoice pays a concealed seal gives `internal`, where
-rgb-lib panics. -/
+/-- Import a receive as batch transfer `batchIdx` (`import_receive_data`). A witness receive
+whose invoice pays a concealed seal gives `internal`, where rgb-lib panics. -/
 def importReceive (witness : Bool) (files : List FileMetadata) (batchIdx : Nat) :
     Result ReceiveData := do
   let some f := findFile files .operationData | throw (unexpected "receive data not found")

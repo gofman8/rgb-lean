@@ -155,10 +155,10 @@ def cleanAck (url : String) (transferIds : List String) (sender : SecretKey) :
 /-- A signature as the wallet stores it (`ack_signature`): the model's signature in hex. -/
 def sigHex (s : Ed25519Sig) : String := s.signer ++ s.digest
 
-/-- `proxy_seal_blinding`: the witness seal blinding both parties derive, if the sender key is
-a public key. -/
+/-- `proxy_seal_blinding`: the witness seal blinding both parties derive from the sender key's
+bytes, if it is a public key. -/
 def sealBlinding (recipient : SecretKey) (senderPk : String) : Option UInt64 :=
-  if isPubkeyHex senderPk then some (deriveShared recipient senderPk).sealBlinding else none
+  (checkCounterpartyPk senderPk).toOption.map fun pk => (deriveShared recipient pk).sealBlinding
 
 /-- `broadcast_deadline`: the operation expiration of an `ack.post` answer plus the retention
 grace; none when the expiration is unreadable, past, or after the invoice expiration. -/

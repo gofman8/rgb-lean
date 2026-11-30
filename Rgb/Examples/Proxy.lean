@@ -43,8 +43,12 @@ def dave : SecretKey := ⟨"dave"⟩
 -- media ids agree on both sides
 #guard (deriveShared alice bob.pk).mediaId (rep '7' 64)
   == (deriveShared bob alice.pk).mediaId (rep '7' 64)
--- public keys are 32 bytes in hex
-#guard isPubkeyHex alice.pk && !isPubkeyHex (alice.pk ++ "00") && !isPubkeyHex (rep 'z' 64)
+-- public keys are 32 bytes in hex of either case, read as their bytes
+#guard checkCounterpartyPk alice.pk == .ok alice.pk
+#guard alice.pk.toUpper != alice.pk && checkCounterpartyPk alice.pk.toUpper == .ok alice.pk
+#guard checkCounterpartyPk (alice.pk ++ "00")
+  == .error (.invalidPubkey "invalid Ed25519 public key length")
+#guard checkCounterpartyPk (rep 'z' 64) == .error (.internal "invalid counterparty pubkey")
 -- a signature verifies exactly for its signer's key and message
 #guard verifyMessage alice.pk "rgb-proxy ack message" (signMessage alice "rgb-proxy ack message")
 #guard !verifyMessage alice.pk "other" (signMessage alice "rgb-proxy ack message")
@@ -150,8 +154,28 @@ def failed (msg : String) : Except Error Payload := .error (.invalidEncryptedBlo
   == .error (.internal "invalid plaintext hash")
 -- the nonce comes from the hash's bytes: the hash in upper case opens the blob, then mismatches
 #guard (Blob.encrypt cP key).decryptWith .required key ch.toUpper == .error .hashMismatch
+#guard (Blob.encrypt cP key ch.toUpper).decryptWith .required key ch.toUpper
+  == .error .hashMismatch
+
+/-- `ch` with its first `n` bytes zeroed. -/
+def zeroed (n : Nat) : String := rep '0' (2 * n) ++ (ch.drop (2 * n)).toString
+
+-- only bytes 13 to 31 of the hash, the nonce base, authenticate: a hash that differs before them
+-- opens the blob, then mismatches; one that differs at byte 13 fails
+#guard zeroed 13 != ch && zeroed 14 != zeroed 13
+#guard (Blob.encrypt cP key).decryptWith .required key (zeroed 13) == .error .hashMismatch
+#guard (Blob.encrypt cP key).decryptWith .required key (zeroed 14) == failed "authentication failed"
+-- a blob sealed under another hash of the same nonce base opens with the true hash: its bytes
+-- are those of the blob sealed under the true hash
+#guard (Blob.encrypt cP key (zeroed 13)).decryptWith .required key ch == .ok cP
+#guard [zeroed 13, ch.toUpper].all fun h =>
+  (Blob.encrypt cP key h).hash == (Blob.encrypt cP key).hash
+#guard (Blob.encrypt cP key (zeroed 14)).hash != (Blob.encrypt cP key).hash
 -- from the parties' keys: the counterparty key is checked before the hash, hex then 32 bytes
 #guard (Blob.encrypt cP key).decryptShared .required alice bob.pk ch == .ok cP
+-- the shared key derives from the key's bytes, so its hex in upper case reads the blob too
+#guard [Encryption.required, .optional].all fun e =>
+  (Blob.encrypt cP key).decryptShared e alice bob.pk.toUpper ch == .ok cP
 #guard (Blob.encrypt cP key).decryptShared .required alice "zz" "zz"
   == .error (.internal "invalid counterparty pubkey")
 #guard (Blob.encrypt cP key).decryptShared .optional alice (rep 'a' 62) "zz"

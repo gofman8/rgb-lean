@@ -317,6 +317,32 @@ def bOnAVanilla : Cosigner :=
 #guard (withB { bOnAVanilla with vanillaKeychain := some 1 }).checkNewWallet wdata matches .ok _
 #guard (withB { Cosigner.ofKeys kB with accountXpubColored := xA }).checkNewWallet wdata
   matches .ok _
+/-- Cosigner A with its fingerprint in upper case. -/
+def aUpper : Cosigner :=
+  { Cosigner.ofKeys kA with masterFingerprint := kA.masterFingerprint.toUpper }
+-- BDK reads a fingerprint as bytes: A again in upper case repeats A's keys, while A's xpubs
+-- under a fingerprint of another value are other keys
+#guard aUpper.masterFingerprint != kA.masterFingerprint
+#guard (withB aUpper).checkNewWallet wdata == .error (.internal repeatedKeysError)
+#guard (withB { aUpper with masterFingerprint := "00000000" }).checkNewWallet wdata matches .ok _
+-- the shared setup checks the allocation cap before BDK reads the keys, the schemas after
+#guard mkeys.checkNewWallet { wdata with maxAllocationsPerUtxo := 0 }
+  == .error .noMaxAllocationsPerUtxo
+#guard (withB aUpper).checkNewWallet { wdata with maxAllocationsPerUtxo := 0 }
+  == .error .noMaxAllocationsPerUtxo
+#guard (withB aUpper).checkNewWallet { wdata with supportedSchemas := [] }
+  == .error (.internal repeatedKeysError)
+#guard mkeys.checkNewWallet { wdata with supportedSchemas := [] } == .error .noSupportedSchemas
+/-- A one-cosigner group on mainnet. -/
+def mainGroup : MultisigKeys := ⟨[.ofKeys (mainKeys kA)], 1, 1⟩
+/-- Wallet data on mainnet with IFA. -/
+def mainData : WalletData :=
+  { wdata with bitcoinNetwork := .mainnet, supportedSchemas := [.nia, .ifa] }
+-- IFA and BFA need reckless schemas on mainnet
+#guard mainGroup.checkNewWallet mainData == .error (.cannotUseSchemaOnMainnet .ifa)
+#guard mainGroup.checkNewWallet { mainData with allowRecklessSchemas := true } matches .ok _
+#guard mainGroup.checkNewWallet { mainData with supportedSchemas := [.nia, .uda, .cfa] }
+  matches .ok _
 
 -- cosigner strings: fingerprint, vanilla xpub, colored xpub, keychain
 #guard (Cosigner.ofKeys kA).render
@@ -396,6 +422,12 @@ def g1 : Group := allOnline g0
   == .error (.multisigHubService "URL must be valid and start with http:// or https://")
 #guard !["https://a b", "https://u@", "https://hub.example:65536", "https://hub.example:8x",
   "https://[::1", "https://[1:2]", "https://a%20b", "hub.example"].any validHubUrl
+-- a host in brackets is a whole IPv6 address: eight groups, or fewer and one `::` for the rest
+#guard out g0 0 (fun _ => goOnline "https://[2001:db8:0:0:0:0:0:1]:3000") == .ok ()
+#guard ["https://[1:2:3:4:5:6:7:8]:3000", "https://[::ffff:1.2.3.4]", "https://[1::]"].all
+  validHubUrl
+#guard !["https://[::1:2:3:4:5:6:7:8]", "https://[1:2:3:4:5:6:7:8:9]", "https://[::12345]",
+  "https://[ab:::ab]", "https://[::1]x", "https://[::1]]"].any validHubUrl
 #guard out g0 0 (fun _ => goOnline "https://hub.example" "0.2") == .error (.multisigHubService
   "rgb-lib version mismatch: local version is 0.2 but hub requires 0.3")
 #guard out { g0 with parties := [{ token := some kD.accountXpubColored }] } 0
@@ -656,13 +688,22 @@ def payTo (i : Nat) : Rgb.Invoice.XChainNet Rgb.Invoice.Beneficiary :=
 /-! ### Receive data the cosigners import -/
 
 /-- Data of a receive with this invoice, posted by C. -/
-def receiveContent (invoice : String) (secretSeal : Option String := none) : FileContent :=
-  .receive { invoice, expirationTimestamp := 2000, secretSeal, seed := some "0c0d" }
+def receiveContent (invoice : String) (secretSeal : Option String := none)
+    (seed : Option String := some "0c0d") : FileContent :=
+  .receive { invoice, expirationTimestamp := 2000, secretSeal, seed }
 /-- The files of such a receive. -/
-def receiveFiles (invoice : String) (secretSeal : Option String := none) : List FileMetadata :=
-  [FileMetadata.ofContent .operationData xC (receiveContent invoice secretSeal)]
+def receiveFiles (invoice : String) (secretSeal : Option String := none)
+    (seed : Option String := some "0c0d") : List FileMetadata :=
+  [FileMetadata.ofContent .operationData xC (receiveContent invoice secretSeal seed)]
 /-- A public key other than the operation seed's. -/
 def otherPk : String := (ProxyCrypto.SecretKey.mk "0e0f").pk
+/-- A concealed seal, as a blind receive's invoice pays. -/
+def concealedSeal : Rgb.Invoice.XChainNet Rgb.Invoice.Beneficiary :=
+  ⟨.bitcoinRegtest, .blindedSeal (blindedUtxo "u")⟩
+/-- Receive files whose invoice pays `b` through `endpoint`, with `seed`. -/
+def payFiles (b : Rgb.Invoice.XChainNet Rgb.Invoice.Beneficiary) (endpoint : String)
+    (secretSeal seed : Option String) : List FileMetadata :=
+  receiveFiles (receiveInvoice b [endpoint] 2000 otherPk) secretSeal seed
 
 -- the invoice and its endpoints are read first, before the seal and the seed
 #guard importReceive true (receiveFiles "rgb:inv") 3
@@ -671,10 +712,26 @@ def otherPk : String := (ProxyCrypto.SecretKey.mk "0e0f").pk
   == .error (.invalidInvoice "invalid contract ID.")
 #guard importReceive true (receiveFiles (receiveInvoice (payTo 0) ["ws://proxy"] 2000 otherPk)) 3
   == .error .unsupportedTransportType
+#guard [true, false].all fun w =>
+  importReceive w (receiveFiles "rgb:inv" none (some "zz")) 3
+    == .error (.invalidInvoice "invalid contract ID.")
+#guard [true, false].all fun w =>
+  importReceive w (payFiles concealedSeal "ws://proxy" none (some "zz")) 3
+    == .error .unsupportedTransportType
 -- then a blind receive needs its seal
 #guard importReceive false (receiveFiles (receiveInvoice ⟨.bitcoinRegtest,
     .blindedSeal (blindedUtxo "u")⟩ ["rpcs://proxy"] 2000 otherPk)) 3
   == .error (.multisigUnexpectedData "secret seal not found")
+#guard importReceive false (payFiles concealedSeal "rpcs://proxy" none (some "zz")) 3
+  == .error (.multisigUnexpectedData "secret seal not found")
+-- and a witness receive an output its invoice pays, before the seed
+#guard importReceive true (payFiles concealedSeal "rpcs://proxy" none (some "zz")) 3
+  == .error (.internal "witness receive invoice pays a concealed seal")
+-- the seed comes last
+#guard importReceive true (payFiles (payTo 0) "rpcs://proxy" none (some "zz")) 3
+  == .error (.multisigUnexpectedData "invalid operation seed")
+#guard importReceive false (payFiles concealedSeal "rpcs://proxy" (some "utxob:u") (some "zz")) 3
+  == .error (.multisigUnexpectedData "invalid operation seed")
 -- the recipient id and the public key are the invoice's, whatever the seed
 #guard (importReceive true (receiveFiles (receiveInvoice (payTo 0) ["rpcs://proxy"] 2000 otherPk))
     3).map (fun d => (d.publicKey, d.address)) == .ok (otherPk, some "colored/0")
