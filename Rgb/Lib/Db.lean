@@ -263,6 +263,16 @@ def unpaidInvoices (d : Db) (o : Outpoint) : List DbTransfer :=
     (d.batchOfAssetTransfer? tr.assetTransferIdx).any (fun b => b.incoming && b.status == .waitingCounterparty) &&
     (d.coloringsOf tr.assetTransferIdx).isEmpty
 
+/-- The UTXOs with an unpaid blind invoice requesting a mint right of the asset
+(`get_mint_right_invoice_utxos`). -/
+def mintRightInvoiceUtxos (d : Db) (assetId : String) : List Outpoint :=
+  d.transfers.filterMap fun tr => match tr.recipientType with
+    | some (.blind o) =>
+      if tr.requestedAssignment == some .mintRight &&
+        (d.assetTransfers.find? (·.idx == tr.assetTransferIdx)).any (·.assetId == some assetId) &&
+        (d.unpaidInvoices o).any (·.idx == tr.idx) then some o else none
+    | _ => none
+
 /-- Slots the live reusable blind invoices on a UTXO keep for the transfers they can still
 receive: the quota less the transfers that did not fail. Without a clock every reusable invoice
 counts as live. -/

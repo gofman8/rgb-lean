@@ -6,7 +6,8 @@ import Rgb.Lib.ProxyClient
 
 A receiver creates a receive and hands its invoice to the sender:
 * **blind**: the receiver picks one of its UTXOs and gives only the concealed seal
-  (`utxob:`); the UTXO keeps a slot for the payment until it is paid or fails;
+  (`utxob:`); the UTXO keeps a slot for the payment until it is paid or fails; one asking for a
+  mint right of an asset picks a UTXO with none of the asset's mint rights, held or invoiced;
 * **witness**: the receiver gives a colored address; the sender creates an output
   paying it in the witness transaction, and the state is sealed to that output.
 
@@ -109,7 +110,14 @@ def receive (w : Wallet) (world : World) (witness : Bool) (assetId : Option Stri
         let (script, w1) := w.newColoredAddress
         pure (Beneficiary.witnessVout script, RecipientTypeFull.witness none, w1)
     else
-      let t ← w.getUtxo [] true (some (w.maxUtxoAllocations - quota)) (some now)
+      -- a UTXO holds at most one mint right of an asset: for a receive asking for one, the UTXOs
+      -- holding one or with an unpaid invoice requesting one are left out
+      let holders : List Outpoint := match assignment, assetId with
+        | .mintRight, some aid => w.db.mintRightInvoiceUtxos aid ++
+          ((w.unspents (some now)).filter fun (_, allocs, _) => allocs.any fun a =>
+            a.held && a.assetId == some aid && a.assignment == .mintRight).map (·.1.outpoint)
+        | _, _ => []
+      let t ← w.getUtxo holders true (some (w.maxUtxoAllocations - quota)) (some now)
       let g := GraphSeal.ofOutpoint t.outpoint (now.toUInt64 * 7919 + t.idx.toUInt64)
       pure (Beneficiary.blindedSeal g.conceal, RecipientTypeFull.blind t.outpoint,
         { w with stock := w.stock.storeSecretSeal g }) : Result _)

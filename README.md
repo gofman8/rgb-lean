@@ -56,7 +56,7 @@ layer keys assets by these texts.
 | Standard types | `Stl.Types`, `Stl.Value` | ticker, name, details, precision, terms, token data, EVM and bridge types, with their bounds, strict-encoded sizes and the errors of building them from text |
 | Containers and stash | `Ops.State`, `Ops.Consignment`, `Ops.Psbt`, `Ops.Witness`, `Ops.Stock` | consignments, fascia; RGB data in a PSBT (transitions, consumer maps, opret host) and its commit; the stash: import, acceptance with merge-revealed copies, composition with retrieved SPV proofs, visibility, reorg (in)validation |
 | Invoices | `Invoice.Amount`, `Invoice.Invoice` | amounts in fast32 text, coin amounts, allocations; the `rgb:` invoice URI with its parser (every error, in the library's order), printer and builder; rgb-lib's invoice layer: invoice data, the assignment each schema accepts, recipient ids, transport endpoints |
-| Wallet | `Lib.*` | rgb-lib: constants, enums, all 166 errors, objects, database, wallet state, balances, UTXO slots, vanilla operations, issuance of the five schemas, receive, send, refresh, out-of-band exchange, fail and delete, inflate, burn, link, BFA mints (begin, end, received mints waiting for their bridge locks), reject lists, the transfer status machine |
+| Wallet | `Lib.*` | rgb-lib: constants, enums, all 166 errors, objects, database, wallet state, balances, UTXO slots, vanilla operations, issuance of the five schemas, receive, send, refresh, out-of-band exchange, fail and delete, inflate, burn, link (begin, end, all in one), BFA mints (begin, end, received mints waiting for their bridge locks), reject lists, the transfer status machine |
 | Proxies | `Lib.ProxyCrypto`, `Lib.Proxy`, `Lib.ProxyClient` | proxy protocol 1.0, a proxy server, the wallet through proxies |
 | EVM | `Lib.Evm` | the JSON-RPC reads rgb-lib makes (bridge lock records, circulating supply, reject-list contracts in pages), retries, ABI decoding, mint lock statuses, the lock check of a sent mint, claim resolvers, the EVM chain checks of `go_online` |
 | No-wallet API | `Lib.NoWallet` | `validate_consignment` and `validate_consignment_with_resolver` in rgb-lib's check order (offchain witness, phase 1, claims, phase 2, reject lists), consignment and fascia inspection, `fill_spv_proofs` |
@@ -115,10 +115,12 @@ the modules that state each bound.
   contract state.
 - `Wallet`, `Transfer`, `Operations2`: two rgb-lib wallets: setup, issuance,
   blind and witness receives, sends, donations, out-of-band exchange, refresh,
-  settlement, balances, inflate, burn, link and their listing, failing and
-  deleting transfers; unspents, transfers and assets as the listings show them;
-  vanilla transactions ended twice; fee rates a node refuses; drains BDK refuses;
-  the operations that make a backup required; the sync of going online.
+  settlement, balances, inflate, burn, link, their begin and end and their
+  listing, failing and deleting transfers; input selection shared by the assets
+  of a send, change slots, inputs reserved by another operation; unspents,
+  transfers and assets as the listings show them; vanilla transactions ended
+  twice; fee rates a node refuses; drains BDK refuses; the operations that make
+  a backup required; the sync of going online.
 - `SafeHeight`: a payment settled with zero confirmations and forwarded at once;
   the next receiver waits for the history to be mined; listings; the
   consistency check of `go_online`.
@@ -141,7 +143,8 @@ the modules that state each bound.
   both settling with the bridge's circulating supply; an expired lock failing the
   mint at its end, by `fail_transfers` and at the receiver; mints a receiver
   refuses; mints to invoices asking for no amount; a checked mint whose inputs
-  are spent elsewhere; mint rights moved by a send.
+  are spent elsewhere; mint rights moved by a send; a blind receive and a
+  received payment refusing a second mint right on a UTXO.
 - `Contracts`: contract import and export, fee estimation (exact, online); an IFA
   asset imported or received and its known circulating supply.
 - `Psbt`: double spends and copies that do not merge inside a PSBT, opret host,

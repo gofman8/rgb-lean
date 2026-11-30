@@ -979,7 +979,7 @@ def bobInf : Refreshed :=
   refreshed bobInfQ.1 (mined (refreshed infQe.1 bobInfQ.2.1 aliceO).2.1) bobO
 /-- Bob's burn of the 100 he received, at time `t`. -/
 def burnAt (t : Nat) : Result Txid :=
-  (bobInf.1.burn (bobInf.2.1.setTime t) bobO infIssued.2.id 100).map (·.2.2)
+  (bobInf.1.burn (bobInf.2.1.setTime t) bobO infIssued.2.id 100).map (·.2.2.txid)
 -- while the invoice is live its UTXO keeps a slot for a second transfer: the 100 stay
 #guard burnAt (exp + 86400 + 299) matches .error (.insufficientAssignments _ _)
 -- once its deadline passed the slot goes: the burn spends them

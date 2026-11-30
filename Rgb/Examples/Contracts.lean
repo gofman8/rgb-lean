@@ -62,7 +62,7 @@ def ifaIssued : Wallet × DbAsset :=
   (alice5.issueAssetIfa world2.now "INF" "Inflatable" 0 [100] [50]
     (rejectListUrl := some "https://rl.test")).toOption.get!
 def ifaId : String := ifaIssued.2.id
-def inflatedIfa : Wallet × World × Txid :=
+def inflatedIfa : Wallet × World × OperationResult :=
   (ifaIssued.1.inflate world2 aliceO ifaId [30]).toOption.get!
 def wInf : World := { inflatedIfa.2.1 with chain := inflatedIfa.2.1.chain.mine }
 /-- Alice after the inflation of 30 settled, then issuing an asset linked from hers. -/

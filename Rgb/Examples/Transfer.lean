@@ -8,7 +8,8 @@ import Rgb.Examples.Wallet
 Alice issues 1000 USDT and sends 600 to Bob with the out-of-band exchange: Bob
 creates a blind receive, Alice prepares and signs the transfer, Bob checks the
 consignment and ACKs, Alice broadcasts, a block confirms it, and both refresh to
-settled. Then a donation, a witness receive and the failure paths.
+settled. Then a donation, witness receives, the inputs and change slots of a send,
+and the failure paths.
 -/
 
 namespace Rgb.Examples.TransferScenario
@@ -103,6 +104,10 @@ def aliceDone : Wallet × World × List (Nat × RefreshedTransfer) := (alice7.re
 #guard bobDone.1.transferStatuses usdt == [(invoice.batchTransferIdx, .settled, .receiveBlind)]
 #guard bobDone.1.assetBalance usdt == .ok ⟨600, 600, 600⟩
 #guard aliceDone.1.assetBalance usdt == .ok ⟨400, 400, 400⟩
+-- settling changes only the sender's status: its stash keeps the witness as the broadcast left
+-- it, while the receiver's stash accepted it mined
+#guard aliceDone.1.stock.ord? begun.2.txid == some .tentative &&
+  (bobDone.1.stock.ord? begun.2.txid).any (· matches .mined _)
 -- Bob's stash knows every revealed allocation of the history (Alice's issuance of
 -- 600 + 400, her change of 400, his 600); what Bob owns is what sits on his UTXOs
 #guard ((bobDone.1.stock.allocations consignment.contractId).map (·.2.2)).length == 4
@@ -207,6 +212,154 @@ def waitingOuts (w : Wallet) : List UInt32 :=
 #guard waitingOuts (twoGot.1.failTransfers (world2.setTime (world2.now + 50000)) bobO
   (some twoA.2.batchTransferIdx)).1 == [2]
 
+/-- The outputs of transaction `t` that wait for their receive. -/
+def pendingOuts (w : Wallet) (t : Txid) : List UInt32 :=
+  (w.db.txos.filter fun x => x.outpoint.txid == t && x.pendingWitness).map (·.outpoint.vout)
+/-- A recipient paying `n` to a receive, out of band. -/
+def toR (d : ReceiveData) (n : UInt64) : Recipient :=
+  { recipientId := d.recipientId, assignment := .fungible n }
+/-- Two witness receives of Bob paid by one donation, the second asking for 3 confirmations. -/
+def conf1 : Wallet × ReceiveData :=
+  received (bob1.witnessReceive world2 none (.fungible 50) (world2.now + 86400))
+def conf3 : Wallet × ReceiveData :=
+  received (conf1.1.witnessReceive world2 none (.fungible 30) (world2.now + 86400)
+    (minConfirmations := 3))
+def confBegun : Wallet × PendingOp :=
+  let to (d : ReceiveData) (n : UInt64) : Recipient :=
+    { toR d n with witnessData := some ⟨1000, none⟩ }
+  (alice5.sendBegin world2 aliceO [(usdt, [to conf1.2 50, to conf3.2 30])] true 1 1
+    (world2.now + 3600)).toOption.get!
+def confEnded : Wallet × World × List (String × Consignment) :=
+  (confBegun.1.sendEnd world2 aliceO confBegun.2.txid).toOption.get!
+def confGot : Wallet × World × List (Nat × RefreshedTransfer) :=
+  let c := (confEnded.2.2.headD default).2
+  (conf3.1.provideOutOfBandConsignment confEnded.2.1 bobO c).toOption.get!
+def confDone : Wallet × World × List (Nat × RefreshedTransfer) :=
+  (confGot.1.refresh { confGot.2.1 with chain := confGot.2.1.chain.mine } bobO).toOption.get!
+-- both outputs wait for their receives
+#guard pendingOuts confGot.1 confBegun.2.txid == [1, 2]
+-- after a block the first receive settles and frees its own output only
+#guard statusOf confDone.1 conf1.2.batchTransferIdx == some .settled &&
+  statusOf confDone.1 conf3.2.batchTransferIdx == some .waitingConfirmations &&
+  pendingOuts confDone.1 confBegun.2.txid == [2]
+/-- The refusal of the first receive's consignment. -/
+def confRefused : Result (Wallet × Option TransferStatus) :=
+  let b := (confGot.1.db.batch? conf1.2.batchTransferIdx).getD default
+  let tr := ((confGot.1.db.incomingTransfer? b.idx).map (·.2)).getD default
+  ((confGot.1.refuseConsignment b tr .outOfBand).exec confGot.2.1).1
+-- a refusal frees the outputs paying the refused receive's script only
+#guard confRefused.map (fun r => (pendingOuts r.1 confBegun.2.txid, r.2)) == .ok ([2], some .failed)
+
+/-! ## Inputs and change slots -/
+
+/-- Bob's second blind receive, on another UTXO of his. -/
+def recv2 : Wallet × ReceiveData :=
+  received (bob2.blindReceive world2 none (.fungible 100) (world2.now + 86400))
+/-- Alice with a single colored UTXO, holding AAA 1000, then BBB 500 too. -/
+def single : Wallet × World × Nat :=
+  (alice2.createUtxos world0 onl false (num := some 1)).toOption.get!
+def wSingle : World := { single.2.1 with chain := single.2.1.chain.mine, now := world2.now }
+def onlyA : Wallet × DbAsset :=
+  (single.1.issueAssetNia wSingle.now "AAA" "A" 0 [1000]).toOption.get!
+def withB : Wallet × DbAsset := (onlyA.1.issueAssetNia wSingle.now "BBB" "B" 0 [500]).toOption.get!
+def aaa : String := onlyA.2.id
+/-- A send of `n` of AAA, plus 100 of BBB with `withBbb`, at fee rate `fee`. -/
+def sendSingle (w : Wallet) (n : UInt64) (withBbb : Bool) (fee : Nat := 1) :
+    Result (Wallet × PendingOp) :=
+  w.sendBegin wSingle onl
+    ([(aaa, [toR invoice n])] ++ if withBbb then [(withB.2.id, [toR recv2.2 100])] else []) false
+    fee 1 (wSingle.now + 3600)
+-- the UTXO selected for one asset counts for the next one: both assets are spent from it
+#guard (sendSingle withB.1 100 true).map (·.2.tx.inputs.length) == .ok 1
+-- all of AAA at a fee rate leaving the bitcoin change as dust: no allocation needs a change slot
+#guard (sendSingle onlyA.1 1000 false 5).map (·.2.tx.outputs.length) == .ok 1
+-- with BBB on the UTXO too, BBB moves to change and finds no slot
+#guard (sendSingle withB.1 1000 false 5).map (·.2.txid) == .error .insufficientAllocationSlots
+/-- Alice with two colored UTXOs: AAA 600 and BBB 900 on one, BBB 500 on the other. -/
+def pair : Wallet × World × Nat :=
+  (alice2.createUtxos world0 onl false (num := some 2)).toOption.get!
+def wPair : World := { pair.2.1 with chain := pair.2.1.chain.mine, now := world2.now }
+def pairA : Wallet × DbAsset := (pair.1.issueAssetNia wPair.now "AAA" "A" 0 [600]).toOption.get!
+def pairB : Wallet × DbAsset :=
+  (pairA.1.issueAssetNia wPair.now "BBB" "B" 0 [500, 900]).toOption.get!
+def pairSend : Wallet × PendingOp :=
+  (pairB.1.sendBegin wPair onl [(pairA.2.id, [toR invoice 100]), (pairB.2.id, [toR recv2.2 100])]
+    false 1 1 (wPair.now + 3600)).toOption.get!
+-- each asset's transitions spend the inputs selected for it: BBB spends its 500, its 900 on the
+-- input selected for AAA moves along by a transition of its own
+#guard ((pairSend.2.changes.filter (·.1 == pairB.2.id)).map (·.2.1)) == [.fungible 400] &&
+  pairSend.2.extra.map (fun e => (e.1, e.2.2.1)) == [(pairB.2.id, .fungible 900)]
+-- the send lists its change, not what moves along, which is recorded apart, not user-driven
+#guard ((pairSend.1.listTransfers (.id pairB.2.id)).map fun l =>
+    (l.filter (·.kind == .send)).map (·.assignments)) == .ok [[.fungible 400]] &&
+  (pairSend.1.db.assetTransfers.filter fun a => !a.userDriven).map (·.assetId) == [some pairB.2.id]
+/-- Bob's receive on a wallet whose UTXOs hold at most `n` allocations each: two UTXOs with AAA
+600 and BBB 10 on one, AAA 400 and CCC 10 on the other. -/
+def capped (n : Nat) : Wallet × String :=
+  let w0 := (Wallet.create { dataOf with maxAllocationsPerUtxo := n } (keysOf "erin")).toOption.get!
+  let (addr, w1) := w0.getAddress world0.now
+  let world := { world0 with chain := (world0.chain.fund addr 100000 5).1 }
+  let (w2, o, _) := w1.goOnline world
+  let (w3, world', _) := (w2.createUtxos world o false (num := some 2)).toOption.get!
+  let now := world'.now
+  let (w4, a) := (w3.issueAssetNia now "AAA" "A" 0 [600, 400]).toOption.get!
+  let w5 := ((w4.issueAssetNia now "BBB" "B" 0 [10]).toOption.get!.1.issueAssetNia now "CCC" "C" 0
+    [10]).toOption.get!.1
+  (w5, a.id)
+/-- A send of AAA 900, spending both UTXOs, in the wallet `capped n`. -/
+def cappedSend (n : Nat) : Result Txid :=
+  let (w, a) := capped n
+  (w.sendBegin world2 ⟨w.onlineId.getD 0⟩ [(a, [toR invoice 900])] false 1 1
+    (world2.now + 3600)).map (·.2.txid)
+-- each allocation of the change takes a slot: the bitcoin change output takes AAA's change and
+-- BBB, then CCC finds none with two slots per UTXO, and fits with three
+#guard cappedSend 2 == .error .insufficientAllocationSlots && cappedSend 3 matches .ok _
+/-- A send paying a witness output of 900 sats: its input of 1000 sats needs an empty UTXO for
+the fee. -/
+def feeSend (w : Wallet) : Wallet × PendingOp :=
+  let r : Recipient := { toR witRecv.2 50 with witnessData := some ⟨900, none⟩ }
+  (w.sendBegin world2 aliceO [(usdt, [r])] false 1 1 (world2.now + 3600)).toOption.get!
+/-- The outpoints a prepared operation spends. -/
+def spends (op : PendingOp) : List Outpoint := op.tx.inputs.map (·.prevout)
+def feeFirst : Wallet × PendingOp := feeSend alice5
+def feeSecond : Wallet × PendingOp := feeSend feeFirst.1
+-- the first send reserves its inputs, the empty one too: the second one pays its fee with another
+-- one and puts no change on a reserved UTXO
+#guard (spends feeFirst.2).length == 2 &&
+  (spends feeSecond.2).all (!(spends feeFirst.2).contains ·) &&
+  feeSecond.2.changes.all fun c => c.2.2.all (!(spends feeFirst.2).contains ·)
+/-- Alice's own witness receive, paid by her donation. -/
+def selfRecv : Wallet × ReceiveData :=
+  received (alice5.witnessReceive world2 none (.fungible 100) (world2.now + 86400))
+def selfSend : Wallet × PendingOp :=
+  let r : Recipient := { toR selfRecv.2 100 with witnessData := some ⟨1000, none⟩ }
+  (selfRecv.1.sendBegin world2 aliceO [(usdt, [r])] true 1 1 (world2.now + 3600)).toOption.get!
+-- the payment to her own address is not her change: the only change is on the bitcoin change
+#guard (selfSend.1.db.colorings.filter (·.type == .change)).map
+    (fun c => (c.assignment, (selfSend.1.db.txoByIdx? c.txoIdx).map (·.outpoint)))
+  == [(.fungible 300, selfSend.2.btcChange.map fun (v, _) => selfSend.2.tx.outpoint v)]
+/-- The inputs and assignments `select_rgb_inputs` takes in wallet `w` for asset `a`. -/
+def picked (w : Wallet) (a : String) (need : AssignmentsCollection) (max : Nat := Bound.u16) :
+    Result (List UInt32 × AssignmentsCollection) :=
+  (Wallet.selectInputs a need w.inputUnspents {} max).map fun (s, _) =>
+    (s.inputs.map (·.outpoint.vout), s.collected)
+/-- An IFA asset with inflation rights 60 and 30 on outputs 1 and 2. -/
+def rights : Wallet × DbAsset :=
+  (alice3.issueAssetIfa world1.now "TWO" "Two" 0 [100] [60, 30]).toOption.get!
+-- inflation is selected by its amount, smaller first
+#guard picked rights.1 rights.2.id { inflation := 20 } == .ok ([2], { inflation := 30 })
+/-- An NIA asset of 10, 20 and 300 on outputs 0, 1 and 2. -/
+def thirds : Wallet × DbAsset :=
+  (alice3.issueAssetNia world1.now "TRI" "Three" 0 [10, 20, 300]).toOption.get!
+-- the smaller UTXOs first; a UTXO taking an asset past the allocations an operation can spend is
+-- skipped, and the selection then starts again from the largest
+#guard picked thirds.1 thirds.2.id { fungible := 300 } == .ok ([0, 1, 2], { fungible := 330 }) &&
+  picked thirds.1 thirds.2.id { fungible := 300 } 2 == .ok ([2], { fungible := 300 }) &&
+  picked thirds.1 thirds.2.id { fungible := 310 } 2 == .ok ([2, 1], { fungible := 320 })
+-- nor can the inputs take an asset past `u64::MAX`
+#guard (({ allocations := [("a", 1, Bound.u64)] } : Wallet.SelectedInputs).select default
+  [⟨some "a", .fungible 1, .settled, true, false⟩] 10).isNone
+
 /-! ## Failing and deleting -/
 
 -- a pending receive cannot be deleted; once expired it can be failed, then deleted
@@ -252,6 +405,8 @@ def keepsSendAllOut (w : Wallet) : Bool := w.db.txos.any (·.outpoint.txid == se
 #guard validPath true [.waitingCounterparty, .waitingConfirmations, .settled]
 -- the expired receive failed by `fail_transfers`
 #guard validPath true [.waitingCounterparty, .failed]
+-- an out-of-band ACK never fails a send: when the batch cannot complete the call fails
+#guard !(outgoingEdges.any fun e => e.trigger == .outOfBand && e.dst == .failed)
 -- and paths rgb-lib never takes
 #guard !validPath true [.waitingCounterparty, .settled]
 #guard !validPath false [.settled, .failed]

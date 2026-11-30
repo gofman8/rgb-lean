@@ -12,7 +12,7 @@ and saves the lock to make; his consignment then waits for the lock. The lock is
 block 52, then finalized: Alice's `mint_end` broadcasts and Bob accepts the mint; both settle
 once a block confirms it. Then the checks of a begin, an expired lock, `fail_transfers` on a
 pending mint, the mints a receiver refuses, mints to invoices asking for no amount, a checked mint
-whose inputs are spent elsewhere and mint rights moved by a send.
+whose inputs are spent elsewhere, mint rights moved by a send and mint rights received.
 -/
 
 namespace Rgb.Examples.MintScenario
@@ -461,4 +461,50 @@ def sendNia (n : UInt64) : Result Txid :=
 #guard sendNia 400 matches .ok _
 -- one of 700 spends both: the second right finds no destination holding none of the asset's
 #guard sendNia 700 == .error .insufficientAllocationSlots
+
+/-! ## Receiving mint rights -/
+
+/-- The BFA asset of the wallet with a mint right on each UTXO. -/
+def everyBfa : String := ((everyUtxo.1.db.assets.find? (·.schema == .bfa)).map (·.id)).getD ""
+-- a blind receive asking for a mint right of an asset skips the UTXOs holding one: none is left
+#guard (everyOn.1.blindReceive world2 (some everyBfa) .mintRight (world2.now + 86400)).map
+    (·.2.2.recipientId) == .error .insufficientAllocationSlots &&
+  (everyOn.1.blindReceive world2 (some everyBfa) .any (world2.now + 86400)) matches .ok _
+/-- Dan, with a single colored UTXO, and his first receive on it. -/
+def dan0 : Wallet := (Wallet.create dataOf (keysOf "dan")).toOption.get!
+def danFund : Script × Wallet := dan0.getAddress world2.now
+def wD : World := { world2 with chain := (world2.chain.fund danFund.1 50000 23).1 }
+def danOn : Wallet × Online × Result Unit := danFund.2.goOnline wD
+def danO : Online := danOn.2.1
+def danUtxo : Wallet × World × Nat :=
+  (danOn.1.createUtxos wD danO false (num := some 1)).toOption.get!
+def wD1 : World := { danUtxo.2.1 with chain := danUtxo.2.1.chain.mine }
+def danR1 : Wallet × ReceiveData :=
+  received (danUtxo.1.blindReceive wD1 none .any (wD1.now + 86400))
+def aliceD : Wallet × Online × Result Unit := everyUtxo.1.goOnline wD1
+/-- Alice donates `a` of asset `id` to a receive of Dan's. -/
+def give (w : Wallet) (world : World) (id : String) (a : Assignment) (d : ReceiveData) :
+    Wallet × World × List (String × Consignment) :=
+  let b := (w.sendBegin world aliceD.2.1 [(id, [{ recipientId := d.recipientId, assignment := a }])]
+    true 1 1 (world.now + 3600)).toOption.get!
+  (b.1.sendEnd world aliceD.2.1 b.2.txid).toOption.get!
+def gave1 : Wallet × World × List (String × Consignment) :=
+  give aliceD.1 wD1 everyBfa .mintRight danR1.2
+def danGot1 : Wallet × World × List (Nat × RefreshedTransfer) :=
+  (danR1.1.provideOutOfBandConsignment gave1.2.1 danO (gave1.2.2.headD default).2).toOption.get!
+/-- Dan's second receive, on the UTXO due to hold the mint right. -/
+def wD2 : World := gave1.2.1.setTime (gave1.2.1.now + 10)
+def danR2 : Wallet × ReceiveData :=
+  received (danGot1.1.blindReceive wD2 none .any (wD2.now + 86400))
+/-- What Dan's second receive reports for a donation of `a` of asset `id`. -/
+def danSecond (id : String) (a : Assignment) : Result (List (Nat × RefreshedTransfer)) :=
+  let g := give gave1.1 wD2 id a danR2.2
+  (danR2.1.provideOutOfBandConsignment g.2.1 danO (g.2.2.headD default).2).map (·.2.2)
+-- the first mint right is accepted
+#guard danGot1.2.2 == [(danR1.2.batchTransferIdx, ⟨some .waitingConfirmations, none⟩)]
+-- a second one to the UTXO due to hold the first is refused; an amount of another asset is not
+#guard danSecond everyBfa .mintRight
+    == .ok [(danR2.2.batchTransferIdx, ⟨some .failed, none⟩)] &&
+  danSecond everyUtxo.2.id (.fungible 5)
+    == .ok [(danR2.2.batchTransferIdx, ⟨some .waitingConfirmations, none⟩)]
 end Rgb.Examples.MintScenario

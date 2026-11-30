@@ -1,271 +1,98 @@
 import Rgb.Lib.Refresh
 
 /-!
-# Inflate, burn, link and the begin of a mint
+# Inflate, burn, link and the preparation of a mint
 
-Single-asset operations of the IFA and BFA schemas. Each spends the wallet's own
-state. A begin builds the witness transaction and saves the operation as
-initiated, its inputs reserved; inflate, burn and link need no counterparty and
-are broadcast at their end, then settle with confirmations.
-* **inflate** (IFA): spends inflation rights, issues new supply to new colored
-  outputs of the witness, and keeps the remaining allowance as change;
-* **burn** (IFA, BFA): destroys an amount, recorded as `burnedAsset`; with change,
-  a side transition first splits the inputs so that the burn spends exactly the
-  burned amount;
+Single-asset operations of the IFA and BFA schemas. Each spends the wallet's own state. A begin
+selects the inputs and builds and colors the witness transaction as a send does
+(`colorOperation`); unless it is a dry run, it saves the operation as initiated, its inputs
+reserved. Inflate, burn and link need no counterparty: their end broadcasts the operation, which
+then settles with confirmations; the all-in-one call begins as a dry run, then ends.
+* **inflate** (IFA): spends inflation rights, issues new supply to new colored outputs of the
+  witness, and keeps the remaining allowance as change;
+* **burn** (IFA, BFA): destroys an amount, recorded as `burnedAsset`; with change, a side
+  transition first splits the inputs so that the burn spends exactly the burned amount;
 * **link** (IFA, BFA): spends the link right and records the linked contract;
-* **mint** (BFA): spends one mint right and assigns the minted amount to a
-  recipient; its begin and end are in `Rgb.Lib.Mint`.
+* **mint** (BFA): spends one mint right and assigns the minted amount to a recipient; its begin
+  and end are in `Rgb.Lib.Mint`.
 
-Allocations of other assets on the spent UTXOs move to change, as in a send; a
-change destination takes at most one mint right of an asset.
+A burn's and a link's end builds the consignment proving the operation, kept with it, its hash
+on the operation's row; an inflation has none.
 -/
 
 namespace Rgb.Lib
 
 namespace Wallet
 
-/-- The main transition of a single-asset operation (`MainTransition`). -/
-inductive MainTransition where
-  | inflate (amounts : List Nat)
-  | burn (amount : Nat) (reason : Option Bytes)
-  | link (linkedTo : String)
-  /-- Mint the recipient's amount; its lock has to be included before bridge block `beforeBlock`. -/
-  | mint (beforeBlock : Nat) (recipient : LocalRecipient)
-  deriving DecidableEq, Repr, Inhabited
-
-/-- The kind the operation's asset transfer records (`transition_type`). -/
-def MainTransition.kind : MainTransition → TypeOfTransition
-  | .inflate _ => .inflate
-  | .burn .. => .burn
-  | .link _ => .link
-  | .mint .. => .mint
-
-/-- Prepare a single-asset operation spending `selected` (`prepare_single_asset_psbt`) and save
-it as initiated, its inputs reserved. Only a mint has a counterparty, hence a sender endpoint and
-an operation key; none has an expiration. A change destination takes at most one mint right of
-an asset. -/
-def beginOperation (w : Wallet) (now : Nat) (assetId : String) (selected : List DbTxo)
-    (main : MainTransition) (feeRate minConfirmations : Nat)
-    (senderEndpoint : Option String := none) (opKey : Option ProxyCrypto.SecretKey := none) :
+/-- Prepare an operation on one asset (`prepare_single_asset_psbt`): the witness transaction pays
+`outs` (the recipients' outputs) and is colored by `colorOperation`; unless a dry run, it is
+saved as initiated, its inputs reserved. Only a mint has a counterparty, hence a sender endpoint
+and an operation key; none has an expiration. -/
+def prepareOperation (w : Wallet) (now : Nat) (assetId : String) (spend : AssetSpend)
+    (need : AssignmentsCollection) (main : MainTransition) (recipients : List LocalRecipient)
+    (outs : List TxOut) (feeRate minConfirmations : Nat) (senderEndpoint : Option String := none)
+    (opKey : Option ProxyCrypto.SecretKey := none) (dryRun : Bool := false) :
     Result (Wallet × PendingOp) := do
   let some cid := w.contractIdOf? assetId | throw (.assetNotFound assetId)
-  let mut w := w
-  -- outputs the operation creates: inflation outputs on fresh colored addresses (never reused),
-  -- a mint's witness recipient
-  let mut newOuts : List TxOut := []
-  match main with
-  | .inflate amounts =>
-    let btcIn := (selected.map (·.btcAmount)).sum
-    for _ in amounts do
-      let (s, w') := w.newColoredAddress
-      w := w'
-      newOuts := newOuts ++ [⟨(max (btcIn / amounts.length) (dustLimit s)).toUInt64, s⟩]
-  | .mint _ lr =>
-    if let .witnessVout s := lr.beneficiary then newOuts := [⟨lr.amountSat.toUInt64, s⟩]
-  | _ => pure ()
-  let (changeScript, w') := w.coloredOutputAddress
-  w := w'
-  let (tx0, selected) ←
-    w.buildColoredTx selected (⟨0, .opReturn none⟩ :: newOuts) changeScript feeRate (some now)
-  let spent := selected.map (·.outpoint)
+  let (changeScript, w) := w.coloredOutputAddress
+  let (tx0, _) ←
+    w.buildColoredTx spend.inputs (⟨0, .opReturn none⟩ :: outs) changeScript feeRate (some now)
   let changeVout :=
-    if tx0.outputs.length > 1 + newOuts.length then some (1 + newOuts.length) else none
-  -- change destinations: the bitcoin change output, then UTXOs with room
-  let dests : List (Option Outpoint) := (if changeVout.isSome then [none] else []) ++
-    (w.availableAllocations spent (now := some now)).map fun (t, _, _) => some t.outpoint
-  let sealAt (d : Option Outpoint) (k : Nat) : GraphSeal :=
-    match d with
-    | none => GraphSeal.witnessVout (changeVout.getD 0).toUInt32 (now.toUInt64 * 17 + k.toUInt64)
-    | some o => GraphSeal.ofOutpoint o (now.toUInt64 * 17 + k.toUInt64)
-  let slot (k : Nat) : Result GraphSeal :=
-    match dests.head? with
-    | some d => .ok (sealAt d k)
-    | none => .error .insufficientAllocationSlots
-  -- a mint right of asset `aid` moved to a destination with none of the asset yet
-  let rightSlot (aid : String) (taken : List (String × Option Outpoint)) (k : Nat) :
-      Result (Option Outpoint × GraphSeal) := do
-    let d ← w.mintRightDest dests aid taken
-    return (d, sealAt d k)
-  let states := spent.flatMap fun op => w.stashState cid op
-  let amountOf (ty : AssignmentType) : Nat :=
-    ((states.filter (·.1.ty == ty)).filterMap (·.2.amount?)).foldl (· + ·.toNat) 0
-  let ofType (ty : AssignmentType) := (states.filter (·.1.ty == ty)).map (·.1)
-  let mut ts : List Transition := []
-  match main with
-  | .inflate amounts =>
-    let total := amounts.sum
-    let left := amountOf Schemas.osInflation - total
-    let s0 ← slot 0
-    let issuedSeal (i : Nat) : GraphSeal :=
-      GraphSeal.witnessVout (i + 1).toUInt32 (now.toUInt64 + i.toUInt64)
-    let allowance := if left > 0 then
-        [(Schemas.osInflation, .fungible [(.revealed s0, ⟨left.toUInt64⟩)])]
-      else []
-    ts := [{ contractId := cid, transitionType := Schemas.tsInflation
-             inputs := ofType Schemas.osInflation
-             metadata := OrdMap.ofList [(Schemas.msAllowedInflation, ⟨.amount left.toUInt64⟩)]
-             globals := OrdMap.ofList [(Schemas.gsIssuedSupply, [⟨.amount total.toUInt64⟩])]
-             assignments := OrdMap.ofList
-               ([(Schemas.osAsset, .fungible (amounts.zipIdx.map fun (a, i) =>
-                   (.revealed (issuedSeal i), ⟨a.toUInt64⟩)))] ++ allowance) }]
-  | .burn amount reason =>
-    let total := amountOf Schemas.osAsset
-    let globals : GlobalState := OrdMap.ofList
-      ([(Schemas.gsBurnedAsset, [⟨.amount amount.toUInt64⟩])] ++
-       (reason.map fun r => (Schemas.gsBurnReason, [⟨.burnReason ⟨r⟩⟩])).toList)
-    if total == amount then
-      ts := [{ contractId := cid, transitionType := Schemas.tsBurn, inputs := ofType Schemas.osAsset
-               globals }]
-    else
-      -- split: the burned amount to a seal on the first spent outpoint, the rest to change
-      let s0 ← slot 0
-      let split : Transition :=
-        { contractId := cid, transitionType := Schemas.tsTransfer, inputs := ofType Schemas.osAsset
-          assignments := OrdMap.ofList [(Schemas.osAsset, .fungible
-            [(.revealed (GraphSeal.ofOutpoint (spent.headD default) (now.toUInt64 * 3)),
-                ⟨amount.toUInt64⟩),
-             (.revealed s0, ⟨(total - amount).toUInt64⟩)])] }
-      ts := [split, { contractId := cid, transitionType := Schemas.tsBurn
-                      inputs := [⟨split.id, Schemas.osAsset, 0⟩], globals }]
-  | .link linkedTo =>
-    let linked : RevealedData := ⟨linkedContractValue linkedTo⟩
-    ts := [{ contractId := cid, transitionType := Schemas.tsLink, inputs := ofType Schemas.osLink
-             globals := OrdMap.ofList [(Schemas.gsLinkedToContract, [linked])] }]
-  | .mint beforeBlock lr =>
-    -- one mint right is spent and not assigned again; the amount goes to the recipient. Without
-    -- one nothing the inputs hold counts towards a mint's need, so none is reported available
-    let some (right, _) := states.find? (·.1.ty == Schemas.osMint)
-      | throw (.insufficientAssignments assetId {})
-    let amount := lr.assignment.mainAmount.toUInt64
-    let bound : RevealedData := ⟨.blockNumber ⟨beforeBlock.toUInt64⟩⟩
-    ts := [{ contractId := cid, transitionType := Schemas.tsMint, inputs := [right]
-             metadata := OrdMap.ofList [(Schemas.msBeforeBlock, bound)]
-             globals := OrdMap.ofList [(Schemas.gsIssuedSupply, [⟨.amount amount⟩])]
-             assignments := OrdMap.ofList
-               [(Schemas.osAsset, .fungible [(lr.builderSeal, ⟨amount⟩)])] }]
-  -- same-asset state the main transition does not spend, and other contracts'
-  -- allocations on the spent UTXOs, move to change
-  let used := ts.flatMap (·.inputs)
-  let mut k := 1
-  let mut rightsTaken : List (String × Option Outpoint) := []
-  for (opout, st) in states do
-    if !used.contains opout then
-      let s ← if opout.ty == Schemas.osMint then do
-          let (d, s) ← rightSlot assetId rightsTaken k
-          rightsTaken := rightsTaken ++ [(assetId, d)]
-          pure s
-        else slot k
-      k := k + 1
-      let tt := ((w.stock.genesis? cid).bind fun g => (w.stock.rules? g.schemaId).bind fun r =>
-        r.schema.defaultTransitionFor? opout.ty).getD Schemas.tsTransfer
-      let moved := OrdMap.ofList [(opout.ty, typedAssigns [(.revealed s, st)])]
-      ts := ts ++ [{ contractId := cid, transitionType := tt, inputs := [opout]
-                     assignments := moved }]
-  let mut bundles : List (ContractId × List Transition) := [(cid, ts)]
-  for g in w.stock.geneses do
-    if g.contractId != cid then
-      let others := spent.flatMap fun op => w.stashState g.contractId op
-      let mut moves : List Transition := []
-      for (opout, st) in others do
-        let aid := toString g.contractId
-        let s ← if opout.ty == Schemas.osMint then do
-            let (d, s) ← rightSlot aid rightsTaken k
-            rightsTaken := rightsTaken ++ [(aid, d)]
-            pure s
-          else slot k
-        k := k + 1
-        let tt := ((w.stock.rules? g.schemaId).bind fun r =>
-          r.schema.defaultTransitionFor? opout.ty).getD Schemas.tsTransfer
-        let moved := OrdMap.ofList [(opout.ty, typedAssigns [(.revealed s, st)])]
-        moves := moves ++ [{ contractId := g.contractId, transitionType := tt, inputs := [opout]
-                             assignments := moved }]
-      if !moves.isEmpty then bundles := bundles ++ [(g.contractId, moves)]
-  let committed := bundles.map fun (c, ts) => (c, TransitionBundle.ofTransitions ts)
+    if tx0.outputs.length > 1 + outs.length then some (1 + outs.length) else none
+  let plan : AssetPlan :=
+    { assetId, cid, recipients, inputs := spend.inputs.map (·.outpoint), need }
+  let colored ← w.colorOperation now tx0 changeVout main [plan]
+  let committed := colored.bundles.map fun (c, ts) => (c, TransitionBundle.ofTransitions ts)
   let fascia ← (commitBundles tx0 committed now.toUInt64).mapError fun e => .internal (reprStr e)
   let tx := fascia.sealWitness.tx
-  let kind := main.kind
   -- the sender endpoint is read as the transfer rows are saved
   if let some e := senderEndpoint then discard (TransportEndpoint.new e)
-  let (beforeBlock, recipients) := match main with
-    | .mint bb lr => (some bb, [(assetId, [lr])])
-    | _ => (none, [])
+  let btcChange := changeVout.map fun v =>
+    (v, ((tx.outputAt? v.toUInt32).map (·.value.toNat)).getD 0)
   let op : PendingOp :=
-    { txid := tx.txid, tx, fascia := some fascia, kind := some kind, minConfirmations, recipients
-      senderTransportEndpoint := senderEndpoint, operationSecretKey := opKey.map (·.seed)
-      createdAt := now, beforeBlock }
-  w := { w with pending := w.pending ++ [op] }
-  w := saveTransfers w op .initiated
-  -- the operation's own transfer row and asset transfer kind
-  let bi := (w.db.batchByTxid? tx.txid false).map (·.idx) |>.getD 0
-  let requested : Option Assignment := match main with
-    | .burn a _ => some (.fungible a.toUInt64)
-    | .link _ => some .linkRight
-    | .inflate _ | .mint .. => none
-  -- the operation's own asset is user driven, as `list_transfers` shows it
-  let setKind (a : DbAssetTransfer) : DbAssetTransfer :=
-    if a.batchTransferIdx == bi && a.assetId == some assetId then
-      { a with transitionType := some kind, userDriven := true }
-    else a
-  w := { w with db := { w.db with assetTransfers := w.db.assetTransfers.map setKind } }
-  let ati := ((w.db.assetTransfersOf bi).find? (·.assetId == some assetId)).map (·.idx) |>.getD 0
-  if let some ra := requested then
-    let (ti, db) := w.db.fresh
-    let row : DbTransfer := { idx := ti, assetTransferIdx := ati, requestedAssignment := some ra }
-    w := { w with db := { db with transfers := db.transfers ++ [row] } }
-  -- inflation outputs are issued allocations of the wallet, each a witness recipient of its own
-  if let .inflate amounts := main then
-    let newOps := (List.range amounts.length).map fun i => tx.outpoint (i + 1)
-    let newIdx := (w.db.txos.filter fun t => newOps.contains t.outpoint).map (·.idx)
-    let toIssue (c : DbColoring) : DbColoring :=
-      if newIdx.contains c.txoIdx && c.type == .change then { c with type := .issue } else c
-    w := { w with db := { w.db with colorings := w.db.colorings.map toIssue } }
-    for ((o, a), i) in (newOuts.zip amounts).zipIdx do
-      let (ti, db) := w.db.fresh
-      let row : DbTransfer :=
-        { idx := ti, assetTransferIdx := ati, requestedAssignment := some (.fungible a.toUInt64)
-          recipientId := some ((Beneficiary.witnessVout o.script).recipientId w.chainNet)
-          recipientType := some (.witness (some (i + 1).toUInt32)) }
-      w := { w with db := { db with transfers := db.transfers ++ [row] } }
-  return (w, op)
+    { txid := tx.txid, tx, fascia := some fascia, main, minConfirmations
+      recipients := [(assetId, recipients)], senderTransportEndpoint := senderEndpoint
+      operationSecretKey := opKey.map (·.seed), createdAt := now, spent := colored.spent
+      changes := colored.changes, extra := colored.extra, btcChange }
+  let w := { w with pending := (w.pending.filter (·.txid != tx.txid)) ++ [op] }
+  return (if dryRun then w else saveTransfers w op .initiated, op)
 
-/-- Build, commit, broadcast and record a single-asset operation with no counterparty. -/
-def runOperation (w : Wallet) (world : World) (assetId : String) (need : AssignmentsCollection)
-    (main : MainTransition) (feeRate minConfirmations : Nat) : Result (Wallet × World × Txid) := do
-  if (w.contractIdOf? assetId).isNone then throw (.assetNotFound assetId)
-  let selected ← w.selectInputs assetId need (w.inputUnspents (some world.now))
-  let (w, op) ← w.beginOperation world.now assetId selected main feeRate minConfirmations
-  let bi := (w.db.batchByTxid? op.txid false).map (·.idx) |>.getD 0
-  let (w2, world2) ← w.broadcastBatch world bi
-  -- record the effects on the asset row
-  let upd (a : DbAsset) : DbAsset :=
-    if a.id != assetId then a else match main with
-      | .inflate amounts =>
-        let known := a.knownCirculatingSupply.getD a.initialSupply
-        { a with knownCirculatingSupply := some (known + amounts.sum) }
-      | .link to => { a with linkedToContract := some to }
-      | .burn .. | .mint .. => a
-  let w2 := { w2 with db := { w2.db with assets := w2.db.assets.map upd } }
-  return (w2.updateBackupInfo world.now, world2, op.txid)
-
-/-- `inflate`: issue more of an IFA asset by spending inflation rights. -/
-def inflate (w : Wallet) (world : World) (o : Online) (assetId : String) (amounts : List Nat)
-    (feeRate : Nat := 1) (minConfirmations : Nat := 1) : Result (Wallet × World × Txid) := do
-  if w.keys.watchOnly then throw .watchOnly
-  w.checkOnline o
+/-- `inflate_begin` without the online check: the asset checks in rgb-lib's order, the inflation
+rights to spend, then a new colored output per amount, each with an even share of the inputs'
+sats (at least dust). -/
+def inflateBeginImpl (w : Wallet) (now : Nat) (assetId : String) (amounts : List Nat)
+    (feeRate minConfirmations : Nat) (dryRun : Bool) : Result (Wallet × PendingOp) := do
   let a ← w.asset? assetId
   w.checkSchemaSupport a.schema
   if !a.schema.supportsInflation then throw (.unsupportedInflation a.schema)
   let total ← totalInflationAmount amounts (a.knownCirculatingSupply.getD a.initialSupply)
   if total == 0 then throw .noInflationAmounts
   checkFeeRate feeRate
-  w.runOperation world assetId { inflation := total } (.inflate amounts) feeRate minConfirmations
+  let need : AssignmentsCollection := { inflation := total }
+  let (spend, _) ← selectInputs assetId need (w.inputUnspents (some now)) {}
+    (maxInputAllocations .inflate)
+  let btcIn := (spend.inputs.map (·.btcAmount)).sum
+  let mut w := w
+  let mut outs : List TxOut := []
+  let mut lrs : List LocalRecipient := []
+  -- each amount is issued to a new colored output (never reused), a witness recipient
+  for (amt, i) in amounts.zipIdx do
+    let (s, w') := w.newColoredAddress
+    w := w'
+    let sats := max (btcIn / amounts.length) (dustLimit s)
+    outs := outs ++ [⟨sats.toUInt64, s⟩]
+    lrs := lrs ++ [{ recipientId := (Beneficiary.witnessVout s).recipientId w.chainNet
+                     beneficiary := .witnessVout s, assignment := .fungible amt.toUInt64
+                     vout := some (i + 1), amountSat := sats, blinding := now.toUInt64 + i.toUInt64
+                     encryption := .unsupported }]
+  w.prepareOperation now assetId spend need .inflate lrs outs feeRate minConfirmations
+    (dryRun := dryRun)
 
-/-- `burn`: destroy an amount of an IFA or BFA asset, with an optional 32-byte reason (hex). -/
-def burn (w : Wallet) (world : World) (o : Online) (assetId : String) (amount : Nat)
-    (reason : Option String := none) (feeRate : Nat := 1) (minConfirmations : Nat := 1) :
-    Result (Wallet × World × Txid) := do
-  if w.keys.watchOnly then throw .watchOnly
-  w.checkOnline o
+/-- `burn_begin` without the online check: the asset checks and the reason, a 32-byte hex
+string, in rgb-lib's order, then the inputs holding the amount. -/
+def burnBeginImpl (w : Wallet) (now : Nat) (assetId : String) (amount : Nat)
+    (reason : Option String) (feeRate minConfirmations : Nat) (dryRun : Bool) :
+    Result (Wallet × PendingOp) := do
   let a ← w.asset? assetId
   w.checkSchemaSupport a.schema
   if !a.schema.supportsBurn then throw (.unsupportedBurn a.schema)
@@ -279,13 +106,16 @@ def burn (w : Wallet) (world : World) (o : Online) (assetId : String) (amount : 
         if b.length != 32 then throw (.invalidBurnReason s!"expected 32 bytes, got {b.length}")
         else pure (some b)
   checkFeeRate feeRate
-  w.runOperation world assetId { fungible := amount } (.burn amount r) feeRate minConfirmations
+  let need : AssignmentsCollection := { fungible := amount }
+  let (spend, _) ← selectInputs assetId need (w.inputUnspents (some now)) {}
+    (maxInputAllocations .burn)
+  w.prepareOperation now assetId spend need (.burn amount r) [] [] feeRate minConfirmations
+    (dryRun := dryRun)
 
-/-- `link`: spend the link right of an IFA or BFA asset, recording the linked contract. -/
-def link (w : Wallet) (world : World) (o : Online) (assetId linkedTo : String) (skipContractChecks : Bool := false)
-    (feeRate : Nat := 1) (minConfirmations : Nat := 1) : Result (Wallet × World × Txid) := do
-  if w.keys.watchOnly then throw .watchOnly
-  w.checkOnline o
+/-- `link_begin` without the online check: the asset and the contract to link to are checked in
+rgb-lib's order, then the input holding the link right. -/
+def linkBeginImpl (w : Wallet) (now : Nat) (assetId linkedTo : String) (skipContractChecks : Bool)
+    (feeRate minConfirmations : Nat) (dryRun : Bool) : Result (Wallet × PendingOp) := do
   let a ← w.asset? assetId
   w.checkSchemaSupport a.schema
   if !a.schema.supportsLink then throw (.unsupportedLink a.schema)
@@ -296,7 +126,140 @@ def link (w : Wallet) (world : World) (o : Online) (assetId linkedTo : String) (
     if other.linkedFromContract != some assetId then
       throw (.invalidLinkedContract linkedTo s!"it has not been issued linked from contract {assetId}")
   checkFeeRate feeRate
-  w.runOperation world assetId { link := true } (.link linkedTo) feeRate minConfirmations
+  let need : AssignmentsCollection := { link := true }
+  let (spend, _) ← selectInputs assetId need (w.inputUnspents (some now)) {}
+    (maxInputAllocations .link)
+  w.prepareOperation now assetId spend need (.link linkedTo) [] [] feeRate minConfirmations
+    (dryRun := dryRun)
+
+/-- A begin as an API call: online first; a backup misses an operation saved by a non-dry-run
+begin. -/
+def operationBegin (w : Wallet) (world : World) (o : Online) (dryRun : Bool)
+    (impl : Wallet → Result (Wallet × PendingOp)) : Result (Wallet × PendingOp) := do
+  w.checkOnline o
+  let (w, op) ← impl w
+  return (if dryRun then w else w.updateBackupInfo world.now, op)
+
+/-- `inflate_begin`: inflate an IFA asset by `amounts`, each on a new output of the wallet. -/
+def inflateBegin (w : Wallet) (world : World) (o : Online) (assetId : String) (amounts : List Nat)
+    (feeRate : Nat := 1) (minConfirmations : Nat := 1) (dryRun : Bool := false) :
+    Result (Wallet × PendingOp) :=
+  w.operationBegin world o dryRun fun w =>
+    w.inflateBeginImpl world.now assetId amounts feeRate minConfirmations dryRun
+
+/-- `burn_begin`: burn an amount of an IFA or BFA asset, with an optional reason (hex). -/
+def burnBegin (w : Wallet) (world : World) (o : Online) (assetId : String) (amount : Nat)
+    (reason : Option String := none) (feeRate : Nat := 1) (minConfirmations : Nat := 1)
+    (dryRun : Bool := false) : Result (Wallet × PendingOp) :=
+  w.operationBegin world o dryRun fun w =>
+    w.burnBeginImpl world.now assetId amount reason feeRate minConfirmations dryRun
+
+/-- `link_begin`: link an IFA or BFA asset to another contract, spending its link right. -/
+def linkBegin (w : Wallet) (world : World) (o : Online) (assetId linkedTo : String)
+    (skipContractChecks : Bool := false) (feeRate : Nat := 1) (minConfirmations : Nat := 1)
+    (dryRun : Bool := false) : Result (Wallet × PendingOp) :=
+  w.operationBegin world o dryRun fun w =>
+    w.linkBeginImpl world.now assetId linkedTo skipContractChecks feeRate minConfirmations dryRun
+
+/-- The end of an operation with no counterparty as a step (`inflate_end_impl`,
+`end_without_recipient_impl`): one saved by a non-dry-run begin ends only while initiated, the
+prepared operation must exist and be of `kind`. A burn or a link gets the consignment proving
+it, with the operations it requests and their history, kept with the operation. Its rows are
+saved, or updated, as waiting for confirmations, with the consignment hash; the transaction is
+broadcast. Then an inflation raises the known circulating supply, a link records the contract it
+links to. -/
+def operationEndStep (w : Wallet) (txid : Txid) (kind : TypeOfTransition) :
+    Net (Wallet × OperationResult) := do
+  if let some b := w.db.batchByTxid? txid false then
+    if b.status != .initiated then throw (.cannotEndTransfer (toString txid))
+  let some op := w.pending.find? (·.txid == txid) | throw (.unknownTransfer (toString txid))
+  if op.kind != kind then throw (.wrongOperation (toString txid))
+  let some fascia := op.fascia | throw (.internal "missing fascia")
+  let spv := (← get).chain.spvResolver
+  let mut stock := w.stock
+  let mut cons : List (String × Consignment) := []
+  if kind == .burn || kind == .link then
+    for (assetId, _) in op.recipients do
+      let some cid := w.contractIdOf? assetId | throw (.assetNotFound assetId)
+      -- `requested_opids`: the burn or link transitions of the asset's bundle
+      let opids := ((fascia.bundles.find? cid).map fun b =>
+        (b.knownTransitions.filter (·.transition.transitionType == kind.transitionType)).map
+          (·.opid)).getD []
+      let (c, proofs) ← Net.ofResult ((stock.transferFromFascia cid [] [] opids fascia
+        (some spv)).mapError fun e => .internal (reprStr e))
+      stock := stock.storeSpvProofs proofs
+      cons := cons ++ [(assetId, c)]
+  let hashes := cons.map fun (a, c) => (a, (ProxyCrypto.Payload.consignment c).hash)
+  let op := { op with consignments := cons }
+  let now ← Net.now
+  let w : Wallet :=
+    { w with stock, pending := w.pending.map fun p => if p.txid == txid then op else p }
+  let w := w.updateOrSaveTransfers op .waitingConfirmations hashes now (syncUsed := false)
+  let some b := w.db.batchByTxid? txid false | throw (.internal "missing batch transfer")
+  let w ← w.broadcastOp b.idx
+  -- what the operation changes on its asset's row
+  let upd (assetId : String) (lrs : List LocalRecipient) (a : DbAsset) : DbAsset :=
+    if a.id != assetId then a else match op.main with
+      | .inflate =>
+        let known := a.knownCirculatingSupply.getD a.initialSupply
+        { a with knownCirculatingSupply := some (known + (lrs.map (·.assignment.mainAmount)).sum) }
+      | .link linkedTo => { a with linkedToContract := some linkedTo }
+      | _ => a
+  let assets := op.recipients.foldl (fun l (id, lrs) => l.map (upd id lrs)) w.db.assets
+  let entropy := (fascia.sealWitness.mpcBlock.entropy).getD 0
+  return ({ w with db := { w.db with assets } }, ⟨txid, b.idx, entropy⟩)
+
+/-- An end as an API call: online first; a backup misses it. -/
+def operationEnd (w : Wallet) (world : World) (o : Online) (txid : Txid)
+    (kind : TypeOfTransition) : Result (Wallet × World × OperationResult) := do
+  w.checkOnline o
+  let (r, world') := (w.operationEndStep txid kind).exec world
+  let (w, res) ← r
+  return (w.updateBackupInfo world.now, world', res)
+
+/-- `inflate_end`. -/
+def inflateEnd (w : Wallet) (world : World) (o : Online) (txid : Txid) :
+    Result (Wallet × World × OperationResult) := w.operationEnd world o txid .inflate
+
+/-- `burn_end`. -/
+def burnEnd (w : Wallet) (world : World) (o : Online) (txid : Txid) :
+    Result (Wallet × World × OperationResult) := w.operationEnd world o txid .burn
+
+/-- `link_end`. -/
+def linkEnd (w : Wallet) (world : World) (o : Online) (txid : Txid) :
+    Result (Wallet × World × OperationResult) := w.operationEnd world o txid .link
+
+/-- An all-in-one operation: a wallet that can sign, online; a dry-run begin, then the end. -/
+def runOperation (w : Wallet) (world : World) (o : Online) (kind : TypeOfTransition)
+    (impl : Wallet → Result (Wallet × PendingOp)) :
+    Result (Wallet × World × OperationResult) := do
+  if w.keys.watchOnly then throw .watchOnly
+  w.checkOnline o
+  let (w, op) ← impl w
+  let (r, world') := (w.operationEndStep op.txid kind).exec world
+  let (w, res) ← r
+  return (w.updateBackupInfo world.now, world', res)
+
+/-- `inflate`: issue more of an IFA asset by spending inflation rights. -/
+def inflate (w : Wallet) (world : World) (o : Online) (assetId : String) (amounts : List Nat)
+    (feeRate : Nat := 1) (minConfirmations : Nat := 1) :
+    Result (Wallet × World × OperationResult) :=
+  w.runOperation world o .inflate fun w =>
+    w.inflateBeginImpl world.now assetId amounts feeRate minConfirmations true
+
+/-- `burn`: destroy an amount of an IFA or BFA asset, with an optional 32-byte reason (hex). -/
+def burn (w : Wallet) (world : World) (o : Online) (assetId : String) (amount : Nat)
+    (reason : Option String := none) (feeRate : Nat := 1) (minConfirmations : Nat := 1) :
+    Result (Wallet × World × OperationResult) :=
+  w.runOperation world o .burn fun w =>
+    w.burnBeginImpl world.now assetId amount reason feeRate minConfirmations true
+
+/-- `link`: spend the link right of an IFA or BFA asset, recording the linked contract. -/
+def link (w : Wallet) (world : World) (o : Online) (assetId linkedTo : String)
+    (skipContractChecks : Bool := false) (feeRate : Nat := 1) (minConfirmations : Nat := 1) :
+    Result (Wallet × World × OperationResult) :=
+  w.runOperation world o .link fun w =>
+    w.linkBeginImpl world.now assetId linkedTo skipContractChecks feeRate minConfirmations true
 
 end Wallet
 

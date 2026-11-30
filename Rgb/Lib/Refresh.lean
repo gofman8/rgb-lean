@@ -8,10 +8,12 @@ import Rgb.Lib.NoWallet
 consignment (`process_received_consignment`): known and supported schema, the
 asset it asked for, consensus validity, exactly one payment to its seal or
 address carrying exactly one allocation, not already received, and room on the
-receiving UTXO. A valid payment is ACKed and waits for the witness to be
-broadcast and confirmed; an invalid one fails the receive. Once the witness has
-the required confirmations, the receiver's stash accepts the consignment and the
-transfer is settled; the sender's transfer settles the same way.
+receiving UTXO: within the allocations allowed per UTXO and per asset, within
+`u64::MAX` of the asset, and no second mint right of the asset. A valid payment is
+ACKed and waits for the witness to be broadcast and confirmed; an invalid one
+fails the receive. Once the witness has the required confirmations, the
+receiver's stash accepts the consignment and the transfer is settled; the
+sender's transfer settles the same way, its stash unchanged.
 
 Without transport endpoints the consignment and the ACK are handed over out of
 band (`provide_out_of_band_consignment`, `provide_out_of_band_ack`).
@@ -202,7 +204,7 @@ def mintOpid? (f : Fascia) (cid : ContractId) : Option OpId :=
 
 /-- `sent_mint`: the mint of a prepared operation as its sender knows it. -/
 def sentMint (w : Wallet) (op : PendingOp) : Result Evm.SentMint := do
-  let some beforeBlock := op.beforeBlock | throw (.internal "not a mint transfer")
+  let .mint beforeBlock := op.main | throw (.internal "not a mint transfer")
   let some (assetId, lrs) := op.recipients.head? | throw (.internal "not a mint transfer")
   let some cid := w.contractIdOf? assetId | throw (.assetNotFound assetId)
   let some f := op.fascia | throw (.internal "missing fascia")
@@ -300,8 +302,9 @@ def releaseHandled (tr : DbTransfer) (d : ProxyReceiveData) (recipient : SecretK
 
 /-- `refuse_consignment`: through a proxy a NACK is posted first, unless the consignment is a
 mint (an ACK already recorded, or no operation on the sender proxy, does not stop the refusal;
-any other error does); then the receive fails, its valid copy goes, and an output of its witness
-stops waiting for it unless its script is shared with other receives. -/
+any other error does); then the receive fails, its valid copy goes, and the outputs waiting for
+a witness receive that pay its script stop waiting, unless the script is shared with other
+receives (`unflag_pending_witness_txos`; the chain tells what a known output pays). -/
 def refuseConsignment (w : Wallet) (b : DbBatchTransfer) (tr : DbTransfer) (mode : ReceiveMode)
     (mint : Bool := false) : Net (Wallet × Option TransferStatus) := do
   let now ← Net.now
@@ -312,10 +315,16 @@ def refuseConsignment (w : Wallet) (b : DbBatchTransfer) (tr : DbTransfer) (mode
       match ← Net.attempt (nack recipient) with
       | .ok _ | .error (.proxyCannotChange _) | .error .operationNotFound => pure ()
       | .error e => throw e
-  let txid := (w.db.batch? b.idx).bind (·.txid)
+  let chain := (← get).chain
+  let script? : Option Script := (tr.recipientId.bind fun r => (Beneficiary.parse r).toOption).bind
+    fun (_, b) => match b with
+      | .witnessVout s => some s
+      | .blindedSeal _ => none
+  let pays (t : DbTxo) : Bool :=
+    script?.any fun s => (chain.output? t.outpoint).any (·.script == s)
   let db := w.db.updateBatch b.idx fun x => { x with status := .failed, updatedAt := now }
   let unflag (t : DbTxo) : DbTxo :=
-    if tr.receiveDir.isNone && txid == some t.outpoint.txid then { t with pendingWitness := false }
+    if tr.receiveDir.isNone && t.pendingWitness && pays t then { t with pendingWitness := false }
     else t
   let db := { db with txos := db.txos.map unflag }
   return ({ w with db, inbox := w.inbox.filter (·.batchIdx != b.idx) }, some .failed)
@@ -455,6 +464,42 @@ def resolveReceivedClaims (w : Wallet) (tr : DbTransfer) (file : Payload) (bridg
       claims := claims.filter (waitingFor.contains ·.opid) }
   return .wait { w with mintLocks := (w.mintLocks.filter (·.1 != tr.idx)) ++ [(tr.idx, saved)] }
 
+/-- The allocation slots taken on a UTXO receiving a consignment, besides those of the transfer
+it pays (`TakenSlots`). -/
+structure TakenSlots where
+  /-- Allocations of the received asset it holds or is due. -/
+  asset : Nat := 0
+  /-- Amount of the received asset it holds or is due. -/
+  assetAmount : Nat := 0
+  /-- Allocations of any asset it holds or is due. -/
+  all : Nat := 0
+  /-- Its other unpaid invoices. -/
+  invoices : Nat := 0
+  /-- Mint rights of the received asset it holds or is due, and other invoices requesting one. -/
+  mintRights : Nat := 0
+  deriving Repr, Inhabited
+
+/-- `count_utxo_taken_slots`: what the incoming colorings of transfers that did not fail, other
+than the asset transfer `ati`, and the unpaid invoices other than the transfer `ti` take on an
+unspent UTXO; nothing on a spent or unknown one. -/
+def takenSlots (w : Wallet) (o : Outpoint) (assetId : String) (ti ati : Nat) : TakenSlots :=
+  match w.db.txo? o with
+  | none => {}
+  | some t =>
+    if t.spent then {} else
+    let held : List DbColoring := w.db.colorings.filter fun col =>
+      col.txoIdx == t.idx && col.type.isIncoming && col.assetTransferIdx != ati &&
+      (w.db.batchOfAssetTransfer? col.assetTransferIdx).any (·.status != .failed)
+    let isAsset (i : Nat) : Bool :=
+      (w.db.assetTransfers.find? (·.idx == i)).any (·.assetId == some assetId)
+    let mine := held.filter fun col => isAsset col.assetTransferIdx
+    let others := (w.db.unpaidInvoices o).filter (·.idx != ti)
+    let rights := others.filter fun i =>
+      i.requestedAssignment == some .mintRight && isAsset i.assetTransferIdx
+    { asset := mine.length, assetAmount := (mine.map (·.assignment.mainAmount)).sum
+      all := held.length, invoices := others.length
+      mintRights := (mine.filter (·.assignment == .mintRight)).length + rights.length }
+
 /-- Accept or refuse a consignment received for an incoming batch
 (`process_received_consignment`); `file` is the received file, which must be a consignment.
 Through a proxy a witness payment must carry the derived blinding. A paying witness already on
@@ -528,16 +573,15 @@ def processReceived (w : Wallet) (b : DbBatchTransfer) (file : Payload) (mode : 
   let outpoint : Outpoint := match tr.recipientType with
     | some (.blind o) => o
     | _ => ⟨txid, vout.toUInt32⟩
-  -- room on the receiving UTXO: its allocations that did not fail, its other unpaid invoices
-  let taken := match w.db.txo? outpoint with
-    | some t =>
-      if t.spent then 0 else
-      (w.db.colorings.filter fun col => col.txoIdx == t.idx && col.type.isIncoming &&
-        col.assetTransferIdx != at_.idx &&
-        (w.db.batchOfAssetTransfer? col.assetTransferIdx).any (·.status != .failed)).length +
-      ((w.db.unpaidInvoices outpoint).filter (·.idx != tr.idx)).length
-    | none => 0
-  if taken + receiving.length > w.data.maxAllocationsPerUtxo then return ← refuse false
+  -- room on the receiving UTXO, for all assets and for the received one
+  let taken := w.takenSlots outpoint (toString c.contractId) tr.idx at_.idx
+  if taken.all + taken.invoices + receiving.length > w.data.maxAllocationsPerUtxo then
+    return ← refuse false
+  if taken.asset + taken.invoices + receiving.length > maxUtxoAssetAllocations then
+    return ← refuse false
+  if taken.assetAmount + received > Bound.u64 then return ← refuse false
+  if receiving.any (fun (o, st) => assignmentOf o st == .mintRight) && taken.mintRights > 0 then
+    return ← refuse false
   -- the paying witness is taken from the consignment
   let payingTx := (c.bundles.find? (·.witnessId == txid)).map (·.tx)
   let r := NoWallet.offchainResolver c (some txid) (world.chain.resolver w.chainNet)
@@ -736,11 +780,13 @@ def waitSafeHeight (w : Wallet) (b : DbBatchTransfer) : Net (Wallet × Option Tr
                    recipientEncryption := tr.recipientEncryption, batch := dl.info.batch })
   w.ackConsignment b tr mode donation (mint := (w.receivedMints.lookup tr.idx).isSome)
 
-/-- Wait for confirmations (`wait_confirmations`): enough confirmations settle the
-transfer; an incoming one is accepted into the stash, raising an IFA asset's known circulating
-supply to what the stash knows was issued. An incoming transfer with a broadcast deadline whose
-transaction is not confirmed fails a day after the deadline; before the deadline a released
-transaction missing from the chain is broadcast again (a failure is only logged). -/
+/-- Wait for confirmations (`wait_confirmations`): enough confirmations settle the transfer. An
+incoming one is accepted into the stash, raising an IFA asset's known circulating supply to what
+the stash knows was issued; a witness receive first syncs the colored outputs, then its own
+output stops waiting. An outgoing one changes only its status. An incoming transfer with a
+broadcast deadline whose transaction is not confirmed fails a day after the deadline; before the
+deadline a released transaction missing from the chain is broadcast again (a failure is only
+logged). -/
 def waitConfirmations (w : Wallet) (b : DbBatchTransfer) :
     Net (Wallet × Option TransferStatus) := do
   let some txid := b.txid | return (w, none)
@@ -763,6 +809,13 @@ def waitConfirmations (w : Wallet) (b : DbBatchTransfer) :
       else return (w, none)
     let mut w := w
     if b.incoming then
+      -- a witness receive syncs the colored outputs, then its own output stops waiting
+      if let some (_, tr) := w.db.incomingTransfer? b.idx then
+        if let some (.witness (some v)) := tr.recipientType then
+          let w1 := w.sync world.chain
+          let settle (t : DbTxo) : DbTxo :=
+            if t.outpoint == ⟨txid, v⟩ then { t with pendingWitness := false } else t
+          w := { w1 with db := { w1.db with txos := w1.db.txos.map settle } }
       -- the validated copy kept since the consignment was accepted
       if let some rc := w.inbox.find? (·.batchIdx == b.idx) then
         let r := world.chain.resolver w.chainNet
@@ -779,11 +832,6 @@ def waitConfirmations (w : Wallet) (b : DbBatchTransfer) :
               { a with knownCirculatingSupply := some issued }
             else a
           w := { w with db := { w.db with assets := w.db.assets.map raise } }
-      let settle (t : DbTxo) : DbTxo :=
-        if t.outpoint.txid == txid then { t with pendingWitness := false, exists_ := true } else t
-      w := { w with db := { w.db with txos := w.db.txos.map settle } }
-    else
-      w := { w with stock := (w.stock.updateWitnesses (world.chain.resolver w.chainNet)).1 }
     return (w.setStatus b.idx .settled now, some .settled)
 
 /-- `wait_broadcast`: a proxy recipient that ACKed posts its ACK again until the sender proxy

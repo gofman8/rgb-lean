@@ -8,7 +8,9 @@ Every status change rgb-lib can make to a batch transfer, as data: the side
 is created), what triggers it, its guard in words, and the status after.
 `refresh` drives most changes; API calls create transfers or move them.
 `fail_transfers` first refreshes the transfer it is asked to fail, so it also
-takes the `refresh` edges. Settled and failed are final.
+takes the `refresh` edges. An out-of-band ACK that does not complete the batch
+changes nothing: the call fails and its changes roll back. Settled and failed
+are final.
 -/
 
 namespace Rgb.Lib
@@ -19,6 +21,7 @@ inductive Trigger where
   | receive
   | sendBegin
   | sendEnd
+  | operationBegin
   | operationEnd
   | mintBegin
   | mintEnd
@@ -80,11 +83,14 @@ open TransferStatus Trigger in
 /-- The sender's side. -/
 def outgoingEdges : List Edge :=
   [ ⟨false, none, sendBegin, "a non-dry-run begin", initiated⟩
+  , ⟨false, none, operationBegin, "a non-dry-run inflate, burn or link begin", initiated⟩
   , ⟨false, none, mintBegin, "a mint, saved before signing, its consignment posted", initiated⟩
   , ⟨false, none, sendEnd, "a donation after a dry-run begin", waitingConfirmations⟩
   , ⟨false, none, sendEnd, "a transfer after a dry-run begin", waitingCounterparty⟩
   , ⟨false, some initiated, sendEnd, "donation: broadcast", waitingConfirmations⟩
   , ⟨false, some initiated, sendEnd, "transfer: wait for the ACKs", waitingCounterparty⟩
+  , ⟨false, none, operationEnd, "inflate, burn or link after a dry-run begin: broadcast",
+      waitingConfirmations⟩
   , ⟨false, some initiated, operationEnd, "inflate, burn or link: broadcast", waitingConfirmations⟩
   , ⟨false, some initiated, mintEnd, "the bridge lock is confirmed", waitingConfirmations⟩
   , ⟨false, some initiated, mintEnd, "the bridge lock can never be confirmed", failed⟩
@@ -93,9 +99,7 @@ def outgoingEdges : List Edge :=
   , ⟨false, some waitingCounterparty, sendEnd, "ending again before any ACK", waitingCounterparty⟩
   , ⟨false, some waitingCounterparty, refresh, "legacy transfer", failed⟩
   , ⟨false, some waitingCounterparty, refresh, "a recipient NACKed", failed⟩
-  , ⟨false, some waitingCounterparty, outOfBand, "a recipient NACKed", failed⟩
   , ⟨false, some waitingCounterparty, refresh, "all ACKed, not released, operation expired", failed⟩
-  , ⟨false, some waitingCounterparty, outOfBand, "all ACKed, not released, operation expired", failed⟩
   , ⟨false, some waitingCounterparty, refresh, "all ACKed: broadcast", waitingConfirmations⟩
   , ⟨false, some waitingCounterparty, outOfBand, "all ACKed: broadcast", waitingConfirmations⟩
   , ⟨false, some waitingCounterparty, refresh, "released, invoice expired, inputs spent elsewhere", failed⟩

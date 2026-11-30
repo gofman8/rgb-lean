@@ -3,16 +3,16 @@ import Rgb.Lib.Receive
 /-!
 # Sending
 
-`send_begin` checks the recipients, selects inputs, builds the witness
-transaction (output 0 `OP_RETURN`, then one output per witness recipient, then
-bitcoin change to a colored address) and colors it: per asset one transition
-paying the recipients with the change back to the wallet, plus one transition
-per other allocation that sits on a spent UTXO, or mint right the recipients do
-not take, moving it to a change slot (state on a spent output that no transition
-moves is lost). A change slot takes at most one mint right of an asset. The
-bundles are committed in the `OP_RETURN` output. `send_end` takes the signed
-transaction, builds one consignment per asset for the recipients, and either
-broadcasts at once (donation) or waits for the recipients' ACK.
+`send_begin` checks the recipients, selects inputs per asset in asset id order (a UTXO
+selected for one asset counts for the next ones), builds the witness transaction (output 0
+`OP_RETURN`, then one output per witness recipient, then bitcoin change to a colored address)
+and colors it: per asset, the states on its inputs that count towards what it needs are spent
+by one transition per assignment type, paying the recipients with the change back to the wallet;
+every other state on a spent output moves to change by a transition of its own. Each allocation
+of the change takes a slot of a change destination: the bitcoin change output, then UTXOs with
+room, one mint right of an asset at most on each. The bundles are committed in the `OP_RETURN`
+output. `send_end` takes the signed transaction, builds one consignment per asset for the
+recipients, and either broadcasts at once (donation) or waits for the recipients' ACK.
 
 Each send gets a fresh operation key. A proxy recipient (one with transport
 endpoints) names its proxies, the public key of its own operation key and its
@@ -23,8 +23,7 @@ the operation on the sender proxy (`ack.prepare`) with the signed transaction
 encrypted for each proxy recipient, then posts each consignment, encrypted for its
 recipient, to the first recipient proxy that takes it.
 
-Model simplifications: all state of the asset on a selected UTXO is spent (not
-only the part that covers the need); signing returns the unsigned transaction.
+Model simplification: signing returns the unsigned transaction.
 -/
 
 namespace Rgb.Lib
@@ -117,28 +116,108 @@ def inputUnspents (w : Wallet) (now : Option Nat := none) :
     !(allocs.any fun a => !a.incoming && (a.status == .initiated || a.status == .waitingCounterparty))).map
     fun (t, a, _) => (t, a)
 
-/-- Select UTXOs holding settled state of the asset until the need is covered
-(`select_rgb_inputs`); smaller holdings first. -/
-def selectInputs (_w : Wallet) (assetId : String) (need : AssignmentsCollection)
-    (cands : List (DbTxo × List LocalRgbAllocation)) : Result (List DbTxo) := do
-  let held (l : List LocalRgbAllocation) := l.filter fun a => a.assetId == some assetId && a.settled
-  let withAsset := (cands.filter fun (_, l) => !(held l).isEmpty).mergeSort fun a b =>
-    (AssignmentsCollection.ofList ((held a.2).map (·.assignment))).fungible ≤
-      (AssignmentsCollection.ofList ((held b.2).map (·.assignment))).fungible
-  let mut picked : List DbTxo := []
-  let mut got : AssignmentsCollection := {}
-  for (t, l) in withAsset do
-    if got.enough need then break
-    let has := AssignmentsCollection.ofList ((held l).map (·.assignment))
-    let useful := (need.fungible > got.fungible && has.fungible > 0) ||
-      (need.nonFungible && !got.nonFungible && has.nonFungible) ||
-      (need.inflation > got.inflation && has.inflation > 0) || (need.link && !got.link && has.link) ||
-      (need.mint > got.mint && has.mint > 0)
-    if !useful then continue
-    picked := picked ++ [t]
-    got := (held l).foldl (fun c a => c.add a.assignment) got
-  if !got.enough need then throw (.insufficientAssignments assetId got)
-  return picked
+/-! ## Input selection -/
+
+/-- Add `n` allocations and `x` of amount to the entry of `id` (a new entry when missing). -/
+def addCount (l : List (String × Nat × Nat)) (id : String) (n x : Nat) :
+    List (String × Nat × Nat) :=
+  if l.any (·.1 == id) then l.map fun (i, a, b) => if i == id then (i, a + n, b + x) else (i, a, b)
+  else l ++ [(id, n, x)]
+
+/-- Per asset, the number and the total amount of the allocations a UTXO holds
+(`held_allocations`); those of an asset not known yet are left out. -/
+def heldByAsset (l : List LocalRgbAllocation) : List (String × Nat × Nat) :=
+  l.foldl (fun acc a => match a.assetId with
+    | some id => if a.held then addCount acc id 1 a.assignment.mainAmount else acc
+    | none => acc) []
+
+/-- The UTXOs selected for an operation (`SelectedInputs`), with per asset the number and the
+total amount of the allocations they hold. -/
+structure SelectedInputs where
+  outpoints : List Outpoint := []
+  allocations : List (String × Nat × Nat) := []
+  deriving Repr, Inhabited
+
+/-- `SelectedInputs::select`: a UTXO selected already stays selected; another one is selected
+unless an asset's allocations would go past `max` or its amount past `u64::MAX`. -/
+def SelectedInputs.select (s : SelectedInputs) (o : Outpoint) (l : List LocalRgbAllocation)
+    (max : Nat) : Option SelectedInputs :=
+  if s.outpoints.contains o then some s else
+  let held := heldByAsset l
+  let fits := held.all fun (id, n, x) =>
+    let (sn, sx) := (s.allocations.lookup id).getD (0, 0)
+    sn + n ≤ max && sx + x ≤ Bound.u64
+  if !fits then none else
+  some { outpoints := s.outpoints ++ [o]
+         allocations := held.foldl (fun acc (id, n, x) => addCount acc id n x) s.allocations }
+
+/-- The inputs selected for an asset and the assignments they hold (`AssetSpend`). -/
+structure AssetSpend where
+  inputs : List DbTxo := []
+  collected : AssignmentsCollection := {}
+  deriving Repr, Inhabited
+
+/-- `max_input_allocations`: the allocations of an asset the inputs of an operation can hold; one
+fewer for a burn, whose split adds an entry to the bundle's input map. -/
+def maxInputAllocations (kind : TypeOfTransition) : Nat :=
+  if kind == .burn then maxUtxoAssetAllocations - 1 else maxUtxoAssetAllocations
+
+/-- A pass of `select_rgb_inputs` over the candidates in their order, stopping once the need is
+covered; also tells whether a UTXO was skipped for its allocations. -/
+def selectPass (assetId : String) (need : AssignmentsCollection)
+    (cands : List (DbTxo × List LocalRgbAllocation)) (sel : SelectedInputs) (max : Nat) :
+    AssetSpend × SelectedInputs × Bool := Id.run do
+  let mut spend : AssetSpend := {}
+  let mut sel := sel
+  let mut skipped := false
+  for (t, l) in cands do
+    let mine := l.filter fun a => a.assetId == some assetId && a.status == .settled
+    if mine.isEmpty then continue
+    let got := spend.collected
+    let has (p : Assignment → Bool) : Bool := mine.any (p ·.assignment)
+    let isInflation (a : Assignment) : Bool := match a with
+      | .inflationRight _ => true
+      | _ => false
+    let needed := (got.fungible < need.fungible && has (·.isFungible)) ||
+      (!got.nonFungible && need.nonFungible && has (· == .nonFungible)) ||
+      (got.inflation < need.inflation && has isInflation) ||
+      (!got.link && need.link && has (· == .linkRight)) ||
+      (got.mint < need.mint && has (· == .mintRight))
+    if !needed then continue
+    match sel.select t.outpoint l max with
+    | none => skipped := true
+    | some s =>
+      sel := s
+      spend := { inputs := spend.inputs ++ [t]
+                 collected := mine.foldl (fun c a => c.add a.assignment) got }
+      if spend.collected.enough need then break
+  return (spend, sel, skipped)
+
+/-- Select the UTXOs holding settled allocations of the asset that cover the need
+(`select_rgb_inputs`), sharing `sel` with the other assets of the operation: a UTXO selected for
+one of them counts for this one too. Candidates are sorted by the asset's inflation amount when
+inflation is needed, then stably by its main amount when an amount is needed, else they keep
+their order. A UTXO that would take an asset past `max` allocations or `u64::MAX` is skipped;
+when that leaves the need uncovered the selection starts again from the largest UTXOs. -/
+def selectInputs (assetId : String) (need : AssignmentsCollection)
+    (cands : List (DbTxo × List LocalRgbAllocation)) (sel : SelectedInputs := {})
+    (max : Nat := maxUtxoAssetAllocations) : Result (AssetSpend × SelectedInputs) := do
+  let sum (amount : Assignment → Nat) (l : List LocalRgbAllocation) : Nat :=
+    ((l.filter fun a => a.assetId == some assetId && a.status == .settled).map
+      (amount ·.assignment)).sum
+  let byInflation := if need.inflation > 0 then
+      cands.mergeSort fun a b => sum (·.inflationAmount) a.2 ≤ sum (·.inflationAmount) b.2
+    else cands
+  let sorted := if need.fungible > 0 then
+      byInflation.mergeSort fun a b => sum (·.mainAmount) a.2 ≤ sum (·.mainAmount) b.2
+    else byInflation
+  let (spend, sel', skipped) := selectPass assetId need sorted sel max
+  let (spend, sel') := if skipped && !spend.collected.enough need then
+      let (s, x, _) := selectPass assetId need sorted.reverse sel max
+      (s, x)
+    else (spend, sel')
+  if !spend.collected.enough need then throw (.insufficientAssignments assetId spend.collected)
+  return (spend, sel')
 
 /-- State allocated on a UTXO in the stash, for one contract. -/
 def stashState (w : Wallet) (cid : ContractId) (o : Outpoint) : List (Opout × AllocatedState) :=
@@ -163,10 +242,367 @@ def assignmentOf (o : Opout) (st : AllocatedState) : Assignment :=
   | .data _ => .nonFungible
   | .void => if o.ty == Schemas.osMint then .mintRight else .linkRight
 
+/-- The amount of a state, 0 for one that is not an amount (`state_amount`). -/
+def stateAmount : AllocatedState → Nat
+  | .amount v => v.toNat
+  | _ => 0
 
-/-- Rows of an outgoing operation (`save_transfers`): the batch with the operation key, the
-colorings, and per recipient a transfer with its proxy data, its recipient proxy endpoints and,
-for a proxy recipient, the sender proxy endpoint. `hashes` are the consignment hashes by asset
+/-- `add_opout_state`: add a stash state of assignment type `ty`. -/
+def _root_.Rgb.Lib.AssignmentsCollection.addState (c : AssignmentsCollection) (ty : AssignmentType)
+    (st : AllocatedState) : AssignmentsCollection :=
+  match st with
+  | .amount v =>
+    if ty == Schemas.osAsset then { c with fungible := c.fungible + v.toNat }
+    else if ty == Schemas.osInflation then { c with inflation := c.inflation + v.toNat } else c
+  | .data _ => { c with nonFungible := true }
+  | .void =>
+    if ty == Schemas.osLink then { c with link := true }
+    else if ty == Schemas.osMint then { c with mint := c.mint + 1 } else c
+
+/-- `opout_contributes`: a stash state of assignment type `ty` still counts towards `need`. -/
+def _root_.Rgb.Lib.AssignmentsCollection.contributes (c : AssignmentsCollection)
+    (ty : AssignmentType) (st : AllocatedState) (need : AssignmentsCollection) : Bool :=
+  match st with
+  | .amount _ =>
+    if ty == Schemas.osAsset then need.fungible > c.fungible
+    else if ty == Schemas.osInflation then need.inflation > c.inflation else false
+  | .data _ => need.nonFungible && !c.nonFungible
+  | .void =>
+    if ty == Schemas.osLink then need.link && !c.link
+    else if ty == Schemas.osMint then need.mint > c.mint else false
+
+/-! ## Change slots -/
+
+/-- What a change destination holds or takes of an asset (`ChangeSlotAsset`): allocations,
+amount, and whether one is a mint right or an unpaid invoice requests one. -/
+structure SlotAsset where
+  num : Nat := 0
+  amount : Nat := 0
+  mintRight : Bool := false
+  deriving Repr, Inhabited
+
+/-- Change the entry of `id`, starting from an empty one when missing. -/
+def updSlotAsset (l : List (String × SlotAsset)) (id : String) (f : SlotAsset → SlotAsset) :
+    List (String × SlotAsset) :=
+  if l.any (·.1 == id) then l.map fun (i, x) => if i == id then (i, f x) else (i, x)
+  else l ++ [(id, f {})]
+
+/-- A destination of an operation's change with the allocations it can still take
+(`ChangeSlot`); `none` is the bitcoin change output. -/
+structure ChangeSlot where
+  dest : Option Outpoint
+  free : Nat
+  assets : List (String × SlotAsset) := []
+  deriving Repr, Inhabited
+
+/-- The destinations of an operation's change in order of preference (`ChangeSlots`). -/
+structure ChangeSlots where
+  slots : List ChangeSlot := []
+  /-- Most allocations of an asset a destination can hold. -/
+  maxAsset : Nat := maxUtxoAssetAllocations
+  /-- The assets whose unpaid invoices requesting a mint right are accounted for. -/
+  mintRightInvoices : List String := []
+  deriving Repr, Inhabited
+
+/-- `ChangeSlots::new`: the bitcoin change output, if any, takes `max` allocations; each UTXO
+takes what its held allocations and unpaid invoices leave of `max`, a full one none. -/
+def ChangeSlots.new (btcChange : Bool) (utxos : List (DbTxo × List LocalRgbAllocation × Nat))
+    (max maxAsset : Nat) : ChangeSlots :=
+  let held (a : LocalRgbAllocation) (acc : List (String × SlotAsset)) := match a.assetId with
+    | none => acc
+    | some id => updSlotAsset acc id fun x =>
+      { num := x.num + 1, amount := x.amount + a.assignment.mainAmount
+        mintRight := x.mintRight || a.assignment == .mintRight }
+  let ofUtxo (u : DbTxo × List LocalRgbAllocation × Nat) : Option ChangeSlot :=
+    let hs := u.2.1.filter (·.held)
+    let free := max - (hs.length + u.2.2)
+    if free == 0 then none
+    else some { dest := some u.1.outpoint, free, assets := hs.foldl (fun acc a => held a acc) [] }
+  { slots := (if btcChange then [{ dest := none, free := max }] else []) ++ utxos.filterMap ofUtxo
+    maxAsset }
+
+/-- `ChangeSlots::take`: the first destination with a free slot where the asset stays within its
+allocations, `u64::MAX` and one mint right; the slot is taken. -/
+def ChangeSlots.take (cs : ChangeSlots) (assetId : String) (amount : Nat) (mintRight : Bool) :
+    Option (Option Outpoint × ChangeSlots) :=
+  let fits (s : ChangeSlot) : Bool :=
+    let x := (s.assets.lookup assetId).getD {}
+    s.free > 0 && x.num < cs.maxAsset && x.amount + amount ≤ Bound.u64 &&
+      !(mintRight && x.mintRight)
+  match cs.slots.findIdx? fits with
+  | none => none
+  | some i =>
+    let s := cs.slots[i]!
+    let s' := { s with free := s.free - 1, assets := updSlotAsset s.assets assetId fun x =>
+      { num := x.num + 1, amount := x.amount + amount, mintRight := x.mintRight || mintRight } }
+    some (s.dest, { cs with slots := cs.slots.set i s' })
+
+/-- `add_mint_right_invoices`: the UTXOs with an unpaid invoice requesting a mint right of the
+asset take no other one. -/
+def ChangeSlots.addMintRightInvoices (cs : ChangeSlots) (assetId : String) (utxos : List Outpoint) :
+    ChangeSlots :=
+  let mark (s : ChangeSlot) : ChangeSlot :=
+    if s.dest.any utxos.contains then
+      { s with assets := updSlotAsset s.assets assetId fun x => { x with mintRight := true } }
+    else s
+  { cs with slots := cs.slots.map mark, mintRightInvoices := cs.mintRightInvoices ++ [assetId] }
+
+/-- `take_change_seal`: the destination of one allocation of the change, the unpaid invoices
+requesting a mint right of the asset counted from its first mint right. -/
+def takeChangeSlot (w : Wallet) (cs : ChangeSlots) (assetId : String) (amount : Nat)
+    (mintRight : Bool) : Result (Option Outpoint × ChangeSlots) :=
+  let cs := if mintRight && !cs.mintRightInvoices.contains assetId then
+      cs.addMintRightInvoices assetId (w.db.mintRightInvoiceUtxos assetId)
+    else cs
+  match cs.take assetId amount mintRight with
+  | some r => .ok r
+  | none => .error .insufficientAllocationSlots
+
+/-- `get_change_utxos`: the UTXOs that can take an operation's change, its inputs and the UTXOs
+reserved by pending operations left out: empty ones first, then those due to receive
+allocations, then the others, each by fewest slots taken. -/
+def changeUtxos (w : Wallet) (inputs : List Outpoint) (now : Option Nat) :
+    List (DbTxo × List LocalRgbAllocation × Nat) :=
+  let rank (l : List LocalRgbAllocation) : Nat :=
+    if l.isEmpty then 0 else if l.any (·.future) then 1 else 2
+  let key (u : DbTxo × List LocalRgbAllocation × Nat) : Nat × Nat :=
+    (rank u.2.1, u.2.1.length + u.2.2)
+  (w.availableAllocations (inputs ++ w.db.reservedColored) (some Bound.u32) now).mergeSort
+    fun a b => (key a).1 < (key b).1 || ((key a).1 == (key b).1 && (key a).2 ≤ (key b).2)
+
+/-! ## Coloring -/
+
+/-- One asset of an operation (`InfoAssetTransfer`): its contract, its recipients, the inputs
+selected for it and what it needs. -/
+structure AssetPlan where
+  assetId : String
+  cid : ContractId
+  recipients : List LocalRecipient
+  inputs : List Outpoint
+  need : AssignmentsCollection
+  deriving Repr, Inhabited
+
+/-- The transition moving one assignment type the main transition does not (`SideTransfer`);
+`split` is the output of a burn's split that the burn spends, with its amount. -/
+structure SideTransfer where
+  inputs : List (Opout × AllocatedState) := []
+  outputs : List (BuilderSeal GraphSeal × AllocatedState) := []
+  split : Option (GraphSeal × Nat) := none
+  deriving Repr, Inhabited
+
+/-- Change the side transfer of type `ty`, starting from an empty one when missing. -/
+def updSide (l : List (AssignmentType × SideTransfer)) (ty : AssignmentType)
+    (f : SideTransfer → SideTransfer) : List (AssignmentType × SideTransfer) :=
+  if l.any (·.1 == ty) then l.map fun (t, s) => if t == ty then (t, f s) else (t, s)
+  else l ++ [(ty, f {})]
+
+/-- Add a state to the group of contract `cid`, a new group at the end when missing. -/
+def addExtraState (l : List (ContractId × List (Outpoint × Opout × AllocatedState)))
+    (cid : ContractId) (e : Outpoint × Opout × AllocatedState) :
+    List (ContractId × List (Outpoint × Opout × AllocatedState)) :=
+  if l.any (·.1 == cid) then l.map fun (c, es) => if c == cid then (c, es ++ [e]) else (c, es)
+  else l ++ [(cid, [e])]
+
+/-- What coloring an operation gives: the transitions by contract and, for its rows, the
+allocations each asset spends, each asset's change and the allocations moved along. -/
+structure Colored where
+  bundles : List (ContractId × List Transition) := []
+  spent : List (String × Outpoint × Assignment) := []
+  changes : List (String × Assignment × Option Outpoint) := []
+  extra : List (String × Outpoint × Assignment × Option Outpoint) := []
+  deriving Repr, Inhabited
+
+/-- Color an operation's witness transaction `tx` (`prepare_rgb_psbt`). Per asset, the states of
+its contract on the inputs selected for it, smaller amounts first, are spent while they count
+towards the need; the main transition spends and assigns the types it takes, a transition of each
+other type's default type the rest. Each allocation of the change takes a change slot; a burn's
+change first splits its inputs, the burn spending the split output, sealed on the first input.
+The states left on the transaction's inputs, of an asset on inputs selected for another one or
+of any other contract, move to change by a transition each, which no consignment carries. -/
+def colorOperation (w : Wallet) (now : Nat) (tx : Tx) (btcChange : Option Nat)
+    (main : MainTransition) (plans : List AssetPlan) : Result Colored := do
+  let inputs := tx.inputs.map (·.prevout)
+  let mut slots := ChangeSlots.new btcChange.isSome (w.changeUtxos inputs (some now))
+    w.data.maxAllocationsPerUtxo maxUtxoAssetAllocations
+  let sealAt (d : Option Outpoint) (k : Nat) : GraphSeal :=
+    let blinding := now.toUInt64 * 13 + k.toUInt64
+    match d with
+    | none => GraphSeal.witnessVout (btcChange.getD 0).toUInt32 blinding
+    | some o => GraphSeal.ofOutpoint o blinding
+  let mut k := 0
+  let mut out : Colored := {}
+  let mut extraState : List (ContractId × List (Outpoint × Opout × AllocatedState)) := []
+  let mainTt := main.kind.transitionType
+  for p in plans do
+    let some g := w.stock.genesis? p.cid | throw (.assetNotFound p.assetId)
+    let some rules := w.stock.rules? g.schemaId | throw (.assetNotFound p.assetId)
+    let schema := rules.schema
+    let mainSchema := ((schema.transitions.find? mainTt).map (·.transitionSchema)).getD {}
+    let mainIns := mainSchema.inputs.keys
+    let mainOuts := mainSchema.assignments.keys
+    let states := List.mergeSort
+      (p.inputs.flatMap fun o => (w.stashState p.cid o).map fun (op, st) => (o, op, st))
+      (fun a b => stateAmount a.2.2 ≤ stateAmount b.2.2)
+    let mut added : AssignmentsCollection := {}
+    let mut udaState : Option AllocatedState := none
+    let mut mainInputs : List (Opout × AllocatedState) := []
+    let mut sides : List (AssignmentType × SideTransfer) := []
+    for (o, op, st) in states do
+      if !added.contributes op.ty st p.need then
+        extraState := addExtraState extraState p.cid (o, op, st)
+        continue
+      added := added.addState op.ty st
+      out := { out with spent := out.spent ++ [(p.assetId, o, assignmentOf op st)] }
+      udaState := some st
+      if mainIns.contains op.ty then mainInputs := mainInputs ++ [(op, st)]
+      else sides := updSide sides op.ty fun s => { s with inputs := s.inputs ++ [(op, st)] }
+    if !added.enough p.need then throw (.insufficientAssignments p.assetId added)
+    -- the recipients, then the change, each by the main transition when it assigns the type
+    let mut assigned : List (AssignmentType × BuilderSeal GraphSeal × AllocatedState) := []
+    let mut mainUsed := false
+    for lr in p.recipients do
+      let paid : Option (AssignmentType × AllocatedState) := match lr.assignment with
+        | .fungible n => if n == 0 then none else some (Schemas.osAsset, .amount n)
+        | .nonFungible => match udaState with
+          | some (.data d) => some (Schemas.osAsset, .data d)
+          | _ => none
+        | .inflationRight n => if n == 0 then none else some (Schemas.osInflation, .amount n)
+        | .linkRight => some (Schemas.osLink, .void)
+        | .mintRight => some (Schemas.osMint, .void)
+        | .any => none
+      if let some (ty, st) := paid then
+        if mainOuts.contains ty then
+          mainUsed := true
+          assigned := assigned ++ [(ty, lr.builderSeal, st)]
+        else sides := updSide sides ty fun s =>
+          { s with outputs := s.outputs ++ [(lr.builderSeal, st)] }
+    let change := added.change p.need
+    let changeOuts : List (AssignmentType × AllocatedState × Assignment) :=
+      (if change.fungible > 0 then
+        [(Schemas.osAsset, .amount change.fungible.toUInt64, .fungible change.fungible.toUInt64)]
+       else []) ++
+      (if change.inflation > 0 then
+        [(Schemas.osInflation, .amount change.inflation.toUInt64,
+          .inflationRight change.inflation.toUInt64)]
+       else []) ++
+      List.replicate change.mint (Schemas.osMint, .void, .mintRight)
+    for (ty, st, a) in changeOuts do
+      let (d, s') ← w.takeChangeSlot slots p.assetId a.mainAmount (ty == Schemas.osMint)
+      slots := s'
+      out := { out with changes := out.changes ++ [(p.assetId, a, d)] }
+      let changeSeal := sealAt d k
+      k := k + 1
+      if !mainOuts.contains ty && mainIns.contains ty &&
+          ((sides.lookup ty).bind (·.split)).isNone then
+        let splitIns := mainInputs.filter (·.1.ty == ty)
+        mainInputs := mainInputs.filter (·.1.ty != ty)
+        let inAmount := (splitIns.map (stateAmount ·.2)).sum
+        if inAmount < stateAmount st then throw (.internal "Unexpected error")
+        let needed := inAmount - stateAmount st
+        let splitSeal :=
+          GraphSeal.ofOutpoint (inputs.headD default) (now.toUInt64 * 13 + k.toUInt64)
+        k := k + 1
+        sides := updSide sides ty fun s =>
+          { s with inputs := s.inputs ++ splitIns, split := some (splitSeal, needed)
+                   outputs := s.outputs ++ [(.revealed splitSeal, .amount needed.toUInt64)] }
+      if mainOuts.contains ty then
+        mainUsed := true
+        assigned := assigned ++ [(ty, .revealed changeSeal, st)]
+      else sides := updSide sides ty fun s =>
+        { s with outputs := s.outputs ++ [(.revealed changeSeal, st)] }
+    -- the transitions of the other types, by type, chunked by the inputs they take
+    let mut ts : List Transition := []
+    for (ty, side) in sides.mergeSort (fun a b => a.1.v ≤ b.1.v) do
+      let some tt := schema.defaultTransitionFor? ty
+        | throw (.internal "default transition missing from the schema")
+      let occ := (schema.transitions.find? tt).bind fun d => d.transitionSchema.inputs.find? ty
+      let maxIn := (occ.map (·.maxValue)).getD Bound.u64
+      let chunks := Nat.max 1 ((side.inputs.length + maxIn - 1) / maxIn)
+      if side.outputs.length < chunks then
+        throw (.internal s!"not enough outputs to move assignments of type {ty}")
+      let mut ins := side.inputs
+      let mut outs := side.outputs
+      for c in List.range chunks do
+        let n := if c + 1 == chunks then outs.length else 1
+        let these := outs.take n
+        let t : Transition := { contractId := p.cid, transitionType := tt
+                                inputs := (ins.take maxIn).map (·.1)
+                                assignments := OrdMap.ofList [(ty, typedAssigns these)] }
+        ins := ins.drop maxIn
+        outs := outs.drop n
+        if let some (s, needed) := side.split then
+          if let some no := these.findIdx? (·.1.revealed? == some s) then
+            mainInputs := mainInputs ++ [(⟨t.id, ty, no.toUInt16⟩, .amount needed.toUInt64)]
+        ts := ts ++ [t]
+    -- the main transition, with what its operation records; left out when it spends nothing
+    let types := (assigned.map (·.1)).eraseDups
+    let base : Transition :=
+      { contractId := p.cid, transitionType := mainTt, inputs := mainInputs.map (·.1)
+        assignments := OrdMap.ofList (types.map fun ty =>
+          (ty, typedAssigns ((assigned.filter (·.1 == ty)).map (·.2)))) }
+    let paidTotal := (p.recipients.map (·.assignment.mainAmount)).sum
+    let amountOf (n : Nat) : List RevealedData := [⟨.amount n.toUInt64⟩]
+    let burnGlobals (reason : Option Bytes) : GlobalState := OrdMap.ofList
+      ([(Schemas.gsBurnedAsset, amountOf p.need.fungible)] ++
+        (reason.map fun r => (Schemas.gsBurnReason, [⟨.burnReason ⟨r⟩⟩])).toList)
+    let mainT : Transition := match main with
+      | .transfer => base
+      | .inflate =>
+        { base with
+          globals := OrdMap.ofList [(Schemas.gsIssuedSupply, amountOf p.need.inflation)]
+          metadata := OrdMap.ofList
+            [(Schemas.msAllowedInflation, ⟨.amount change.inflation.toUInt64⟩)] }
+      | .burn _ reason => { base with globals := burnGlobals reason }
+      | .link linkedTo =>
+        { base with
+          globals := OrdMap.ofList
+            [(Schemas.gsLinkedToContract, [⟨linkedContractValue linkedTo⟩])] }
+      | .mint beforeBlock =>
+        { base with
+          globals := OrdMap.ofList [(Schemas.gsIssuedSupply, amountOf paidTotal)]
+          metadata := OrdMap.ofList
+            [(Schemas.msBeforeBlock, ⟨.blockNumber ⟨beforeBlock.toUInt64⟩⟩)] }
+    -- an inflation, a burn or a link records state whatever it assigns
+    let records := main != .transfer && !(main matches .mint _)
+    if !mainInputs.isEmpty then ts := ts ++ [mainT]
+    else if mainUsed || records then
+      throw (.internal "main transition assigning or recording state without inputs")
+    out := { out with bundles := out.bundles ++ [(p.cid, ts)] }
+  -- the states on the inputs that no asset's transitions move: those of an asset on inputs
+  -- selected for another one, those of the other contracts
+  for g in w.stock.geneses do
+    let own := (plans.find? (·.cid == g.contractId)).map (·.inputs)
+    for o in inputs do
+      if own.any (·.contains o) then continue
+      for (op, st) in w.stashState g.contractId o do
+        extraState := addExtraState extraState g.contractId (o, op, st)
+  -- each moves to change by a transition of its own
+  for (cid, states) in extraState do
+    let rules := (w.stock.genesis? cid).bind fun g => w.stock.rules? g.schemaId
+    let mut ts : List Transition := []
+    for (o, op, st) in states do
+      let a := assignmentOf op st
+      let (d, s') ← w.takeChangeSlot slots (toString cid) a.mainAmount (op.ty == Schemas.osMint)
+      slots := s'
+      let tt := (rules.bind fun r => r.schema.defaultTransitionFor? op.ty).getD Schemas.tsTransfer
+      let moved := OrdMap.ofList [(op.ty, typedAssigns [(.revealed (sealAt d k), st)])]
+      ts := ts ++ [{ contractId := cid, transitionType := tt, inputs := [op]
+                     assignments := moved }]
+      k := k + 1
+      out := { out with extra := out.extra ++ [(toString cid, o, a, d)] }
+    let bundles := if out.bundles.any (·.1 == cid) then
+        out.bundles.map fun (c, xs) => if c == cid then (c, xs ++ ts) else (c, xs)
+      else out.bundles ++ [(cid, ts)]
+    out := { out with bundles }
+  return out
+
+/-- Rows of an outgoing operation (`save_transfers`): the batch with the operation key, its
+inputs reserved while it waits, and the bitcoin change output, registered even with no RGB
+change on it. Per asset of the operation a user-driven transfer of its kind with the allocations
+its transitions spend, its change, a row for what a burn or a link asks for, and per recipient a
+transfer with its proxy data, its recipient proxy endpoints and, for a proxy recipient, the
+sender proxy endpoint; an inflation output is issued to a new output of the wallet. Per asset
+moved along a transfer that is not user-driven. `hashes` are the consignment hashes by asset
 once the consignments exist. -/
 def saveTransfers (w : Wallet) (op : PendingOp) (status : TransferStatus)
     (hashes : List (String × String) := []) : Wallet := Id.run do
@@ -183,37 +619,49 @@ def saveTransfers (w : Wallet) (op : PendingOp) (status : TransferStatus)
   let mut db := { db with batchTransfers := db.batchTransfers ++ [batch] }
   if status == .initiated || status == .waitingCounterparty then
     db := { db with reserved := db.reserved ++ tx.inputs.map fun i => ⟨i.prevout, none, some bi⟩ }
-  -- colored outputs of the witness (change) are registered before broadcast
-  for (o, i) in tx.outputs.zipIdx do
-    if w.isColored o.script then db := (db.setTxo (tx.outpoint i) o.value.toNat (exists_ := false)).2
-  let fascia := op.fascia.getD default
-  for (cid, b) in fascia.bundles.toList do
-    let assetId := toString cid
-    let userDriven := op.recipients.any (·.1 == assetId)
+  if let some (v, sats) := op.btcChange then
+    db := (db.setTxo (tx.outpoint v) sats (exists_ := false)).2
+  let destOf (d : Option Outpoint) : Option Outpoint :=
+    d <|> op.btcChange.map fun (v, _) => tx.outpoint v
+  let color (db : Db) (o : Option Outpoint) (ati : Nat) (ty : ColoringType) (a : Assignment) : Db :=
+    match o.bind db.txo? with
+    | some t =>
+      let (ci, d) := db.fresh
+      { d with colorings := d.colorings ++ [⟨ci, t.idx, ati, ty, a⟩] }
+    | none => db
+  for (assetId, lrs) in op.recipients do
     let (ati, d) := db.fresh
-    let kind := if userDriven then op.kind.getD .transfer else .transfer
-    db := { d with
-      assetTransfers := d.assetTransfers ++ [⟨ati, userDriven, bi, some assetId, some kind⟩] }
-    for kt in b.knownTransitions do
-      -- inputs: the spent allocations
-      for inp in kt.transition.inputs do
-        for (op', o, st) in (w.stock.allocations cid).filter (·.2.1 == inp) |>.map fun x => (x.2.1, x.1, x.2.2) do
-          let _ := op'
-          if let some t := db.txo? o then
-            let (ci, d) := db.fresh
-            db := { d with colorings := d.colorings ++ [⟨ci, t.idx, ati, .input, assignmentOf inp st⟩] }
-      -- change: revealed seals back to the wallet
-      for (ty, ta) in kt.transition.assignments.toList do
-        for (bs, st) in ta.items do
-          if let some g := bs.revealed? then
-            let o := g.outpointOr tx.txid
-            let mine := (db.txo? o).isSome
-            if mine then
-              let t := (db.txo? o).getD default
-              let (ci, d) := db.fresh
-              db := { d with colorings := d.colorings ++
-                [⟨ci, t.idx, ati, .change, assignmentOf ⟨kt.opid, ty, 0⟩ (.ofRevealed st)⟩] }
-    for lr in (op.recipients.lookup assetId).getD [] do
+    let at_ : DbAssetTransfer := ⟨ati, true, bi, some assetId, some op.kind⟩
+    db := { d with assetTransfers := d.assetTransfers ++ [at_] }
+    for (_, o, a) in op.spent.filter (·.1 == assetId) do
+      db := color db (some o) ati .input a
+    for (_, a, dst) in op.changes.filter (·.1 == assetId) do
+      db := color db (destOf dst) ati .change a
+    let requested : Option Assignment := match op.main with
+      | .burn amount _ => some (.fungible amount.toUInt64)
+      | .link _ => some .linkRight
+      | _ => none
+    if let some ra := requested then
+      let (ti, d) := db.fresh
+      db := { d with transfers := d.transfers ++
+        [{ idx := ti, assetTransferIdx := ati, requestedAssignment := some ra
+           consignmentHash := hashes.lookup assetId }] }
+    for lr in lrs do
+      if op.main == .inflate then
+        let v := lr.vout.getD 0
+        let (txoIdx, d) := match db.txo? (tx.outpoint v) with
+          | some t => (t.idx, db)
+          | none => db.setTxo (tx.outpoint v) lr.amountSat (exists_ := false)
+        let (ci, d) := d.fresh
+        let (ti, d) := d.fresh
+        db := { d with
+          colorings := d.colorings ++ [⟨ci, txoIdx, ati, .issue, lr.assignment⟩]
+          transfers := d.transfers ++
+            [{ idx := ti, assetTransferIdx := ati, requestedAssignment := some lr.assignment
+               recipientId := some lr.recipientId
+               recipientType := some (.witness (some v.toUInt32))
+               consignmentHash := hashes.lookup assetId, recipientEncryption := lr.encryption }] }
+        continue
       let (ti, d) := db.fresh
       let proxyTransferId := match senderPk, lr.publicKey with
         | some spk, some _ => some (lr.proxyIds spk).2
@@ -229,6 +677,14 @@ def saveTransfers (w : Wallet) (op : PendingOp) (status : TransferStatus)
           lr.endpoints.map fun e => ⟨ti, e.endpoint, .recipientProxy, e.used⟩ }
       if !lr.endpoints.isEmpty then
         if let some url := senderUrl then db := db.saveSenderProxy ti url
+  -- the allocations moved along: an input and a change coloring each
+  for assetId in (op.extra.map (·.1)).eraseDups do
+    let (ati, d) := db.fresh
+    let at_ : DbAssetTransfer := ⟨ati, false, bi, some assetId, some .transfer⟩
+    db := { d with assetTransfers := d.assetTransfers ++ [at_] }
+    for (_, o, a, dst) in op.extra.filter (·.1 == assetId) do
+      db := color db (some o) ati .input a
+      db := color db (destOf dst) ati .change a
   return { w with db }
 
 /-- `update_or_save_transfers`: the batch a non-dry-run begin saved gets its new status, the
@@ -256,39 +712,25 @@ def updateOrSaveTransfers (w : Wallet) (op : PendingOp) (status : TransferStatus
             ((lr.endpoints.find? (·.endpoint == e.endpoint)).any (·.used))) db
     { w with db := if syncUsed then (db.transfersOfBatch b.idx).foldl setUsed db else db }
 
-/-- `ChangeSlots`: a UTXO holds a mint right of an asset when one of its allocations does or one
-of its unpaid invoices requests one. -/
-def holdsMintRight (w : Wallet) (assetId : String) (o : Outpoint) : Bool :=
-  (((w.db.txo? o).map w.db.allocationsOn).any fun l =>
-    l.any fun a => a.assetId == some assetId && a.assignment == .mintRight && a.held) ||
-  (w.db.unpaidInvoices o).any fun t => t.requestedAssignment == some .mintRight &&
-    (w.db.assetTransfers.find? (·.idx == t.assetTransferIdx)).any (·.assetId == some assetId)
-
-/-- `take_change_seal` of a mint right: the first change destination (`none`: the bitcoin change)
-that holds no mint right of the asset and took none in this operation (`taken`). -/
-def mintRightDest (w : Wallet) (dests : List (Option Outpoint)) (assetId : String)
-    (taken : List (String × Option Outpoint)) : Result (Option Outpoint) :=
-  let free (d : Option Outpoint) : Bool :=
-    !taken.contains (assetId, d) && !(d.any (w.holdsMintRight assetId))
-  match dests.find? free with
-  | some d => .ok d
-  | none => .error .insufficientAllocationSlots
-
-/-- Build the witness transaction of an RGB operation: when the selected inputs
-cannot pay outputs and fee, add empty colored UTXOs, largest first; with none
-left the operation fails with `insufficientAllocationSlots`. -/
+/-- Build the witness transaction of an RGB operation (`try_prepare_psbt`): when the selected
+inputs cannot pay outputs and fee, add the largest spendable UTXO holding no allocation (one not
+reserved by another operation), one at a time; with none left the operation fails with
+`insufficientAllocationSlots`. -/
 def buildColoredTx (w : Wallet) (selected : List DbTxo) (outs : List TxOut) (change : Script)
     (feeRate : Nat) (now : Option Nat := none) : Result (Tx × List DbTxo) := Id.run do
   let mut selected := selected
-  let mut extra := (w.availableAllocations (selected.map (·.outpoint)) (some 0) now).mergeSort
-    fun a b => a.1.btcAmount ≥ b.1.btcAmount
+  let free := ((w.inputUnspents now).filter fun (t, allocs) =>
+    !(selected.any (·.outpoint == t.outpoint)) &&
+      (allocs.filter (·.status != .failed)).isEmpty).map (·.1)
+  -- the largest last, as rgb-lib pops it from the UTXOs sorted by amount
+  let mut extra := (free.mergeSort fun a b => a.btcAmount ≤ b.btcAmount).reverse
   for _ in List.range (extra.length + 1) do
     match buildTx (selected.map fun t => (t.outpoint, t.btcAmount)) outs change feeRate with
     | .ok tx => return .ok (tx, selected)
     | .error (.insufficientBitcoins _ _) =>
       match extra with
       | [] => return .error .insufficientAllocationSlots
-      | (t, _, _) :: rest => selected := selected ++ [t]; extra := rest
+      | t :: rest => selected := selected ++ [t]; extra := rest
     | .error e => return .error e
   return .error .insufficientAllocationSlots
 
@@ -331,15 +773,22 @@ def sendBegin (w : Wallet) (world : World) (o : Online) (recipientMap : List (St
   checkUsableEndpoints (locals.flatMap (·.2))
   let ids := (locals.flatMap (·.2)).map (·.recipientId)
   if ids.eraseDups.length != ids.length then throw .recipientIdDuplicated
-  -- input selection, per asset in ascending id order
+  -- input selection, per asset in ascending id order, from the same candidates: a UTXO
+  -- selected for an asset counts for the next ones too
   let cands := w.inputUnspents (some now)
   let sortedAssets := locals.mergeSort fun a b => a.1 ≤ b.1
+  let mut sel : SelectedInputs := {}
+  let mut plans : List AssetPlan := []
   let mut selected : List DbTxo := []
   for (assetId, ls) in sortedAssets do
     let need0 := AssignmentsCollection.ofList (ls.map (·.assignment))
     let need := { need0 with mint := min need0.mint 1 }
-    let picked ← w.selectInputs assetId need (cands.filter fun (t, _) => !selected.contains t)
-    selected := selected ++ picked
+    let (spend, sel') ← selectInputs assetId need cands sel (maxInputAllocations .transfer)
+    sel := sel'
+    let some cid := w.contractIdOf? assetId | throw (.assetNotFound assetId)
+    plans := plans ++
+      [{ assetId, cid, recipients := ls, inputs := spend.inputs.map (·.outpoint), need }]
+    selected := selected ++ spend.inputs.filter fun t => !(selected.any (·.outpoint == t.outpoint))
   -- each proxy recipient's invoice must take a transfer on one of its usable proxies
   for lr in locals.flatMap (·.2) do
     if lr.endpoints.isEmpty then continue
@@ -351,96 +800,22 @@ def sendBegin (w : Wallet) (world : World) (o : Online) (recipientMap : List (St
     | .witnessVout s => some (⟨lr.amountSat.toUInt64, s⟩ : TxOut)
     | _ => none
   let (changeScript, w) := w.coloredOutputAddress
-  let (tx0, sel) ←
+  let (tx0, _) ←
     w.buildColoredTx selected (⟨0, .opReturn none⟩ :: witnessOuts) changeScript feeRate (some now)
-  selected := sel
   let changeVout? : Option Nat :=
     if tx0.outputs.length > 1 + witnessOuts.length then some (1 + witnessOuts.length) else none
-  -- change destinations: the bitcoin change output (`none`), then existing UTXOs with room
-  let free := (w.availableAllocations (selected.map (·.outpoint)) (now := some now)).map
-    fun (t, _, _) => some t.outpoint
-  let dests : List (Option Outpoint) := (if changeVout?.isSome then [none] else []) ++ free
-  let sealAt (d : Option Outpoint) (k : Nat) : GraphSeal :=
-    let blinding := now.toUInt64 * 13 + k.toUInt64
-    match d with
-    | none => GraphSeal.witnessVout (changeVout?.getD 0).toUInt32 blinding
-    | some o => GraphSeal.ofOutpoint o blinding
-  let slotSeal (k : Nat) : GraphSeal := sealAt (dests.headD none) k
-  if dests.isEmpty then throw .insufficientAllocationSlots
-  -- coloring: per asset and assignment type one transition of the type's default
-  -- transition, paying the recipients of that type with the change back; state of
-  -- any contract left on the spent UTXOs moves to change, each mint right on its own
-  let mut bundles : List (ContractId × List Transition) := []
-  let mut k := 0
-  let mut rightsTaken : List (String × Option Outpoint) := []
-  let spent := selected.map (·.outpoint)
-  for (assetId, ls) in sortedAssets do
-    let some cid := w.contractIdOf? assetId | throw (.assetNotFound assetId)
-    let some g := w.stock.genesis? cid | throw (.assetNotFound assetId)
-    let defaultTt (ty : AssignmentType) : TransitionType :=
-      ((w.stock.rules? g.schemaId).bind fun r => r.schema.defaultTransitionFor? ty).getD Schemas.tsTransfer
-    let states := spent.flatMap fun op => w.stashState cid op
-    let types := ((states.map (·.1.ty)) ++ ls.filterMap (·.assignment.assignmentType?)).eraseDups
-    let mut ts : List Transition := []
-    let mut moves : List Transition := []
-    for ty in types do
-      let allOfType := states.filter (·.1.ty == ty)
-      let tyRecips := ls.filter (·.assignment.assignmentType? == some ty)
-      -- the mint rights the recipients do not take move as extra state
-      let tyStates := if ty == Schemas.osMint then allOfType.take tyRecips.length else allOfType
-      for (opout, st) in allOfType.drop tyStates.length do
-        let d ← w.mintRightDest dests assetId rightsTaken
-        rightsTaken := rightsTaken ++ [(assetId, d)]
-        let moved := OrdMap.ofList [(ty, typedAssigns [(.revealed (sealAt d k), st)])]
-        moves := moves ++ [{ contractId := cid, transitionType := defaultTt ty, inputs := [opout]
-                             assignments := moved }]
-        k := k + 1
-      let outs : List (BuilderSeal GraphSeal × AllocatedState) := tyRecips.map fun lr =>
-        (lr.builderSeal, match lr.assignment with
-          | .fungible n | .inflationRight n => .amount n
-          | .nonFungible => (tyStates.headD (default, .void)).2
-          | _ => .void)
-      -- change: what the inputs hold beyond what the recipients take
-      let total := (tyStates.filterMap (·.2.amount?)).foldl (· + ·.toNat) 0
-      let paid := (tyRecips.map fun lr => lr.assignment.mainAmount + lr.assignment.inflationAmount).sum
-      let isAmount := tyStates.any fun (_, st) => st.amount?.isSome
-      let rightsLeft := if isAmount then 0 else tyStates.length - min tyStates.length tyRecips.length
-      let mut change : List (BuilderSeal GraphSeal × AllocatedState) := []
-      if isAmount && total > paid then
-        change := [(.revealed (slotSeal k), .amount (total - paid).toUInt64)]
-        k := k + 1
-      for _ in List.range rightsLeft do
-        change := change ++ [(.revealed (slotSeal k), (tyStates.headD (default, .void)).2)]
-        k := k + 1
-      if !tyStates.isEmpty then
-        ts := ts ++ [{ contractId := cid, transitionType := defaultTt ty, inputs := tyStates.map (·.1)
-                       assignments := OrdMap.ofList [(ty, typedAssigns (outs ++ change))] }]
-    bundles := bundles ++ [(cid, ts ++ moves)]
-  -- extra allocations of other contracts on the spent UTXOs
-  for g in w.stock.geneses do
-    let cid := g.contractId
-    if !(bundles.any (·.1 == cid)) then
-      let states := spent.flatMap fun op => w.stashState cid op
-      let mut ts : List Transition := []
-      for (opout, st) in states do
-        let ty := opout.ty
-        let tt := (((w.stock.rules? g.schemaId).bind fun r => r.schema.defaultTransitionFor? ty)).getD Schemas.tsTransfer
-        let s ← if ty == Schemas.osMint then do
-            let d ← w.mintRightDest dests (toString cid) rightsTaken
-            rightsTaken := rightsTaken ++ [(toString cid, d)]
-            pure (sealAt d k)
-          else pure (slotSeal k)
-        ts := ts ++ [{ contractId := cid, transitionType := tt, inputs := [opout]
-                       assignments := OrdMap.ofList [(ty, typedAssigns [(.revealed s, st)])] }]
-        k := k + 1
-      if !ts.isEmpty then bundles := bundles ++ [(cid, ts)]
-  let fascia ← (commitBundles tx0 (bundles.map fun (c, ts) => (c, TransitionBundle.ofTransitions ts))
-    (now.toUInt64)).mapError fun e => .internal (reprStr e)
+  let colored ← w.colorOperation now tx0 changeVout? .transfer plans
+  let committed := colored.bundles.map fun (c, ts) => (c, TransitionBundle.ofTransitions ts)
+  let fascia ← (commitBundles tx0 committed now.toUInt64).mapError fun e => .internal (reprStr e)
   let tx := fascia.sealWitness.tx
-  let op : PendingOp := { txid := tx.txid, tx, fascia := some fascia, kind := some .transfer, donation
+  let btcChange := changeVout?.map fun v =>
+    (v, ((tx.outputAt? v.toUInt32).map (·.value.toNat)).getD 0)
+  let op : PendingOp := { txid := tx.txid, tx, fascia := some fascia, main := .transfer, donation
                           minConfirmations, expiration := some expiration
                           recipients := sortedAssets, senderTransportEndpoint := senderEndpoint
-                          operationSecretKey := some opKey.seed, createdAt := now }
+                          operationSecretKey := some opKey.seed, createdAt := now
+                          spent := colored.spent, changes := colored.changes, extra := colored.extra
+                          btcChange }
   -- database rows
   let mut w := { w with pending := (w.pending.filter (·.txid != tx.txid)) ++ [op] }
   if !dryRun then w := (saveTransfers w op .initiated).updateBackupInfo now
@@ -550,7 +925,7 @@ def sendEndStep (w : Wallet) (txid : Txid) : Net (Wallet × List (String × Cons
     if b.status != .initiated && b.status != .waitingCounterparty then
       throw (.cannotEndTransfer (toString txid))
   let some op := w.pending.find? (·.txid == txid) | throw (.unknownTransfer (toString txid))
-  if op.kind != some .transfer then throw (.wrongOperation (toString txid))
+  if op.kind != .transfer then throw (.wrongOperation (toString txid))
   let some fascia := op.fascia | throw (.internal "missing fascia")
   -- one consignment per asset with recipients, with the SPV proofs the indexer gives, which the
   -- stash keeps (`gen_consignments`)

@@ -54,7 +54,7 @@ def mintBegin (w : Wallet) (world : World) (o : Online) (assetId : String) (reci
   let rights := (cands.flatMap (·.2)).filter fun al =>
     al.assetId == some assetId && al.status == .settled && al.assignment == .mintRight
   if rights.length == 1 then throw .lastMintRight
-  let selected ← w.selectInputs assetId { mint := 1 } cands
+  let (spend, _) ← selectInputs assetId { mint := 1 } cands {} (maxInputAllocations .mint)
   -- a mint recipient is always a proxy one
   if recipient.transportEndpoints.isEmpty then
     throw (.invalidTransportEndpoints "no valid transport endpoints")
@@ -72,8 +72,11 @@ def mintBegin (w : Wallet) (world : World) (o : Online) (assetId : String) (reci
   let some chain := w.evmChains.lookup chainId | throw (.noEvmRpcUrl chainId)
   let latest ← (world.evmNet url).blockNumber
   Evm.checkMintBeforeBlock beforeBlock latest chain
-  let (w, op) ← w.beginOperation now assetId selected (.mint beforeBlock lr) feeRate
-    minConfirmations (some senderEndpoint) (some opKey)
+  let witnessOuts : List TxOut := match lr.beneficiary with
+    | .witnessVout s => [⟨lr.amountSat.toUInt64, s⟩]
+    | .blindedSeal _ => []
+  let (w, op) ← w.prepareOperation now assetId spend { mint := 1 } (.mint beforeBlock) [lr]
+    witnessOuts feeRate minConfirmations (some senderEndpoint) (some opKey)
   -- the consignment, posted to the recipient's proxy before the transaction is signed
   let some fascia := op.fascia | throw (.internal "missing fascia")
   let (outs, secrets) := match lr.beneficiary, lr.vout with
@@ -102,7 +105,7 @@ def mintEndStep (w : Wallet) (txid : Txid) : Net (Wallet × OperationResult) := 
   if let some b := w.db.batchByTxid? txid false then
     if b.status != .initiated then throw (.cannotEndTransfer (toString txid))
   let some op := w.pending.find? (·.txid == txid) | throw (.unknownTransfer (toString txid))
-  if op.kind != some .mint then throw (.wrongOperation (toString txid))
+  if op.kind != .mint then throw (.wrongOperation (toString txid))
   let world ← get
   let m ← Net.ofResult (w.sentMint op)
   let node ← Net.ofResult (Evm.checkMintLock world.evmNet w.evmRpcUrls m)
