@@ -7,7 +7,8 @@ import Rgb.Examples.Wallet
 
 Alice issues an IFA asset with 100 units, an inflation allowance of 50 and a link
 right, then inflates, burns and links, each in one call and as a begin and an end.
-The histories the wallet builds are checked against consensus with the IFA scripts.
+The histories the wallet builds are checked against consensus with the IFA scripts,
+and the statuses of each operation against the status machine.
 -/
 
 namespace Rgb.Examples.IfaOperations
@@ -77,9 +78,8 @@ def history2 : Consignment :=
   matches .error (.invalidBurnReason "expected 32 bytes, got 2")
 #guard (a3.burn w2 o inf 1000).map (·.2.2)
   == .error (.insufficientAssignments inf { fungible := 90 })
-/-- The batch of an operation in a wallet, and the status of a batch. -/
+/-- The batch of an operation in a wallet. -/
 def batchOf (w : Wallet) (t : Txid) : Nat := ((w.db.batchByTxid? t false).map (·.idx)).getD 0
-def statusOf (w : Wallet) (i : Nat) : Option TransferStatus := (w.db.batch? i).map (·.status)
 def burnIdx : Nat := batchOf burned.1 burned.2.2.txid
 -- the burn spends 30 and 100 and records its change: what it burns is not change
 #guard ((burned.1.db.assetTransfersOf burnIdx).map fun a =>
@@ -87,14 +87,24 @@ def burnIdx : Nat := batchOf burned.1 burned.2.2.txid
   == [(true, [(.input, .fungible 30), (.input, .fungible 100), (.change, .fungible 90)])]
 #guard ((burned.1.listTransfers (.id inf)).map fun l =>
     (l.filter (·.kind == .burn)).map (·.assignments)) == .ok [[.fungible 90]]
--- its end builds the consignment proving it, carrying the burn, its hash on the burn's row
-#guard ((burned.1.pending.find? (·.txid == burned.2.2.txid)).map fun p =>
-    p.consignments.map fun (_, c) => c.bundles.any fun wb =>
-      wb.bundle.knownTransitions.any (·.transition.transitionType == Schemas.tsBurn))
-  == some [true] &&
-  (burned.1.db.transfersOfBatch burnIdx).map
-    (fun t => (t.requestedAssignment, t.consignmentHash.isSome))
-    == [(some (.fungible 40), true)]
+/-- The consignments wallet `w` keeps with the operation of transaction `t`. -/
+def keptOf (w : Wallet) (t : Txid) : List (String × Consignment) :=
+  ((w.pending.find? (·.txid == t)).map (·.consignments)).getD []
+/-- The hash of each consignment, as a transfer row records it. -/
+def hashesOf (cs : List (String × Consignment)) : List (Option String) :=
+  cs.map fun (_, c) => some (ProxyCrypto.Payload.consignment c).hash
+/-- Whether each consignment is valid for the IFA scripts on the chain of `world`. -/
+def validOn (cs : List (String × Consignment)) (world : World) : List Bool :=
+  cs.map fun (_, c) => (c.validate true Schemas.ifaRules (world.chain.resolver .bitcoinRegtest)
+    { chainNet := .bitcoinRegtest }) matches .ok _
+def burnCons : List (String × Consignment) := keptOf burned.1 burned.2.2.txid
+-- its end builds the consignment proving it, carrying the burn, valid once the burn is mined;
+-- its hash is on the burn's row
+#guard burnCons.map (fun (a, c) => (a, c.bundles.any fun wb =>
+    wb.bundle.knownTransitions.any (·.transition.transitionType == Schemas.tsBurn)))
+  == [(inf, true)] && validOn burnCons w2 == [true] &&
+  (burned.1.db.transfersOfBatch burnIdx).map (·.requestedAssignment) == [some (.fungible 40)] &&
+  (burned.1.db.transfersOfBatch burnIdx).map (·.consignmentHash) == hashesOf burnCons
 
 /-! ## Link -/
 
@@ -125,18 +135,33 @@ def linkSettled : Wallet := (linked.1.refresh w3 o).toOption.get!.1
 
 /-! ## Begin and end -/
 
+def infBegun : Wallet × PendingOp := (a1.inflateBegin w0 o inf [30]).toOption.get!
+def infBegunIdx : Nat := batchOf infBegun.1 infBegun.2.txid
+def infEnded : Result (Wallet × World × OperationResult) :=
+  infBegun.1.inflateEnd w0 o infBegun.2.txid
+-- a begin that is not a dry run saves the operation as initiated, its inputs reserved; the known
+-- supply waits for the end
+#guard statusOf infBegun.1 infBegunIdx == some .initiated &&
+  infBegun.1.db.reservedColored == infBegun.2.tx.inputs.map (·.prevout) &&
+  (infBegun.1.db.asset? inf).bind (·.knownCirculatingSupply) == some 100
+-- its end broadcasts it as the same batch, releases the inputs and raises the known supply
+#guard infEnded.map (fun (w, _, r) => (r.batchTransferIdx == infBegunIdx,
+    statusOf w infBegunIdx, w.db.reservedColored,
+    (w.db.asset? inf).bind (·.knownCirculatingSupply)))
+  == .ok (true, some .waitingConfirmations, [], some 130)
 def burnBegun : Wallet × PendingOp := (a2.burnBegin w1 o inf 40).toOption.get!
 def burnBegunIdx : Nat := batchOf burnBegun.1 burnBegun.2.txid
 def burnEnded : Result (Wallet × World × OperationResult) :=
   burnBegun.1.burnEnd w1 o burnBegun.2.txid
--- a begin that is not a dry run saves the operation as initiated, its inputs reserved
+-- so does a burn's begin
 #guard statusOf burnBegun.1 burnBegunIdx == some .initiated &&
   burnBegun.1.db.reservedColored == burnBegun.2.tx.inputs.map (·.prevout)
--- its end broadcasts it, releases the inputs and gives the burn's row its consignment hash
+-- its end also gives the burn's row the hash of the consignment it keeps
 #guard burnEnded.map (fun (w, _, r) => (r.batchTransferIdx == burnBegunIdx,
     statusOf w burnBegunIdx, w.db.reservedColored,
-    (w.db.transfersOfBatch burnBegunIdx).map (·.consignmentHash.isSome)))
-  == .ok (true, some .waitingConfirmations, [], [true])
+    (w.db.transfersOfBatch burnBegunIdx).map (·.consignmentHash)
+      == hashesOf (keptOf w burnBegun.2.txid)))
+  == .ok (true, some .waitingConfirmations, [], true)
 /-- What an end gives. -/
 def endOf (r : Result (Wallet × World × OperationResult)) : Result OperationResult :=
   r.map (·.2.2)
@@ -148,22 +173,49 @@ def endOf (r : Result (Wallet × World × OperationResult)) : Result OperationRe
   == .error (.wrongOperation (toString burnBegun.2.txid))
 #guard endOf (a2.burnEnd w1 o burned.2.2.txid)
   == .error (.unknownTransfer (toString burned.2.2.txid))
-/-- A link begun as a dry run, to a contract the wallet does not check. -/
+/-- A link begun as a dry run, to a contract the wallet does not check, then ended. -/
 def linkDry : Wallet × PendingOp :=
   (a2.linkBegin w1 o inf "rgb:other" (skipContractChecks := true) (dryRun := true)).toOption.get!
--- a dry run saves nothing; its end saves the link waiting for confirmations and records it
+def linkDryEnded : Result (Wallet × World × OperationResult) :=
+  linkDry.1.linkEnd w1 o linkDry.2.txid
+-- a dry run saves nothing; its end saves the link waiting for confirmations and records it, its
+-- row with the hash of the consignment it keeps, valid once the link is mined
 #guard (linkDry.1.db.batchByTxid? linkDry.2.txid false).isNone &&
   linkDry.1.db.reservedColored.isEmpty
-#guard (linkDry.1.linkEnd w1 o linkDry.2.txid).map (fun (w, _, r) =>
+#guard linkDryEnded.map (fun (w, world, r) =>
     (statusOf w r.batchTransferIdx, (w.db.asset? inf).bind (·.linkedToContract),
-      (w.db.transfersOfBatch r.batchTransferIdx).map (·.consignmentHash.isSome)))
-  == .ok (some .waitingConfirmations, some "rgb:other", [true])
+      (w.db.transfersOfBatch r.batchTransferIdx).map (·.consignmentHash)
+        == hashesOf (keptOf w linkDry.2.txid),
+      validOn (keptOf w linkDry.2.txid) { world with chain := world.chain.mine }))
+  == .ok (some .waitingConfirmations, some "rgb:other", true, [true])
 -- an inflation's rows carry no consignment hash: it has no consignment
 #guard (inflated.1.db.transfersOfBatch (batchOf inflated.1 inflated.2.2.txid)).map
   (·.consignmentHash) == [none]
 -- the status machine has both starts of an operation
 #guard edges.any (fun e => e.trigger == .operationBegin && e.src.isNone && e.dst == .initiated) &&
   edges.any (fun e => e.trigger == .operationEnd && e.src.isNone && e.dst == .waitingConfirmations)
+
+/-! ## The paths taken are allowed by the status machine -/
+
+/-- An end's wallet, then that wallet refreshed after a block. -/
+def afterEnd (r : Result (Wallet × World × OperationResult)) : List Wallet :=
+  match r with
+  | .ok (w, world, _) =>
+    w :: ((w.refresh { world with chain := world.chain.mine } o).toOption.map (·.1)).toList
+  | .error _ => []
+-- an operation in one call is saved by its end, waiting for confirmations
+#guard follows (batchOf inflated.1 inflated.2.2.txid) [inflated.1, a2]
+    [.waitingConfirmations, .settled] &&
+  follows burnIdx [burned.1, a3] [.waitingConfirmations, .settled] &&
+  follows (batchOf linked.1 linked.2.2.txid) [linked.1, linkSettled]
+    [.waitingConfirmations, .settled]
+-- the inflation and the burn begun, then ended; the link begun as a dry run, then ended
+#guard follows infBegunIdx (infBegun.1 :: afterEnd infEnded)
+    [.initiated, .waitingConfirmations, .settled] &&
+  follows burnBegunIdx (burnBegun.1 :: afterEnd burnEnded)
+    [.initiated, .waitingConfirmations, .settled] &&
+  follows ((linkDryEnded.toOption.map (·.2.2.batchTransferIdx)).getD 0)
+    (linkDry.1 :: afterEnd linkDryEnded) [.waitingConfirmations, .settled]
 
 /-! ## Listing -/
 

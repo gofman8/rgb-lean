@@ -46,17 +46,6 @@ def recv : Wallet × ReceiveData :=
 def bob2 : Wallet := recv.1
 def invoice : ReceiveData := recv.2
 
-def statusOf (w : Wallet) (i : Nat) : Option TransferStatus := (w.db.batch? i).map (·.status)
-/-- The statuses batch `i` takes in the successive wallets `ws`, each change once. -/
-def pathOf (i : Nat) (ws : List Wallet) : List TransferStatus :=
-  (ws.filterMap (statusOf · i)).foldr
-    (fun s acc => if acc.head? == some s then acc else s :: acc) []
-/-- Batch `i` takes the statuses `expected` in the successive wallets `ws`, and they form a path
-of the status machine for its side. -/
-def follows (i : Nat) (ws : List Wallet) (expected : List TransferStatus) : Bool :=
-  let incoming := (ws.findSome? fun w => (w.db.batch? i).map (·.incoming)).getD false
-  pathOf i ws == expected && validPath incoming expected
-
 -- Bob does not know the asset yet: a receive naming it is refused
 #guard (bob1.blindReceive world2 (some usdt) (.fungible 600) (world2.now + 86400)).map
     (·.2.2.invoice)
@@ -235,6 +224,11 @@ def waitingOuts (w : Wallet) : List UInt32 :=
 -- the first receive, failed once expired, frees its output only
 #guard waitingOuts (twoGot.1.failTransfers (world2.setTime (world2.now + 50000)) bobO
   (some twoA.2.batchTransferIdx)).1 == [2]
+-- Alice records the first recipient's ACK, given out of band; the send waits for the other one
+#guard (twoEnded.1.provideOutOfBandAck twoEnded.2.1 aliceO twoA.2.recipientId).map
+    (fun (w, _, t) => (t, (w.db.batchByTxid? twoBegun.2.txid false).map (·.status),
+      (w.db.transfers.filter (·.recipientId == some twoA.2.recipientId)).map (·.ack)))
+  == .ok (none, some .waitingCounterparty, [some true])
 
 /-- The outputs of transaction `t` that wait for their receive. -/
 def pendingOuts (w : Wallet) (t : Txid) : List UInt32 :=
@@ -317,6 +311,26 @@ def pairSend : Wallet × PendingOp :=
 #guard ((pairSend.1.listTransfers (.id pairB.2.id)).map fun l =>
     (l.filter (·.kind == .send)).map (·.assignments)) == .ok [[.fungible 400]] &&
   (pairSend.1.db.assetTransfers.filter fun a => !a.userDriven).map (·.assetId) == [some pairB.2.id]
+/-- That wallet after a donation of BBB 100, settled, at a fee rate leaving the bitcoin change as
+dust. -/
+def pairDonated : Wallet × World :=
+  let (w, op) := (pairB.1.sendBegin wPair onl [(pairB.2.id, [toR recv2.2 100])] true 5 1
+    (wPair.now + 3600)).toOption.get!
+  let (w, world, _) := (w.sendEnd wPair onl op.txid).toOption.get!
+  let world := { world with chain := world.chain.mine }
+  ((w.refresh world onl).toOption.get!.1, world)
+-- its 400 of change went to the UTXO holding AAA 600 and BBB 900, the only one left
+#guard (pairDonated.1.unspents.map fun (_, l, _) => l.map (·.assignment))
+  == [[.fungible 600, .fungible 900, .fungible 400]]
+/-- A send of BBB 300 from that UTXO. -/
+def pairSend2 : PendingOp :=
+  (pairDonated.1.sendBegin pairDonated.2 onl [(pairB.2.id, [toR invoice 300])] false 1 1
+    (pairDonated.2.now + 3600)).toOption.get!.2
+-- the 400 covers it and is spent; the 900 of the asset on the same input moves along
+#guard pairSend2.tx.inputs.length == 1 &&
+  (pairSend2.spent.filter (·.1 == pairB.2.id)).map (·.2.2) == [.fungible 400] &&
+  (pairSend2.changes.filter (·.1 == pairB.2.id)).map (·.2.1) == [.fungible 100] &&
+  (pairSend2.extra.filter (·.1 == pairB.2.id)).map (·.2.2.1) == [.fungible 900]
 /-- Bob's receive on a wallet whose UTXOs hold at most `n` allocations each: two UTXOs with AAA
 600 and BBB 10 on one, AAA 400 and CCC 10 on the other. -/
 def capped (n : Nat) : Wallet × String :=
@@ -348,10 +362,10 @@ def spends (op : PendingOp) : List Outpoint := op.tx.inputs.map (·.prevout)
 def feeFirst : Wallet × PendingOp := feeSend alice5
 def feeSecond : Wallet × PendingOp := feeSend feeFirst.1
 -- the first send reserves its inputs, the empty one too: the second one pays its fee with another
--- one and puts no change on a reserved UTXO
-#guard (spends feeFirst.2).length == 2 &&
+-- one, and of the empty UTXOs left only the one not reserved can take its change
+#guard (spends feeFirst.2).map (·.vout) == [1, 4] &&
   (spends feeSecond.2).all (!(spends feeFirst.2).contains ·) &&
-  feeSecond.2.changes.all fun c => c.2.2.all (!(spends feeFirst.2).contains ·)
+  (feeFirst.1.changeUtxos (spends feeSecond.2) (some world2.now)).map (·.1.outpoint.vout) == [2]
 /-- Alice's own witness receive, paid by her donation. -/
 def selfRecv : Wallet × ReceiveData :=
   received (alice5.witnessReceive world2 none (.fungible 100) (world2.now + 86400))
@@ -444,7 +458,7 @@ def begunIdx : Nat := ((begun.1.db.batchByTxid? begun.2.txid false).map (·.idx)
 -- a path the wallets did not take fails the check, even one the table allows
 #guard !follows invoice.batchTransferIdx [bob2, bob3, bobDone.1]
   [.waitingCounterparty, .waitingConfirmations, .settled]
--- an out-of-band ACK never fails a send: when the batch cannot complete the call fails
+-- an out-of-band ACK never fails a send: one that would fail the batch makes the call fail
 #guard !(outgoingEdges.any fun e => e.trigger == .outOfBand && e.dst == .failed)
 -- and paths rgb-lib never takes
 #guard !validPath true [.waitingCounterparty, .settled]

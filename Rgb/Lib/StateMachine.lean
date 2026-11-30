@@ -8,9 +8,10 @@ code: the side (incoming = receiver, outgoing = sender), the status before (none
 transfer is created), what triggers it, its guard in words, and the status after.
 `refresh` drives most changes; API calls create transfers or move them.
 `fail_transfers` first refreshes the transfer it is asked to fail, so it also
-takes the `refresh` edges. An out-of-band ACK that does not complete the batch
-changes nothing: the call fails and its changes roll back. Settled and failed
-are final.
+takes the `refresh` edges. An out-of-band ACK leaves the batch waiting while other
+recipients still have to ACK, or broadcasts it; one that would fail the batch makes
+the call fail and roll back, so no outgoing out-of-band edge leads to failed. Settled
+and failed are final.
 
 The theorems below are properties of this table. The wallet functions do not read it:
 the scenarios check that the statuses their transfers take form a path of it (`validPath`).

@@ -161,13 +161,8 @@ def linkBegin (w : Wallet) (world : World) (o : Online) (assetId linkedTo : Stri
   w.operationBegin world o dryRun fun w =>
     w.linkBeginImpl world.now assetId linkedTo skipContractChecks feeRate minConfirmations dryRun
 
-/-- The end of an operation with no counterparty as a step (`inflate_end_impl`,
-`end_without_recipient_impl`): one saved by a non-dry-run begin ends only while initiated, the
-prepared operation must exist and be of `kind`. A burn or a link gets the consignment proving
-it, with the operations it requests and their history, kept with the operation. Its rows are
-saved, or updated, as waiting for confirmations, with the consignment hash; the transaction is
-broadcast. Then an inflation raises the known circulating supply, a link records the contract it
-links to. -/
+/-- `inflate_end_impl` and `end_without_recipient_impl` as a step: rgb-lib's end checks in order,
+then the save, the broadcast and the asset row; only a burn or a link has a consignment. -/
 def operationEndStep (w : Wallet) (txid : Txid) (kind : TypeOfTransition) :
     Net (Wallet × OperationResult) := do
   if let some b := w.db.batchByTxid? txid false then

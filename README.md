@@ -120,12 +120,12 @@ that the model does not check (see Model simplifications).
   blind and witness receives, sends, donations, out-of-band exchange, refresh,
   settlement, balances, inflate, burn, link, their begin and end and their
   listing, failing and deleting transfers; input selection shared by the assets
-  of a send, change slots, inputs reserved by another operation; unspents,
-  transfers and assets as the listings show them; vanilla transactions ended
-  twice; fee rates a node refuses; drains BDK refuses; the operations that make
-  a backup required; the sync of going online. Here and in `SafeHeight`,
-  `ProxyTransfer`, `Mint` and `Multisig`, the statuses a transfer takes in the
-  successive wallets are checked to be a path of the status machine.
+  of a send, the state it moves along, change slots, UTXOs reserved by another
+  operation; unspents, transfers and assets as the listings show them; vanilla
+  transactions ended twice; fee rates a node refuses; drains BDK refuses; the
+  operations that make a backup required; the sync of going online. Here and in
+  `SafeHeight`, `ProxyTransfer`, `Mint` and `Multisig`, the statuses a transfer
+  takes in the successive wallets are checked to be a path of the status machine.
 - `SafeHeight`: a payment settled with zero confirmations and forwarded at once;
   the next receiver waits for the history to be mined; listings; the
   consistency check of `go_online`.
@@ -224,7 +224,6 @@ that the model does not check (see Model simplifications).
   first `OP_RETURN` output, so a later commit of that PSBT is refused as finalized.
 - A consignment is composed from the requested operations in the order given, where
   rgb-ops takes them from a hash set.
-- A send spends all state of the asset on its selected UTXOs.
 - A received witness counts as a donation when it is already on chain.
 - A proxy answers every call at once; a call to a URL where no proxy answers
   fails with the transport error. Contracts carry no media files.

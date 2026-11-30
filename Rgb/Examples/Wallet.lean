@@ -1,4 +1,5 @@
 import Rgb.Lib.Issue
+import Rgb.Lib.StateMachine
 
 /-!
 # Wallet scenarios: setup and issuance
@@ -17,6 +18,18 @@ def keysOf (name : String) (network : BitcoinNetwork := .regtest) : SinglesigKey
 
 def dataOf (schemas : List AssetSchema := AssetSchema.all) : WalletData :=
   { bitcoinNetwork := .regtest, maxAllocationsPerUtxo := 5, supportedSchemas := schemas }
+
+/-- The status of batch `i` in wallet `w`. -/
+def statusOf (w : Wallet) (i : Nat) : Option TransferStatus := (w.db.batch? i).map (·.status)
+/-- The statuses batch `i` takes in the successive wallets `ws`, each change once. -/
+def pathOf (i : Nat) (ws : List Wallet) : List TransferStatus :=
+  (ws.filterMap (statusOf · i)).foldr
+    (fun s acc => if acc.head? == some s then acc else s :: acc) []
+/-- Batch `i` takes the statuses `expected` in the successive wallets `ws`, and they form a path
+of the status machine for its side. -/
+def follows (i : Nat) (ws : List Wallet) (expected : List TransferStatus) : Bool :=
+  let incoming := (ws.findSome? fun w => (w.db.batch? i).map (·.incoming)).getD false
+  pathOf i ws == expected && validPath incoming expected
 
 def alice0 : Wallet := (Wallet.create dataOf (keysOf "alice")).toOption.get!
 
