@@ -412,6 +412,25 @@ def bobFailed : Wallet × World × Result Bool := bob2.failTransfers late bobO
 -- a settled transfer cannot be failed
 #guard (bobDone.1.failTransfers world3 bobO (some invoice.batchTransferIdx)).2.2
   == .error .cannotFailBatchTransfer
+/-- Bob's witness receive after `fail_transfers` at `t`, given its index or not. -/
+def witFailed (t : Nat) (withIndex : Bool) : Wallet × World × Result Bool :=
+  witRecv.1.failTransfers (world2.setTime t) bobO
+    (if withIndex then some witRecv.2.batchTransferIdx else none)
+/-- Whether that call fails it. -/
+def witFails (t : Nat) (withIndex : Bool) : Bool :=
+  let r := witFailed t withIndex
+  r.2.2 == .ok true && statusOf r.1 witRecv.2.batchTransferIdx == some .failed
+-- a receive without a retention deadline, as this one out of band, fails with its index at any
+-- time, even a day after its expiration, and without it once expired, with no clock skew margin
+#guard (witRecv.1.db.batch? witRecv.2.batchTransferIdx).map (·.retentionDeadline) == some none
+#guard witFails world2.now true && witFails (world2.now + 2 * 86400) true &&
+  (witFailed (world2.now + 86400) false).2.2 == .ok false && witFails (world2.now + 86400 + 1) false
+def begunIdx : Nat := ((begun.1.db.batchByTxid? begun.2.txid false).map (·.idx)).getD 0
+-- a send waiting for its ACK out of band has nothing registered on a sender proxy: with its index
+-- it fails, with nothing to revoke
+def aliceFailed : Wallet × World × Result Bool := alice6.failTransfers world2 aliceO (some begunIdx)
+#guard (alice6.db.transfersOfBatch begunIdx).all (fun t => (alice6.db.senderProxyOf? t.idx).isNone)
+#guard aliceFailed.2.2 == .ok true && statusOf aliceFailed.1 begunIdx == some .failed
 /-- A send of all of the asset: no RGB change, its bitcoin change registered before broadcast. -/
 def sendAll : Wallet × PendingOp :=
   (alice5.sendBegin world2 aliceO [(usdt, [{ toBob with assignment := .fungible 1000 }])] false 1 1
@@ -444,7 +463,6 @@ def sendAllAfter (secs : Nat) : Option TransferStatus :=
 -- Bob's blind receive: created, ACKed out of band, settled
 #guard follows invoice.batchTransferIdx [bob2, bob3, bobDone.1]
   [.waitingCounterparty, .waitingBroadcast, .settled]
-def begunIdx : Nat := ((begun.1.db.batchByTxid? begun.2.txid false).map (·.idx)).getD 0
 -- Alice's send: initiated by begin, waiting for the ACK, broadcast, settled
 #guard follows begunIdx [begun.1, alice6, alice7, aliceDone.1]
   [.initiated, .waitingCounterparty, .waitingConfirmations, .settled]
@@ -455,6 +473,10 @@ def begunIdx : Nat := ((begun.1.db.batchByTxid? begun.2.txid false).map (·.idx)
   [.waitingCounterparty, .waitingConfirmations, .settled]
 -- the expired receive failed by `fail_transfers`
 #guard follows invoice.batchTransferIdx [bob2, bobFailed.1] [.waitingCounterparty, .failed]
+-- the witness receive failed with its index after its expiration, the send waiting for its ACK
+#guard follows witRecv.2.batchTransferIdx [witRecv.1, (witFailed (world2.now + 2 * 86400) true).1]
+    [.waitingCounterparty, .failed] &&
+  follows begunIdx [begun.1, alice6, aliceFailed.1] [.initiated, .waitingCounterparty, .failed]
 -- a path the wallets did not take fails the check, even one the table allows
 #guard !follows invoice.batchTransferIdx [bob2, bob3, bobDone.1]
   [.waitingCounterparty, .waitingConfirmations, .settled]

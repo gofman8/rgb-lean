@@ -8,10 +8,12 @@ code: the side (incoming = receiver, outgoing = sender), the status before (none
 transfer is created), what triggers it, its guard in words, and the status after.
 `refresh` drives most changes; API calls create transfers or move them.
 `fail_transfers` first refreshes the transfer it is asked to fail, so it also
-takes the `refresh` edges. An out-of-band ACK leaves the batch waiting while other
-recipients still have to ACK, or broadcasts it; one that would fail the batch makes
-the call fail and roll back, so no outgoing out-of-band edge leads to failed. Settled
-and failed are final.
+takes the `refresh` edges; it never fails a received mint the wallet checked, which
+expires by its lock. Only a blind receive reserved on proxies has a retention deadline,
+its expiration plus the longest retention grace among them. An out-of-band ACK leaves
+the batch waiting while other recipients still have to ACK, or broadcasts it; one that
+would fail the batch makes the call fail and roll back, so no outgoing out-of-band edge
+leads to failed. Settled and failed are final.
 
 The theorems below are properties of this table. The wallet functions do not read it:
 the scenarios check that the statuses their transfers take form a path of it (`validPath`).
@@ -89,9 +91,14 @@ def incomingEdges : List Edge :=
   , ⟨true, some waitingConfirmations, refresh, "enough confirmations", settled⟩
   , ⟨true, some waitingConfirmations, refresh,
       "broadcast deadline + a day passed while unconfirmed", failed⟩
-  , ⟨true, some waitingCounterparty, failTransfers, "with an index, before its expiration", failed⟩
   , ⟨true, some waitingCounterparty, failTransfers,
-      "expired on the proxies' clocks too, and no transfer to it pending", failed⟩
+      "no retention deadline (a witness or out-of-band receive): with an index, or expired",
+      failed⟩
+  , ⟨true, some waitingCounterparty, failTransfers,
+      "a retention deadline, with an index: before its expiration", failed⟩
+  , ⟨true, some waitingCounterparty, failTransfers,
+      "a retention deadline: expired on the proxies' clocks too, and nothing pending on them \
+      or the deadline passed on their clocks too", failed⟩
   , ⟨true, some waitingSafeHeight, failTransfers, "with an index, at any time", failed⟩
   , ⟨true, some waitingSafeHeight, failTransfers, "expired", failed⟩
   , ⟨true, some waitingBroadcast, failTransfers,
@@ -130,7 +137,8 @@ def outgoingEdges : List Edge :=
   , ⟨false, some waitingCounterparty, refresh,
       "proxy lost the operation or forged an ACK: deadline passed", failed⟩
   , ⟨false, some waitingCounterparty, failTransfers,
-      "not all ACKed, with an index: its transaction revoked on the sender proxy", failed⟩
+      "not all ACKed, with an index: revoked on the sender proxy, or none registered there",
+      failed⟩
   , ⟨false, some waitingCounterparty, failTransfers,
       "not all ACKed, with an index: unknown to the proxy, its broadcast deadline passed", failed⟩
   , ⟨false, some waitingCounterparty, failTransfers,

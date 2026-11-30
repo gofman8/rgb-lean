@@ -53,6 +53,11 @@ def dave : SecretKey := ⟨"dave"⟩
 #guard verifyMessage alice.pk "rgb-proxy ack message" (signMessage alice "rgb-proxy ack message")
 #guard !verifyMessage alice.pk "other" (signMessage alice "rgb-proxy ack message")
 #guard !verifyMessage bob.pk "rgb-proxy ack message" (signMessage alice "rgb-proxy ack message")
+-- a key is a seed of any length, its public key 32 bytes of the stand-in hash; a signature holds
+-- that key and the hash of the message
+def longKey : SecretKey := ⟨rep 'k' 40⟩
+#guard (Hex.toBytes? longKey.pk).map (·.length) == some 32 &&
+  signMessage longKey "m" == ⟨longKey.pk, sha256Hex "m"⟩
 
 /-! ## Identifiers -/
 

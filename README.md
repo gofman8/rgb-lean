@@ -33,13 +33,21 @@ RGB names objects by tagged hashes. The model keeps the tag and a canonical
 encoding of the committed data in place of the hash (`Rgb.Core.Digest`): two
 ids are equal exactly when the committed data is equal, which models a
 collision-resistant hash without an axiom. A value that holds an id commits to
-the whole id. A signature records its signing key and message and verifies for
-that key's public key; secret keys are names of at most 31 bytes, which the
-public key holds whole. Hiding (a concealed seal does not reveal its outpoint) is
-assumed, not modelled. Where RGB reads a hash as a number (MPC leaf positions, the
-order of tap nodes), the model reads a 64-bit hash of the digest (built on
-`Digest.fingerprint`). The text of an id shows 32 bits of that hash; the wallet
-layer keys assets by these texts.
+the whole id. A transition signature records its signing key and message and
+verifies for that key's public key; its secret keys are names of at most 31 bytes,
+which the public key holds whole. Hiding (a concealed seal does not reveal its
+outpoint) is assumed, not modelled. Where RGB reads a hash as a number (MPC leaf
+positions, the order of tap nodes), the model reads a 64-bit hash of the digest
+(built on `Digest.fingerprint`). The text of an id shows 32 bits of that hash; the
+wallet layer keys assets by these texts.
+
+The proxy layer uses a 32-byte stand-in for SHA-256 that the model assumes free of
+collisions (`Lib.ProxyCrypto`): a key is a seed, its public key the hash of it, a
+signature its public key and the hash of the message. BIP32 keys are 64-bit
+fingerprints of their seed and path (`Lib.Keys`), and hub file ids 32 bits of a
+digest of the file (`Lib.Multisig`), where the hub takes the whole SHA-256. An
+encrypted payload keeps its plaintext and opens only with the key and nonce it was
+sealed with (`Lib.ProxyCrypto`, `Lib.Backup`); secrecy is assumed, not modelled.
 
 ## What is modelled
 
@@ -103,8 +111,9 @@ that the model does not check (see Model simplifications).
   tapret (partners on either side), SPV proofs.
 - `Validation`: an NIA contract and transfer; refusals by its script, schema, contract,
   operation id, inputs, seals and commitments, consignment type, chain network and
-  resolver; a witness-output seal closed by a later witness; unknown claims; safe
-  height and SPV proofs; strict values the strict-types check refuses or StrictDecode reads.
+  resolver; a witness-output seal closed by a later witness; a transition without
+  inputs given twice; unknown claims; safe height and SPV proofs; strict values the
+  strict-types check refuses or StrictDecode reads.
 - `Schemas`: IFA inflation, burn and link; UDA fractions; BFA mints and their
   bridge claims, confirmed in `Claim` order; PFA signatures; script offsets as in
   rgb-schemas; schema ids; the VM's entries, jumps, jump counter and `extr`.
@@ -173,26 +182,27 @@ that the model does not check (see Model simplifications).
   contracts, media digests, control characters in names and reject list URLs), SPV
   proof filling.
 
-## Theorems (`Rgb/Properties`, `Rgb/Lib/StateMachine`)
+## Theorems (`Rgb/Properties`, `Rgb/Lib/StateMachine`, `Rgb/Lib/ProxyCrypto`)
 
 - occurrences accept exactly the counts between their bounds;
 - revealing or concealing seals never changes a transition or genesis id;
   revealing one in a bundle keeps the opids and ids of its known transitions;
 - validation accepts the closing of a transition's input seals only when the
-  witness spends each seal's outpoint and carries the bundle's commitment;
+  witness spends each seal's outpoint, its first `OP_RETURN` or taproot output is
+  of the anchor's method, and the anchor's proofs put the bundle's commitment in it;
 - rules that `SchemaRules.make` builds hold the library of every routine of their
   schema, so validation never fails with `missingScript`;
 - a passing `svs` means inputs and outputs sum to the same amount; `sas`/`sps`
   fix the output/input sums; outputs are never zero;
-- the transfer status machine, a table of the status changes rgb-lib makes (the
-  scenarios check their transfers' statuses against it): final statuses have no
-  exit, `initiated` is never refreshed, a transfer settles only by refresh from
-  waiting for the broadcast or for confirmations, `fail_transfers` acts on
-  exactly the fallible statuses;
+- the transfer status machine, a table of the status changes rgb-lib makes: final
+  statuses have no exit, `initiated` is never refreshed, a transfer that exists
+  settles only by refresh from waiting for the broadcast or for confirmations,
+  `fail_transfers` acts on exactly the fallible statuses;
 - the bundle id depends on the input map only; a passing opret verification puts
   the commitment in the first `OP_RETURN` output, a passing tapret one in the
-  first taproot output (seal closing also requires that output to be the first
-  output of either kind);
+  first taproot output (in seal closing, the first output of either kind);
+- the two parties of a proxy transfer derive the same shared secret and keys,
+  whichever side computes them;
 - fee-rate bounds, wallet creation rules, allocation predicates;
 - mint lock statuses, and the blocks a mint begin accepts for its lock.
 
@@ -206,13 +216,12 @@ that the model does not check (see Model simplifications).
   conforms to a semantic type when it is of that type and within its bounds.
 - Fees use a fixed size formula; dust limits are those of the output type, and an
   external address gets the P2WPKH limit.
-- Bounds that RGB's types hold, as RGB decodes or builds no value outside them, are
-  stated and not checked: a transition's inputs, a type's assignments, a bundle's
-  input map and known transitions (1 to 65 535 each: a witness bundle with no
-  transition validates), an operation's global state and metadata types (at most
-  255) and at least one value of each global type it names, the issuer identity; an
-  MPC proof path of at most 31 hashes, a `u16` cofactor and a `u32` position; an SPV
-  proof path of at most 32 hashes, a block height of at least 1 and a `u32` position.
+- The bounds marked stated in "Bounds at a glance" hold as RGB decodes or builds no
+  value outside them, and are not checked: a witness bundle with no transition
+  validates, and so does a transition without inputs, without which validation never
+  fails with `cyclicGraph`. Unchecked too: an MPC proof path of at most 31 hashes, a
+  `u16` cofactor and a `u32` position; an SPV proof path of at most 32 hashes, a block
+  height of at least 1 and a `u32` position.
 - The VM runs the instructions the standard scripts use (no `routine` or `call`); an
   entry or a jump into the middle of an instruction fails, where AluVM decodes from
   that byte.

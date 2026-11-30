@@ -100,6 +100,8 @@ def usdt : String := issued.2.id
 #guard alice4.assetBalance usdt == .ok ⟨1000, 1000, 1000⟩
 #guard ((alice4.listUnspents world1.chain).filter (·.rgbAllocations.length > 0)).length == 2
 #guard alice4.transferStatuses usdt == [(alice4.db.batchTransfers.getLast!.idx, .settled, .issuance)]
+-- created settled, a path of the status machine
+#guard follows alice4.db.batchTransfers.getLast!.idx [alice3, alice4] [.settled]
 -- input checks, in rgb-lib's order
 #guard (alice3.issueAssetNia 1 "USDT" "Tether" 2 []).map (·.2.id) == .error .noIssuanceAmounts
 #guard (alice3.issueAssetNia 1 "USDT" "Tether" 2 [5, 0]).map (·.2.id) == .error .invalidAmountZero

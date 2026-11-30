@@ -37,10 +37,11 @@ theorem BuilderSeal.conceal_toSecret {σ : Type} [SealKind σ] (b : BuilderSeal 
     b.conceal.toSecret = b.toSecret := rfl
 
 /-- Validation accepts the closing of a transition's input seals, given as outpoints, only when
-the witness spends every one of them and the anchor's proofs put the bundle's commitment in it. -/
+the witness spends every one of them, its first `OP_RETURN` or taproot output is of the anchor's
+method, and the anchor's proofs put the bundle's commitment in it. -/
 theorem validateSealClosing_ok (cid : ContractId) (bid : BundleId) (tx : Tx) (anchor : Anchor)
     (seals : List Outpoint) (h : validateSealClosing cid bid tx anchor seals = .ok ()) :
-    (∀ o ∈ seals, tx.spends o = true) ∧
+    (∀ o ∈ seals, tx.spends o = true) ∧ (∃ i, dbcOutput? tx = some (i, anchor.dbcProof.method)) ∧
       ∃ c, anchor.mpcProof.convolve cid bid = .ok c ∧ anchor.dbcProof.verify c tx = .ok () := by
   unfold validateSealClosing at h
   cases hc : anchor.mpcProof.convolve cid bid with
@@ -49,15 +50,19 @@ theorem validateSealClosing_ok (cid : ContractId) (bid : BundleId) (tx : Tx) (an
     simp only [hc, bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
     split at h
     · contradiction
-    · split at h
+    · next i m hd =>
+      split at h
       · contradiction
-      · cases hf : (seals.mergeSort fun a b => compare a b != .gt).find? (!tx.spends ·) with
+      · next hm =>
+        cases hf : (seals.mergeSort fun a b => compare a b != .gt).find? (!tx.spends ·) with
         | some o => simp [hf] at h
         | none =>
           simp only [hf] at h
-          refine ⟨fun o ho => ?_, c, rfl, ?_⟩
+          refine ⟨fun o ho => ?_, ⟨i, ?_⟩, c, rfl, ?_⟩
           · have := List.find?_eq_none.mp hf o (List.mem_mergeSort.mpr ho)
             simpa using this
+          · simp at hm
+            rw [hd, hm]
           · split at h
             · contradiction
             · assumption

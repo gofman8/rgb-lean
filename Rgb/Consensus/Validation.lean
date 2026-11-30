@@ -67,7 +67,9 @@ inductive Failure where
   | schemaInvalidOwnedValue (opid : OpId) (t : AssignmentType) (sem : SemId)
   | schemaInputOccurrences (opid : OpId) (t : AssignmentType) (m : OccurrencesMismatch)
   | schemaAssignmentOccurrences (opid : OpId) (t : AssignmentType) (m : OccurrencesMismatch)
-  /-- Never emitted: a spent input is never spendable again, so `noPrevState` comes first. -/
+  /-- Emitted only when a transition without inputs (a stated bound) is validated again after
+  a spender of its outputs, which then spends them again; otherwise a spent input never
+  becomes spendable again, so `noPrevState` comes first. -/
   | cyclicGraph (o : Opout)
   | contractMismatch (opid : OpId) (c : ContractId)
   | transitionIdMismatch (claimed actual : OpId)

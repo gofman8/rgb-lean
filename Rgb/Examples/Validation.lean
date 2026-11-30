@@ -166,6 +166,14 @@ def badMpc : WitnessBundle := { wb1 with anchor.mpcProof.pos := wb1.anchor.mpcPr
 def tapretAnchor : WitnessBundle := { wb1 with anchor.dbcProof := .tapret default }
 #guard validateT [tapretAnchor]
   == .error (.invalidConsignment (.invalidProofType wb1.tx.txid .tapretFirst))
+-- behind a taproot output the opret commitment still verifies, but that output comes first
+def behindTaproot : WitnessBundle :=
+  { wb1 with tx.outputs := ⟨330, .p2tr (Digest.of "key" ["k"])⟩ :: wb1.tx.outputs }
+#guard (wb1.anchor.mpcProof.convolve cid wb1.bundle.bundleId).toOption.map
+    (DbcProof.opret.verify · behindTaproot.tx) == some (.ok ())
+#guard validateT [behindTaproot]
+    ((chain.resolver .bitcoinRegtest).withConsignmentTxes [behindTaproot.tx])
+  == .error (.invalidConsignment (.invalidProofType behindTaproot.tx.txid .opretFirst))
 -- a bundle given twice spends its inputs again, which are spent already
 #guard validateT [wb1, wb1] == .error (.invalidConsignment (.noPrevState t1.id spendGenesis))
 -- a witness the resolver cannot find makes the consignment invalid
@@ -205,6 +213,50 @@ def chained (vout : UInt32) : WitnessBundle × Except ValidationError ValidConsi
 -- a witness spending another output of that transaction does not
 #guard (chained 2).2.map (·.status) == .error (.invalidConsignment (.sealsInvalid
   (chained 2).1.bundle.bundleId (chained 2).1.tx.txid (.witnessNotClosingSeal ⟨wb1.tx.txid, 1⟩)))
+
+/-! ## A transition without inputs -/
+
+/-- NIA with a link right moved by a transfer that may have no inputs, as IFA's transfer may. -/
+def linkNia : Schema := { nia with
+  ownedTypes := OrdMap.ofList [(osAsset, asset), (osLink, linkRight)]
+  transitions := OrdMap.ofList
+    [ (tsTransfer, ⟨Schemas.transferOf osAsset .onceOrMore (some niaTransferSite), "transfer"⟩)
+    , (tsTransferLink, ⟨Schemas.transferOf osLink .noneOrMore none, "transferLink"⟩) ] }
+def linkGenesis : Genesis := { genesis with schemaId := linkNia.schemaId }
+def linkCid : ContractId := linkGenesis.contractId
+/-- The witness bundle of `t` alone, for that contract. -/
+def linkWb (t : Transition) (tx : Tx) : WitnessBundle :=
+  ((commitBundles tx [(linkCid, TransitionBundle.ofTransitions [t])] 5).toOption.bind
+    (·.witnessBundle? linkCid)).getD default
+/-- A transition without inputs (a stated bound), a link right on output 1 of its witness. -/
+def noInputs : Transition :=
+  { contractId := linkCid, transitionType := tsTransferLink, inputs := {},
+    assignments := OrdMap.ofList [(osLink, .declarative [.revealed (GraphSeal.witnessVout 1 3)])] }
+/-- That transition in the bundle of a transfer of the genesis output: a bundle's id, so its
+anchor, depends on its input map only. -/
+def noInputsWb : WitnessBundle :=
+  let spend : Transition := { mkTransfer 600 400 with
+    contractId := linkCid, inputs := OrdSet.ofList [⟨linkGenesis.id, osAsset, 0⟩] }
+  { linkWb spend witnessTx with bundle.knownTransitions := [⟨noInputs.id, noInputs⟩] }
+/-- A transfer of its link right. -/
+def linkMove : Transition :=
+  { noInputs with
+    inputs := OrdSet.ofList [⟨noInputs.id, osLink, 0⟩]
+    assignments := OrdMap.ofList [(osLink, .declarative [.revealed (GraphSeal.witnessVout 1 4)])] }
+def linkMoveWb : WitnessBundle := linkWb linkMove (witnessTx [⟨noInputsWb.tx.txid, 1⟩])
+def validateLink (bundles : List WitnessBundle) : Except ValidationError ValidConsignment :=
+  ({ transfer := true, genesis := linkGenesis, bundles } : Consignment).validate true
+    ⟨linkNia, [niaLib]⟩
+    ((chain.resolver .bitcoinRegtest).withConsignmentTxes [noInputsWb.tx, linkMoveWb.tx]) cfg
+-- it validates, and its link right moves
+#guard (validateLink [noInputsWb, linkMoveWb]).map (·.status.validity) == .ok .valid
+-- validated again after the move, it makes the right spendable again: the move, validated again,
+-- spends it twice
+#guard validateLink [noInputsWb, linkMoveWb, noInputsWb, linkMoveWb]
+  == .error (.invalidConsignment (.cyclicGraph ⟨noInputs.id, osLink, 0⟩))
+-- with inputs, a bundle given twice finds its inputs spent first (`noPrevState`)
+#guard validateLink [noInputsWb, linkMoveWb, linkMoveWb]
+  == .error (.invalidConsignment (.noPrevState linkMove.id ⟨noInputs.id, osLink, 0⟩))
 
 /-! ## Confirmation and safe height -/
 

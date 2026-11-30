@@ -39,6 +39,8 @@ def words1 : List String := Bip39.splitWords k1.mnemonic
 #guard words1.length == Bip39.generatedWords
 #guard restoreKeys .regtest k1.mnemonic .taproot == .ok k1
 #guard k1.xpub.startsWith "tpub" && k1.masterFingerprint.length == 8
+-- a key is its version prefix and a 64-bit fingerprint of its seed and path, in hex
+#guard k1.xpub.length == "tpub".length + 16
 
 /-- A phrase of `bits` bits of entropy. -/
 def phrase (bits : Nat) : String := " ".intercalate (Bip39.ofEntropy 0xfeedfacecafe bits)
@@ -381,6 +383,8 @@ def mainData : WalletData :=
 #guard HubError.transferStatusMismatch.toError == .multisigTransferStatusMismatch
 #guard HubError.unauthorized.toError == .multisigHubService "Missing or invalid credentials"
 #guard (HubError.mk "no name provided" "").toError == .multisigHubService "no name provided"
+-- a file id is 32 bits of a digest of the file, in hex, where the hub takes its whole SHA-256
+#guard (FileContent.fascia "tx2").fileId.length == 8
 
 /-! ## A 2-of-3 group with a watch-only user -/
 
