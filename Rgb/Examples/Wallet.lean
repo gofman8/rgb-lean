@@ -82,9 +82,46 @@ def usdt : String := issued.2.id
 #guard (alice3.issueAssetNia 1 "USDT" "Tether" 2 [5, 0]).map (·.2.id) == .error .invalidAmountZero
 #guard (alice3.issueAssetNia 1 "usdt" "Tether" 2 [5]).map (·.2.id)
   == .error (.invalidTicker "ticker needs to be all uppercase")
-#guard (alice3.issueAssetNia 1 "USDT" "" 2 [5]).map (·.2.id) == .error (.invalidName "invalid name ")
+#guard (alice3.issueAssetNia 1 "USDT" "" 2 [5]).map (·.2.id)
+  == .error (.invalidName "must contain at least one character.")
 #guard (alice3.issueAssetNia 1 "USDT" "Tether" 19 [5]).map (·.2.id)
   == .error (.invalidPrecision "precision is too high")
+-- the texts of rgb-lib's tests: the first character, then the others, then the length
+#guard checkTicker "" == .error (.invalidTicker "must contain at least one character.")
+#guard checkTicker "1TICKER"
+  == .error (.invalidTicker "string '1TICKER' must not start with character '1'.")
+#guard checkTicker "TICKER WITH SPACE" == .error (.invalidTicker
+  "string 'TICKER WITH SPACE' contains invalid character ' ' at position 6.")
+#guard checkTicker "TICKERWITH℧NICODE" == .error (.invalidTicker
+  "string 'TICKERWITH℧NICODE' contains invalid character '℧' at position 10.")
+#guard checkTicker "ABCDEFGHI" == .error (.invalidTicker "string has invalid length.")
+#guard checkName "name with ℧nicode characters" == .error (.invalidName
+  "string 'name with ℧nicode characters' contains invalid character '℧' at position 10.")
+#guard checkName (String.ofList (List.replicate 257 'a'))
+  == .error (.invalidName "string has invalid length.")
+#guard checkDetails "" == .error (.invalidDetails "ident must contain at least one character")
+#guard checkDetails (String.ofList (List.replicate 256 'a'))
+  == .error (.invalidDetails "string has invalid length.")
+#guard checkRejectListUrl ""
+  == .error (.invalidRejectListUrl "must contain at least one character.")
+-- a control character passes the name and URL checks; the contract builder then refuses it and
+-- rgb-lib panics, at its place in each issuance
+#guard checkName "Te\tther" == .ok () && checkRejectListUrl "http://x\n" == .ok ()
+#guard (alice3.issueAssetNia 1 "USDT" "Te\tther" 2 [5]).map (·.2.id)
+  == .error (.internal "invalid spec")
+#guard (alice3.issueAssetNia 1 "USDT" "Te\tther" 19 [5]).map (·.2.id)
+  == .error (.invalidPrecision "precision is too high")
+#guard (alice3.issueAssetCfa 1 "Te\tther" (some "") 2 [5]).map (·.2.id)
+  == .error (.internal "invalid name")
+#guard (alice2.issueAssetUda 1 "NFT" "Uni\tque" none 0).map (·.2.id)
+  == .error .insufficientAllocationSlots
+#guard (alice3.issueAssetUda 1 "NFT" "Uni\tque" none 0).map (·.2.id)
+  == .error (.internal "invalid spec")
+#guard (alice3.issueAssetIfa 1 "INF" "Inflatable" 0 [100] [] (some "http://x\n")).map (·.2.id)
+  == .error (.internal "invalid rejectListUrl")
+def addr1 : String := "0x0000000000000000000000000000000000000001"
+#guard (alice3.issueAssetBfa 1 "₿" "Bri\x7fdged" 19 2 1 addr1).map (·.2.id)
+  == .error (.internal "invalid name")
 #guard (alice3.issueAssetNia 1 "USDT" "Tether" 2 [18446744073709551615, 1]).map (·.2.id)
   == .error .tooHighIssuanceAmounts
 -- each amount needs its own UTXO

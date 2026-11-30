@@ -483,6 +483,16 @@ def linkedGlobals : GlobalState :=
     [⟨linkedContractValue "rgb:abc"⟩]
 #guard (genesisInfo niaCid .ifa { niaGenesis with globals := linkedGlobals }).map
   (·.linkedFromContract) == .ok (some "rgb:abc")
+-- a media file shows the hex of its 32-byte digest; a digest of another length does not decode
+def withMedia (digest : Bytes) : Genesis :=
+  let media : Attachment := ⟨⟨"image", some "png", none⟩, digest⟩
+  let terms : RevealedData := ⟨.contractTerms ⟨⟨"terms"⟩, some media⟩⟩
+  { niaGenesis with globals := niaGenesis.globals.insert gsTerms [terms] }
+#guard (genesisInfo niaCid .nia (withMedia (List.replicate 32 0xab))).map (·.media)
+  == .ok [⟨String.join (List.replicate 32 "ab"), "image/png"⟩]
+#guard (genesisInfo niaCid .nia (withMedia (List.replicate 31 0xab))).map (·.media)
+  == .error (.rgbInspection
+    s!"{ctxG}: invalid {gsTerms} global: {reprStr SemId.contractTerms} value")
 
 /-! ## SPV proofs -/
 

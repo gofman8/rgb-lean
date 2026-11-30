@@ -19,8 +19,9 @@ schema routine accepts it. The first failure ends validation.
 
 **Phase 2** resolves every witness transaction on layer 1 (an SPV proof first,
 then the resolver): an unknown or archived witness invalidates the consignment;
-a witness above the safe height, or not mined, adds an unsafe-history warning.
-Claims that routines pushed (bridge locks) are confirmed by the caller.
+with a safe height, a witness mined above it or not mined adds an unsafe-history
+warning. Claims that routines pushed (bridge locks) are confirmed by the caller, in
+`Claim` order.
 -/
 
 namespace Rgb
@@ -34,6 +35,7 @@ structure SchemaRules where
 /-- Why a witness does not close the input seals (`seals::txout::VerifyError`). -/
 inductive SealVerifyError where
   | witnessNotClosingSeal (o : Outpoint)
+  /-- Never produced: validation resolves every input seal to an outpoint first. -/
   | noWitnessTxid
   | dbc (e : DbcError)
   deriving DecidableEq, Repr
@@ -55,6 +57,8 @@ inductive Failure where
   | schemaUnknownMetaType (opid : OpId) (t : MetaType)
   | schemaUnknownGlobalStateType (opid : OpId) (t : GlobalStateType)
   | schemaUnknownAssignmentType (opid : OpId) (t : AssignmentType)
+  /-- Never emitted: `firstOpretOrTapret` is the only strategy a genesis can name. -/
+  | schemaUnknownSealClosingStrategy (opid : OpId) (s : SealClosingStrategy)
   | schemaGlobalStateOccurrences (opid : OpId) (t : GlobalStateType) (m : OccurrencesMismatch)
   | schemaGlobalStateLimit (opid : OpId) (t : GlobalStateType) (count max : Nat)
   | schemaNoMetadata (opid : OpId) (t : MetaType)
@@ -71,14 +75,20 @@ inductive Failure where
   | inputMapTransitionMismatch (b : BundleId) (opid : OpId) (o : Opout)
   | noPrevState (opid : OpId) (o : Opout)
   | sealNoPubWitness (b : BundleId) (t : Txid)
+  /-- rgb-consensus keeps the text of the verification error. -/
   | sealsInvalid (b : BundleId) (t : Txid) (e : SealVerifyError)
   | mpcInvalid (b : BundleId) (t : Txid) (e : Mpc.InvalidProof)
   | noDbcOutput (t : Txid)
   | invalidProofType (t : Txid) (m : DbcMethod)
   | stateTypeMismatch (opid : OpId) (t : AssignmentType) (expected found : StateType)
+  /-- Never emitted: `unsigned64Bit` is the only fungible type. -/
+  | fungibleTypeMismatch (opid : OpId) (t : AssignmentType) (expected found : FungibleType)
+  /-- The routine's error code; the message rgb-consensus adds is always none. -/
   | scriptFailure (opid : OpId) (errno : Option UInt8)
+  /-- Never emitted: evolving the contract state cannot fail. -/
   | contractStateFilled (opid : OpId)
   | missingScript (opid : OpId) (lib : String)
+  /-- Never emitted: the validator finds a library by the id it carries. -/
   | scriptIdMismatch (opid : OpId) (expected actual : String)
   /-- For downstream use; never emitted by consensus. -/
   | custom (s : String)
@@ -104,7 +114,7 @@ inductive ValidationError where
 /-- Validation settings (`ValidationConfig`). -/
 structure ValidationConfig where
   chainNet : ChainNet
-  /-- Witnesses mined above this height are reported as unsafe history. -/
+  /-- When set, witnesses mined above it or not mined are reported as unsafe history. -/
   safeHeight : Option Nat := none
   buildOpsDag : Bool := false
   deriving DecidableEq, Repr, Inhabited
@@ -131,6 +141,7 @@ structure PendingValidation where
   safeHeight : Option Nat
   /-- Witnesses by txid, in ascending txid order. -/
   witnesses : List (Txid × PendingWitness)
+  /-- Claims to confirm, as a set: no duplicates, in `Claim` order. -/
   pendingClaims : List Claim
   resolvedClaims : List Claim := []
   unsafeHistory : List (Nat × Txid) := []
@@ -417,7 +428,7 @@ def validateDeterministic (rules : SchemaRules) (c : ConsensusInput) (cfg : Vali
         st := { st with dag := st.dag.map (connectTransition · kt) }
     let ws := st.witnesses.mergeSort fun a b => compare a.1 b.1 != .gt
     return { opsDag := st.dag, chainNet := cfg.chainNet, safeHeight := cfg.safeHeight
-             witnesses := ws, pendingClaims := st.claims.eraseDups }
+             witnesses := ws, pendingClaims := (OrdSet.ofList st.claims).toList }
 
 /-! ## Phase 2 -/
 
@@ -469,6 +480,9 @@ def resolveAll (pv : PendingValidation) (r : Resolver) : Except ValidationError 
       let (ord, warning) ← resolveTask r pv.chainNet.layer1 txid w
       pv ← pv.recordWitness txid ord warning
   return pv
+
+/-- The claims still to confirm, in `Claim` order (`unresolved_claims`). -/
+def unresolvedClaims (pv : PendingValidation) : List Claim := pv.pendingClaims
 
 /-- Mark a claim confirmed (`resolve_claim`). -/
 def resolveClaim (pv : PendingValidation) (c : Claim) : Except ValidationError PendingValidation :=

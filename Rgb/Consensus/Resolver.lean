@@ -37,7 +37,9 @@ structure Resolver where
   getBlockHeader : Nat → Except WitnessResolverError BlockHeader := fun _ => .error .notSupported
   checkChainNet : ChainNet → Except WitnessResolverError Unit
 
-/-- A resolver backed by the simulated chain of network `net`. -/
+/-- A resolver backed by the simulated chain of network `net`. Like rgb-ops indexers, it
+compares chain hashes (`check_chain_net`), so it serves every chain net with `net`'s
+genesis block: signet and custom signet share one. -/
 def Chain.resolver (c : Chain) (net : ChainNet) : Resolver where
   resolveWitness t :=
     match c.findMined? t with
@@ -48,7 +50,7 @@ def Chain.resolver (c : Chain) (net : ChainNet) : Resolver where
   getBlockHeader h := match c.header? h with
     | some hd => .ok hd
     | none => .error (.resolverIssue none "no block at height")
-  checkChainNet n := if n == net then .ok () else .error .wrongChainNet
+  checkChainNet n := if n.chainHashName == net.chainHashName then .ok () else .error .wrongChainNet
 
 /-- Witnesses carried by a consignment resolve as tentative without asking the
 indexer, so an unbroadcast transfer can be validated (`AnyResolver`). -/
@@ -58,10 +60,11 @@ def Resolver.withConsignmentTxes (r : Resolver) (txes : List Tx) : Resolver :=
       | some tx => .ok (.resolved tx .tentative)
       | none => r.resolveWitness t }
 
-/-- A resolver that answers every witness as archived and accepts any chain
-(`DumbResolver`, used to validate a genesis-only contract). -/
+/-- The resolver rgb-lib validates genesis-only contracts with (`DumbResolver`): it accepts
+any chain and is never asked about a witness, where rgb-lib's answer is `unreachable!()`. The
+model answers that question with a resolver issue. -/
 def Resolver.dumb : Resolver where
-  resolveWitness _ := .ok (.resolved default .archived)
+  resolveWitness t := .error (.resolverIssue (some t) "DumbResolver resolves no witness")
   checkChainNet _ := .ok ()
 
 end Rgb

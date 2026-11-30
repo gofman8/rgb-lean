@@ -100,16 +100,18 @@ def semId : StrictValue → SemId
   | attachmentType _ _ => .attachmentType | bytes32 _ => .bytes32 | pubkey _ => .pubkey
   | signature _ => .signature | raw n _ => .other n
 
-/-- Every bound of the value's type holds (what strict decoding enforces). -/
+/-- Every bound of the value's type holds (what strict decoding enforces), and its strict
+encoding fits the `SmallBlob` of a state or metadata value: only terms and token data can
+pass `Bound.u16` bytes while their fields keep their bounds. -/
 def wellFormed : StrictValue → Bool
   | assetSpec v => v.valid
   | contractSpec v => v.valid
-  | contractTerms v => v.valid
+  | contractTerms v => v.valid && v.strictLen ≤ Bound.u16
   | details v => v.valid
   | name v => v.valid
   | ticker v => v.valid
   | unicodeTicker v => v.valid
-  | tokenData v => v.valid
+  | tokenData v => v.valid && v.strictLen ≤ Bound.u16
   | rejectListUrl v => v.valid
   | rejectListLocation v => v.valid
   | bridgeLocation (.evm c) => c.address.valid
@@ -117,8 +119,8 @@ def wellFormed : StrictValue → Bool
   | burnReason v => v.valid
   | article v => v.valid
   | attachmentType _ n => 1 ≤ n.length && n.length ≤ 20 && n.toList.all Charset.isAsciiPrintable
-  | burnMeta v => v.burnProofs.all ProofOfReserves.valid && v.burnProofs.length ≤ Bound.u16
-  | issueMeta v => v.reserves.all ProofOfReserves.valid && v.reserves.length ≤ Bound.u16
+  -- sets of a struct, which strict types refuse
+  | burnMeta _ | issueMeta _ => false
   | bytes32 b => b.length == 32
   | pubkey b => b.length == 33
   | signature b => b.length == 64

@@ -52,9 +52,17 @@ def contractOf (g : Genesis) : Consignment := { transfer := false, genesis := g 
 -- and against the schema it names
 #guard ((contractOf genesis).validate false cfaRules .dumb cfg)
   == .error (.invalidConsignment (.schemaMismatch nia.schemaId cfa.schemaId))
--- a contract consignment cannot carry bundles, and a transfer is not a contract
+-- a contract is not a transfer
 #guard ((contractOf genesis).validate true niaRules .dumb cfg)
   == .error (.invalidConsignment (.custom "invalid consignment type"))
+-- every operation's routine must be among the scripts of the rules
+#guard ((contractOf genesis).validate false { niaRules with scripts := [] } .dumb cfg)
+  == .error (.invalidConsignment (.missingScript genesis.id niaLib.id))
+-- an indexer serves every chain net with its genesis block: signet and custom signet share one
+def customSignet : Genesis := { genesis with chainNet := .bitcoinSignetCustom }
+#guard ((contractOf customSignet).validate false niaRules (chain.resolver .bitcoinSignet)
+  { chainNet := .bitcoinSignetCustom }) matches .ok _
+#guard ((chain.resolver .bitcoinSignetCustom).checkChainNet .bitcoinSignet) matches .ok ()
 
 /-! ## A transfer -/
 
@@ -87,6 +95,9 @@ def validateT (bundles : List WitnessBundle) (r : Resolver := resolver) (c : Val
 
 -- the transfer is valid, with the witness tentative
 #guard (validateT [wb1]).map (·.status.txOrdMap) == .ok [(wb1.tx.txid, .tentative)]
+-- a contract consignment carries no bundles
+#guard { contractOf genesis with bundles := [wb1] }.validate false niaRules .dumb cfg
+  == .error (.invalidConsignment (.custom "contract consignment must not contain bundles"))
 -- the receiver finds its allocation by its concealed seal
 #guard ((transferOf [wb1]).assignmentsTo [bobSeal.conceal] []).map (·.opout) == [⟨t1.id, osAsset, 0⟩]
 -- inputs must equal outputs (script error 0)
@@ -125,9 +136,39 @@ def voidT : Transition := { t1 with assignments := OrdMap.ofList [(osAsset, .dec
 def globT : Transition := { t1 with globals := OrdMap.ofList [(gsIssuedSupply, [⟨.amount 5⟩])] }
 #guard validateT [wbOf globT]
   == .error (.invalidConsignment (.schemaUnknownGlobalStateType globT.id gsIssuedSupply))
+-- a transition of another contract, or listed under another id, is refused
+def otherCid : ContractId := ⟨Digest.of "contract" ["other"]⟩
+def foreignT : Transition := { t1 with contractId := otherCid }
+def foreign : WitnessBundle := { wb1 with bundle.knownTransitions := [⟨foreignT.id, foreignT⟩] }
+#guard validateT [foreign] == .error (.invalidConsignment (.contractMismatch foreignT.id otherCid))
+def misnamed : WitnessBundle :=
+  let kts := wb1.bundle.knownTransitions.map ({ · with opid := t1b.id })
+  { wb1 with bundle.knownTransitions := kts }
+#guard validateT [misnamed] == .error (.invalidConsignment (.transitionIdMismatch t1b.id t1.id))
+-- the bundle's input map must give each input to the transition that spends it
+def remapped : WitnessBundle :=
+  { wb1 with bundle.inputMap := wb1.bundle.inputMap.insert spendGenesis t1b.id }
+#guard validateT [remapped] == .error (.invalidConsignment
+  (.inputMapTransitionMismatch remapped.bundle.bundleId t1.id spendGenesis))
+-- the witness needs an output to carry the commitment
+def noDbc : WitnessBundle := { wb1 with tx := mkTx [utxoA] [⟨9000, .p2wpkh "issuer"⟩] }
+#guard validateT [noDbc] == .error (.invalidConsignment (.noDbcOutput noDbc.tx.txid))
 -- a witness the resolver cannot find makes the consignment invalid
 #guard validateT [wb1] (chain.resolver .bitcoinRegtest)
   == .error (.invalidConsignment (.sealNoPubWitness wb1.bundle.bundleId wb1.tx.txid))
+-- so does an archived one; a resolver answering with another transaction fails
+def answering (tx : Tx) (ord : WitnessOrd) : Resolver :=
+  { resolver with resolveWitness := fun _ => .ok (.resolved tx ord) }
+#guard validateT [wb1] (answering wb1.tx .archived)
+  == .error (.invalidConsignment (.sealNoPubWitness wb1.bundle.bundleId wb1.tx.txid))
+#guard validateT [wb1] (answering noDbc.tx .tentative)
+  == .error (.resolverError (.idMismatch noDbc.tx.txid wb1.tx.txid))
+-- the dumb resolver serves contracts only: it resolves no witness
+#guard validateT [wb1] .dumb == .error (.resolverError
+  (.resolverIssue (some wb1.tx.txid) "DumbResolver resolves no witness"))
+-- a claim that validation never asked about cannot be confirmed
+#guard (((transferOf [wb1]).validateDeterministic true niaRules cfg).bind
+    (·.resolveClaim (.lock t1.id wb1.tx.txid 600 1))).map (fun _ => ()) == .error .unknownClaim
 -- a resolver on another network is refused
 #guard validateT [wb1] ((chain.resolver .bitcoinMainnet).withConsignmentTxes [wb1.tx])
   == .error (.resolverError .wrongChainNet)
@@ -147,5 +188,38 @@ def mined : Chain := ((chain.broadcast wb1.tx).toOption.getD chain).mine
 def wbSpv : WitnessBundle := { wb1 with spvProof := mined.spvProof? wb1.tx.txid }
 #guard (validateT [wbSpv] (mined.resolver .bitcoinRegtest)).map (·.status.txOrdMap)
   == .ok [(wb1.tx.txid, .mined ⟨3, 1700001200⟩)]
+-- a proof against another block is only a warning: the indexer gives the position
+def wbBadSpv : WitnessBundle :=
+  { wb1 with spvProof := wbSpv.spvProof.map ({ · with blockHeight := 2 }) }
+#guard (validateT [wbBadSpv] (mined.resolver .bitcoinRegtest)).map
+    (fun v => (v.status.txOrdMap, v.status.warnings))
+  == .ok ([(wb1.tx.txid, .mined ⟨3, 1700001200⟩)],
+      [.invalidSpvProof wb1.bundle.bundleId wb1.tx.txid])
+
+/-! ## Strict values -/
+
+def png : MediaType := ⟨"image", some "png", none⟩
+def att (n : Nat) : Attachment := ⟨png, List.replicate n 7⟩
+def termsOf (n : Nat) : StrictValue := .contractTerms ⟨⟨String.ofList (List.replicate n 'a')⟩, none⟩
+
+-- a value must fit the 65 535-byte blob it is stored in: terms take a 2-byte text length and
+-- an option tag besides the text
+#guard (termsOf 65532).conforms .contractTerms && !(termsOf 65533).conforms .contractTerms
+def bigTerms : Genesis :=
+  { genesis with globals := genesis.globals.insert gsTerms [⟨termsOf 65533⟩] }
+#guard (contractOf bigTerms).validate false niaRules .dumb cfg
+  == .error (.invalidConsignment (.schemaInvalidGlobalValue bigTerms.id gsTerms .contractTerms))
+-- token data: a full preview leaves no room for the rest
+def token (t : TokenData) : Bool := (StrictValue.tokenData t).conforms .tokenData
+#guard !token { index := ⟨0⟩, preview := some ⟨png, List.replicate 65535 0⟩ }
+-- attachments in ascending key order, each with a 32-byte digest
+#guard token { index := ⟨0⟩, attachments := [(0, att 32), (1, att 32)] }
+#guard [[(1, att 32), (0, att 32)], [(0, att 32), (0, att 32)], [(0, att 31)]].all fun l =>
+  !token { index := ⟨0⟩, attachments := l }
+-- a set of reserve proofs never decodes, even an empty one
+#guard !(StrictValue.burnMeta ⟨[]⟩).conforms .burnMeta
+#guard !(StrictValue.issueMeta ⟨[]⟩).conforms .issueMeta
+-- a name with a control character does not decode
+#guard !(StrictValue.name ⟨"Te\tther"⟩).conforms .name
 
 end Rgb.Examples.NiaValidation

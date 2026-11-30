@@ -50,10 +50,10 @@ layer keys assets by these texts.
 | Seals | `Consensus.Seal` | genesis and graph seals, witness-output seals, concealment, seal closing |
 | Operations | `Consensus.Ids`, `Consensus.Operation`, `Consensus.Bundle` | genesis, transitions, assignments, global state, metadata, operation ids, transition bundles |
 | Schemas | `Consensus.Schema`, `Consensus.Occurrences`, `Schemas.Numbers`, `Schemas.Standard` | schema structure, occurrences; NIA, CFA, UDA, IFA, BFA and PFA with their AluVM scripts written out instruction by instruction |
-| VM | `Consensus.Vm` | an interpreter of the RGB opcodes (`svs`, `sas`, `sps`, `ldg`, `ldc`, `ldm`, `vts`, `plc`, ...) and the AluVM base instructions the scripts use; error codes from `a8[0]`; bridge lock claims |
+| VM | `Consensus.Vm` | an interpreter of the RGB opcodes (`svs`, `sas`, `sps`, `ldg`, `ldc`, `ldm`, `vts`, `plc`, ...) and the AluVM base instructions the scripts use; error codes from `a8[0]`; the jump counter that bounds a run; bridge lock claims |
 | Commitments | `Commit.Mpc`, `Commit.Dbc` | multi-protocol commitment trees, proofs and the merkle blocks witnesses keep; opret and tapret commitments; anchors; SPV proofs |
-| Validation | `Consensus.Validation`, `Consensus.Resolver` | both validation phases with every failure and warning; witness resolvers |
-| Standard types | `Stl.Types`, `Stl.Value` | ticker, name, details, precision, terms, token data, EVM and bridge types, with their bounds |
+| Validation | `Consensus.Validation`, `Consensus.Resolver` | both validation phases with every failure and warning (those that never arise are marked); witness resolvers |
+| Standard types | `Stl.Types`, `Stl.Value` | ticker, name, details, precision, terms, token data, EVM and bridge types, with their bounds, strict-encoded sizes and the errors of building them from text |
 | Containers and stash | `Ops.State`, `Ops.Consignment`, `Ops.Psbt`, `Ops.Witness`, `Ops.Stock` | consignments, fascia; RGB data in a PSBT (transitions, consumer maps, opret host) and its commit; the stash: import, acceptance, composition, visibility, reorg (in)validation |
 | Invoices | `Invoice.Amount`, `Invoice.Invoice` | amounts in fast32 text, coin amounts, allocations; the `rgb:` invoice URI with its parser (every error, in the library's order), printer and builder; rgb-lib's invoice layer: invoice data, the assignment each schema accepts, recipient ids, transport endpoints |
 | Wallet | `Lib.*` | rgb-lib: constants, enums, all 166 errors, objects, database, wallet state, balances, UTXO slots, vanilla operations, issuance of the five schemas, receive, send, refresh, out-of-band exchange, fail and delete, inflate, burn, link, BFA mints (begin, end, received mints waiting for their bridge locks), reject lists, the transfer status machine |
@@ -70,10 +70,11 @@ the modules that state each bound.
 |---|---|---|
 | inputs of a transition, assignments of a type, bundle input map, known transitions | 1 to 65 535 | `Consensus.Operation`, `Consensus.Bundle` |
 | global state types / metadata types of an operation | at most 255 | `Consensus.Operation` |
-| values of a global type in one operation | 1 to 65 535 (the schema may allow fewer) | `Consensus.Validation` |
-| a structured value, a metadata value | at most 65 535 bytes | `Consensus.Operation` |
+| values of a global type in one operation | 1 to 65 535; the schema's occurrences and maximum may allow fewer | `Consensus.Operation`, `Consensus.Validation` |
+| a structured value, a metadata value | at most 65 535 bytes, strict-encoded | `Consensus.Operation`, `Stl.Value` |
 | issuer identity | 1 to 4 096 printable ASCII chars | `Consensus.Operation` |
 | fungible amounts | `u64`, every output at least 1 | `Consensus.Vm` |
+| jumps of a validation routine | at most 65 535 | `Consensus.Vm` |
 | MPC tree depth / cofactor attempts per depth | 0 to 31, built from 3 by default / 500 | `Commit.Mpc` |
 | ticker / unicode ticker (BFA) / name / details | 1–8 / 1–8 chars / 1–40 / 1–255 bytes | `Stl.Types` |
 | precision / attachments of a token / reject list URL | 0–18 / at most 20 / 1–8 000 | `Stl.Types` |
@@ -99,9 +100,12 @@ the modules that state each bound.
   type numbers as text, signatures.
 - `Commitments`: MPC trees for five contracts and their merkle blocks, opret and
   tapret (partners on either side), SPV proofs.
-- `Validation`: an NIA transfer and every way consensus refuses one.
+- `Validation`: an NIA contract and transfer; refusals by its script, schema, contract,
+  operation id, inputs, seals and commitments, consignment type, chain network and
+  resolver; unknown claims; safe height and SPV proofs; strict values that do not decode.
 - `Schemas`: IFA inflation, burn and link; UDA fractions; BFA mints and their
-  bridge claims; PFA signatures; script offsets as in rgb-schemas; schema ids.
+  bridge claims, confirmed in `Claim` order; PFA signatures; script offsets as in
+  rgb-schemas; schema ids; the VM's entries, jumps, jump counter and `extr`.
 - `Stock`: stashes through a transfer and a reorganisation; seal witnesses that
   do not merge; the SPV proofs a stash stores, keeps or drops; stored and
   composed bundle order.
@@ -142,7 +146,7 @@ the modules that state each bound.
 - `NoWallet`: mint lock statuses, claims on the wrong chain, safe heights,
   reject-listed outputs from URL and EVM lists, BFA mints with a confirmed,
   pending or expired lock, inspection (a fascia without its entropy, type
-  numbers, linked contracts), SPV proof filling.
+  numbers, linked contracts, media digests), SPV proof filling.
 
 ## Theorems (`Rgb/Properties`, `Rgb/Lib/StateMachine`)
 
@@ -170,7 +174,13 @@ the modules that state each bound.
   external address gets the P2WPKH limit.
 - Bounds that RGB applies only when decoding are not checked: an MPC proof path
   of at most 31 hashes, a `u16` cofactor and a `u32` position; an SPV proof path
-  of at most 32 hashes, a block height of at least 1 and a `u32` position.
+  of at most 32 hashes, a block height of at least 1 and a `u32` position; at least
+  one value of each global type an operation names.
+- The VM runs the instructions the standard scripts use (no `routine` or `call`); an
+  entry or a jump into the middle of an instruction fails, where AluVM decodes from
+  that byte.
+- An issuance whose name or reject list URL holds an ASCII control character returns an
+  `internal` error where rgb-lib's contract builder panics.
 - A send spends all state of the asset on its selected UTXOs.
 - A received witness counts as a donation when it is already on chain.
 - A proxy answers every call at once; a call to a URL where no proxy answers

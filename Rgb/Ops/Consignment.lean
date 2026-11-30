@@ -177,14 +177,15 @@ def Consignment.validate (c : Consignment) (expectTransfer : Bool) (rules : Sche
   return ⟨c, pv.finalize⟩
 
 /-- Validation that also confirms claims with a claim checker (the two-phase API
-with `resolve_all_claims`): an unconfirmed claim is refused with its operation. -/
+with `resolve_all_claims`): claims go in `Claim` order, and the first unconfirmed one is
+refused with its operation. -/
 def Consignment.validateWithClaims (c : Consignment) (expectTransfer : Bool) (rules : SchemaRules)
     (r : Resolver) (cfg : ValidationConfig) (confirmed : Claim → Bool) :
     Except (ValidationError ⊕ OpId) ValidConsignment := do
   let pv ← (c.validateDeterministic expectTransfer rules cfg).mapError Sum.inl
   let pv ← (pv.resolveAll r).mapError Sum.inl
   let mut pv := pv
-  for cl in pv.pendingClaims do
+  for cl in pv.unresolvedClaims do
     if !confirmed cl then throw (Sum.inr cl.opid)
     pv ← (pv.resolveClaim cl).mapError Sum.inl
   return ⟨c, pv.finalize⟩

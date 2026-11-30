@@ -496,7 +496,7 @@ def processReceived (w : Wallet) (b : DbBatchTransfer) (file : Payload) (mode : 
     | .error (.invalidConsignment _) => return ← refuse false
     | .error e => throw (.consignmentValidationFailed (reprStr e))
   -- `pending_claims`: claims need a schema with mints, and live on the chain of its bridge
-  let claims := NoWallet.unresolvedClaims pv
+  let claims := pv.unresolvedClaims
   if !claims.isEmpty && !schema.supportsMint then return ← refuse false
   let bridge ← if claims.isEmpty then pure none else
     match NoWallet.bridgeLocation c.genesis with

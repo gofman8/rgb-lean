@@ -10,11 +10,14 @@ use, with their exact semantics:
 * registers `a8`, `a16`, `a32`, `a64` hold numbers or nothing, `s16` holds bytes;
   every register starts empty and the status flag `st0` starts true;
 * RGB opcodes that fail stop the VM at once with `st0 = false`;
+* every taken jump counts in `cy0`, and the jump past `u16::MAX` fails: validation sets no
+  complexity limit, so this is the only bound on a run;
 * the routine's result is `st0`, and its error code is whatever `a8[0]` holds at
   the end (`ScriptFailure(opid, a8[0], None)`).
 
 Code addresses are byte offsets, computed from each instruction's encoded size,
-so the routines below keep the entry offsets and jump targets of `rgb-schemas`.
+so the routines in `Rgb.Schemas.Standard` keep the entry offsets and jump targets of
+`rgb-schemas`.
 -/
 
 namespace Rgb
@@ -136,7 +139,8 @@ inductive Instr where
   | addUc (b : Bank) (s d : Nat)
   /-- `sub.uc aN[s],aN[d]`: `aN[d] := aN[s] - aN[d]`, checked. -/
   | subUc (b : Bank) (s d : Nat)
-  /-- `extr s16[k],aN[d],a16[o]`: read a little-endian number at offset `a16[o]`. -/
+  /-- `extr s16[k],aN[d],a16[o]`: read a little-endian number at offset `a16[o]`; a read
+  past the end keeps the bytes it has and clears `st0`, a complete one leaves `st0`. -/
   | extr (k : Nat) (b : Bank) (d o : Nat)
   /-- `cnp t,a16[r]`: number of inputs of type `t`. -/
   | cnp (t : AssignmentType) (r : Nat)
@@ -202,6 +206,9 @@ structure VmState where
   a64 : Nat → Option Nat := fun _ => none
   s16 : Nat → Option Bytes := fun _ => none
   st0 : Bool := true
+  /-- Taken jumps (`cy0`, a `u16`); AluVM counts calls here too, which no modelled
+  instruction makes. -/
+  cy0 : Nat := 0
   claims : List Claim := []
 
 namespace VmState
@@ -228,6 +235,10 @@ inductive Step where
 
 /-- Fail: `st0 := false` and halt. -/
 def VmState.halt (s : VmState) : Step := .stop { s with st0 := false }
+
+/-- Take a jump (`CoreRegs::jmp`): count it in `cy0`; the jump past `u16::MAX` fails. -/
+def VmState.takeJump (s : VmState) (off : Nat) : Step :=
+  if s.cy0 < Bound.u16 then .jump { s with cy0 := s.cy0 + 1 } off else s.halt
 
 /-- Checked sum of `u64` values. -/
 def sumU64 (l : List Nat) : Option Nat :=
@@ -264,8 +275,8 @@ def exec (ctx : VmContext) (s : VmState) : Instr → Step
   | .put b i v => if v < 2 ^ b.bits then .next (s.set b i (some v)) else .next { s with st0 := false }
   | .test => if s.st0 then .next s else s.halt
   | .ret => .stop s
-  | .jmp off => .jump s off
-  | .jif off => if s.st0 then .jump s off else .next s
+  | .jmp off => s.takeJump off
+  | .jif off => if s.st0 then s.takeJump off else .next s
   | .ifz b i => .next { s with st0 := s.get b i == some 0 }
   | .inv => .next { s with st0 := !s.st0 }
   | .eqn b i j => .next { s with st0 := match s.get b i, s.get b j with
@@ -289,7 +300,7 @@ def exec (ctx : VmContext) (s : VmState) : Instr → Step
       if off ≥ bytes.length then .next { (s.set b d none) with st0 := false }
       else
         let v := Bytes.leValue ((bytes.drop off).take w)
-        .next { (s.set b d (some v)) with st0 := off + w ≤ bytes.length }
+        .next { (s.set b d (some v)) with st0 := s.st0 && off + w ≤ bytes.length }
     | _, _ => .next { (s.set b d none) with st0 := false }
   | .cnp t r => .next (s.set .a16 r (some (ctx.prev t).length))
   | .cns t r => .next (s.set .a16 r (some (ctx.ownStates t).length))
@@ -368,24 +379,29 @@ structure VmResult where
   claims : List Claim
   deriving DecidableEq, Repr, Inhabited
 
-/-- Run a library from a byte offset. Running off the end acts as `ret`; a jump
-to an offset that is not an instruction boundary fails. -/
+/-- Run a library from a byte offset (`exec_with_id`). An entry or a jump at or past the end
+of the code fails; running off the end acts as `ret`. An entry or a jump inside an instruction
+fails too, where AluVM decodes from that byte. -/
 def Lib.run (lib : Lib) (entry : Nat) (ctx : VmContext) (init : VmState := {}) : VmResult :=
   let offs := lib.offsets
+  let len := lib.byteLen
   let finish (s : VmState) : VmResult := ⟨s.st0, (s.a8 0).map Nat.toUInt8, s.claims⟩
+  let fail (s : VmState) : VmResult := finish { s with st0 := false }
   let rec go (fuel pc : Nat) (s : VmState) : VmResult :=
     match fuel with
-    | 0 => finish { s with st0 := false }
+    | 0 => fail s
     | fuel + 1 =>
-      if pc ≥ lib.byteLen then finish s
+      if pc ≥ len then finish s
       else match offs.idxOf? pc with
-        | none => finish { s with st0 := false }
+        | none => fail s
         | some i => match lib.code[i]? with
           | none => finish s
           | some instr => match exec ctx s instr with
             | .next s' => go fuel (pc + instr.size) s'
-            | .jump s' off => go fuel off s'
+            | .jump s' off => if off ≥ len then fail s' else go fuel off s'
             | .stop s' => finish s'
-  go (4 * lib.code.length + 4) entry init
+  -- between two jumps a run executes each instruction at most once, and `cy0` allows at most
+  -- `u16::MAX` jumps: this fuel never ends a run
+  if entry ≥ len then fail init else go ((Bound.u16 + 1) * (lib.code.length + 1)) entry init
 
 end Rgb

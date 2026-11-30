@@ -37,16 +37,34 @@ def ofBytes (b : List UInt8) : String := String.join (b.map ofByte)
 def toNat? (s : String) : Option Nat :=
   if s.isEmpty then none else s.toList.foldlM (fun acc c => (digitValue? c).map (acc * 16 + ·)) 0
 
-/-- Bytes of hex text of either case (`hex::decode`); none for an odd length or a character
-that is not a hex digit. -/
-def toBytes? (s : String) : Option (List UInt8) := go s.toList
+/-- Rust's `{:?}` text of a character below U+0100, quotes included: escapes for NUL, tab,
+CR, LF, backslash and quote, `\u{..}` for the characters Rust does not print. -/
+def debugChar (c : Char) : String :=
+  let n := c.toNat
+  let body :=
+    if n == 0 then "\\0" else if c == '\t' then "\\t" else if c == '\r' then "\\r"
+    else if c == '\n' then "\\n" else if c == '\\' then "\\\\" else if c == '\'' then "\\'"
+    else if n < 0x20 || (0x7F ≤ n && n ≤ 0xA0) || n == 0xAD then
+      "\\u{" ++ String.ofList (Nat.toDigits 16 n) ++ "}"
+    else c.toString
+  "'" ++ body ++ "'"
+
+/-- Bytes of hex text of either case (`hex::decode` on the UTF-8 bytes): an odd byte count, then
+the first byte that is not a hex digit (read as a character), fail with `FromHexError`'s text. -/
+def decode (s : String) : Except String (List UInt8) := do
+  let bs := s.toUTF8.toList
+  if bs.length % 2 != 0 then throw "Odd number of digits"
+  let ds ← bs.zipIdx.mapM fun (b, i) =>
+    match digitValue? (Char.ofNat b.toNat) with
+    | some d => pure d
+    | none => throw s!"Invalid character {debugChar (Char.ofNat b.toNat)} at position {i}"
+  return pairs ds
 where
-  go : List Char → Option (List UInt8)
-    | [] => some []
-    | [_] => none
-    | h :: l :: rest => do
-      let hi ← digitValue? h
-      let lo ← digitValue? l
-      return (16 * hi + lo).toUInt8 :: (← go rest)
+  pairs : List Nat → List UInt8
+    | h :: l :: rest => (16 * h + l).toUInt8 :: pairs rest
+    | _ => []
+
+/-- Bytes of hex text of either case; none where `decode` fails. -/
+def toBytes? (s : String) : Option (List UInt8) := (decode s).toOption
 
 end Rgb.Hex

@@ -18,19 +18,34 @@ def isAlphaNum (c : Char) : Bool := isAlpha c || isDigit c
 def isAlphaSmall (c : Char) : Bool := 'a' ≤ c && c ≤ 'z'
 /-- ASCII printable: space (0x20) to tilde (0x7E). -/
 def isAsciiPrintable (c : Char) : Bool := 0x20 ≤ c.toNat && c.toNat ≤ 0x7E
+/-- Any ASCII character (0x00 to 0x7F): what `AsciiPrintable` accepts when a string is built
+from text; strict decoding accepts `isAsciiPrintable` only. -/
+def isAscii (c : Char) : Bool := c.toNat < 0x80
 /-- Characters allowed after the first one in a media type name (`MimeChar`). -/
 def isMimeChar (c : Char) : Bool :=
   isAlphaSmall c || isDigit c || "!#$&-^_.+".toList.contains c
 end Charset
 
-/-- `RString<First, Rest, MIN, MAX>`: first char class, rest char class, length bounds
-in characters. -/
+/-- Text of the `InvalidRString` length error (`Confinement`). -/
+def invalidLength : String := "string has invalid length."
+
+/-- `RString::try_from` on text: the first character, the others, then the length, each
+failing with the text of `InvalidRString`. The classes are ASCII-only, so the position of a
+character that fails is also its byte position. -/
+def rstringCheck (first rest : Char → Bool) (min max : Nat) (s : String) : Except String Unit :=
+  match s.toList with
+  | [] => if min == 0 then .ok () else .error "must contain at least one character."
+  | c :: cs =>
+    if !first c then .error s!"string '{s}' must not start with character '{c}'."
+    else match (cs.zipIdx 1).find? (!rest ·.1) with
+      | some (ch, i) => .error s!"string '{s}' contains invalid character '{ch}' at position {i}."
+      | none =>
+        if min ≤ cs.length + 1 && cs.length + 1 ≤ max then .ok () else .error invalidLength
+
+/-- `RString<First, Rest, MIN, MAX>` as strict decoding checks it: character classes and
+length bounds in characters. -/
 def rstringValid (first rest : Char → Bool) (min max : Nat) (s : String) : Bool :=
-  let cs := s.toList
-  min ≤ cs.length && cs.length ≤ max &&
-    match cs with
-    | [] => true
-    | c :: tail => first c && tail.all rest
+  (rstringCheck first rest min max s).toBool
 
 /-- UTF-8 length in bytes (Rust `String::len`). -/
 def utf8Len (s : String) : Nat := s.utf8ByteSize
@@ -40,7 +55,11 @@ structure Ticker where
   s : String
   deriving DecidableEq, Hashable, Repr, Inhabited
 
-def Ticker.valid (t : Ticker) : Bool := rstringValid Charset.isAlpha Charset.isAlphaNum 1 8 t.s
+/-- `Ticker::try_from` on text; decoding applies the same rules. -/
+def Ticker.check (s : String) : Except String Unit :=
+  rstringCheck Charset.isAlpha Charset.isAlphaNum 1 8 s
+
+def Ticker.valid (t : Ticker) : Bool := (Ticker.check t.s).toBool
 /-- Tickers are equal when their upper-case forms are equal. -/
 def Ticker.sameAs (a b : Ticker) : Bool := a.s.toUpper == b.s.toUpper
 
@@ -66,12 +85,21 @@ structure Name where
 def Name.valid (n : Name) : Bool :=
   rstringValid Charset.isAsciiPrintable Charset.isAsciiPrintable 1 40 n.s
 
+/-- `Name::try_from` on text: any ASCII character passes, so a control character passes here
+and fails decoding (`Name.valid`). -/
+def Name.check (s : String) : Except String Unit :=
+  rstringCheck Charset.isAscii Charset.isAscii 1 40 s
+
 /-- Free text details: any Unicode, 1 to 255 UTF-8 bytes (`NonEmptyString<U8>`). -/
 structure Details where
   s : String
   deriving DecidableEq, Hashable, Repr, Inhabited
 
 def Details.valid (d : Details) : Bool := 1 ≤ utf8Len d.s && utf8Len d.s ≤ Bound.u8
+
+/-- `Details::from_str`: only the length can fail. -/
+def Details.check (s : String) : Except String Unit :=
+  if (Details.mk s).valid then .ok () else .error invalidLength
 
 /-- Decimal precision of an amount: 10^n atoms make one unit, n = 0..18. -/
 inductive Precision where
@@ -116,13 +144,13 @@ def MediaType.regNameValid (s : String) : Bool :=
 def MediaType.valid (m : MediaType) : Bool :=
   regNameValid m.ty && (m.subtype.map regNameValid).getD true && (m.charset.map regNameValid).getD true
 
-/-- Off-chain file referenced by its 32-byte digest. -/
+/-- Off-chain file referenced by its 32-byte digest (`Bytes32`). -/
 structure Attachment where
   ty : MediaType
-  digest : String
+  digest : Bytes
   deriving DecidableEq, Hashable, Repr, Inhabited
 
-def Attachment.valid (a : Attachment) : Bool := a.ty.valid
+def Attachment.valid (a : Attachment) : Bool := a.ty.valid && a.digest.length == 32
 
 /-- Contract terms: the Ricardian text and an optional attached file. -/
 structure ContractTerms where
@@ -176,7 +204,8 @@ structure TokenIndex where
   v : UInt32
   deriving DecidableEq, Hashable, Repr, Inhabited
 
-/-- Data of one non-fungible token (UDA): up to 20 attachments keyed by `u8`. -/
+/-- Data of one non-fungible token (UDA): up to 20 attachments keyed by `u8`, in key order
+(a `BTreeMap`). -/
 structure TokenData where
   index : TokenIndex
   ticker : Option Ticker := none
@@ -188,11 +217,16 @@ structure TokenData where
   reserves : Option ProofOfReserves := none
   deriving DecidableEq, Hashable, Repr, Inhabited
 
+/-- Keys in strictly ascending order, as decoding a map requires. -/
+def keysAscending : List UInt8 → Bool
+  | a :: b :: rest => a < b && keysAscending (b :: rest)
+  | _ => true
+
 def TokenData.valid (t : TokenData) : Bool :=
   (t.ticker.map Ticker.valid).getD true && (t.name.map Name.valid).getD true &&
   (t.details.map Details.valid).getD true && (t.preview.map EmbeddedMedia.valid).getD true &&
   (t.media.map Attachment.valid).getD true && t.attachments.length ≤ 20 &&
-  (t.attachments.map (·.1)).eraseDups.length == t.attachments.length &&
+  keysAscending (t.attachments.map (·.1)) &&
   t.attachments.all (·.2.valid) && (t.reserves.map ProofOfReserves.valid).getD true
 
 /-- URL of a reject list: ASCII printable, 1 to 8000 chars. -/
@@ -202,6 +236,10 @@ structure RejectListUrl where
 
 def RejectListUrl.valid (u : RejectListUrl) : Bool :=
   rstringValid Charset.isAsciiPrintable Charset.isAsciiPrintable 1 8000 u.s
+
+/-- `RejectListUrl::try_from` on text: as `Name.check`, a control character passes here. -/
+def RejectListUrl.check (s : String) : Except String Unit :=
+  rstringCheck Charset.isAscii Charset.isAscii 1 8000 s
 
 /-- 20-byte EVM account or contract address. -/
 structure EvmAddress where
@@ -243,15 +281,57 @@ structure BurnReason where
 
 def BurnReason.valid (r : BurnReason) : Bool := r.bytes.length == 32
 
-/-- Proofs attached to a burn. -/
+/-- Proofs attached to a burn (`SmallOrdSet<ProofOfReserves>`). No value decodes: strict
+types refuse a struct as a set element (`is_valid_collection_key`), even in an empty set. -/
 structure BurnMeta where
   burnProofs : List ProofOfReserves
   deriving DecidableEq, Hashable, Repr, Inhabited
 
-/-- Reserves attached to an issuance. -/
+/-- Reserves attached to an issuance; as `BurnMeta`, no value decodes. -/
 structure IssueMeta where
   reserves : List ProofOfReserves
   deriving DecidableEq, Hashable, Repr, Inhabited
+
+/-! ## Strict-encoded sizes -/
+
+namespace StrictLen
+/-- A string or blob: a length prefix as wide as its maximum needs (`write_raw_len`), then
+its bytes. -/
+def prefixed (max len : Nat) : Nat :=
+  (if max ≤ Bound.u8 then 1 else if max ≤ Bound.u16 then 2 else if max ≤ Bound.u24 then 3
+   else if max ≤ Bound.u32 then 4 else 8) + len
+/-- An optional value: a tag byte, then the value. -/
+def opt {α : Type} (f : α → Nat) : Option α → Nat
+  | none => 1
+  | some a => 1 + f a
+/-- A string of at most 255 bytes (`Tiny*`). -/
+def tiny (s : String) : Nat := prefixed Bound.u8 (utf8Len s)
+end StrictLen
+
+section
+open StrictLen
+
+def MediaType.strictLen (m : MediaType) : Nat := tiny m.ty + opt tiny m.subtype + opt tiny m.charset
+
+def Attachment.strictLen (a : Attachment) : Nat := a.ty.strictLen + 32
+
+def ContractTerms.strictLen (t : ContractTerms) : Nat :=
+  prefixed Bound.u16 (utf8Len t.text.text) + opt Attachment.strictLen t.media
+
+def EmbeddedMedia.strictLen (m : EmbeddedMedia) : Nat :=
+  m.ty.strictLen + prefixed Bound.u16 m.data.length
+
+/-- The outpoint takes 36 bytes: txid and `u32` vout. -/
+def ProofOfReserves.strictLen (p : ProofOfReserves) : Nat :=
+  36 + prefixed Bound.u16 p.proof.length
+
+/-- The attachment map takes a count byte, then a key byte and an attachment per entry. -/
+def TokenData.strictLen (t : TokenData) : Nat :=
+  4 + opt (tiny ·.s) t.ticker + opt (tiny ·.s) t.name + opt (tiny ·.s) t.details
+    + opt EmbeddedMedia.strictLen t.preview + opt Attachment.strictLen t.media
+    + 1 + (t.attachments.map (1 + ·.2.strictLen)).sum + opt ProofOfReserves.strictLen t.reserves
+
+end
 
 /-! ## Encodings: a value commits to each of its fields -/
 

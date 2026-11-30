@@ -199,10 +199,6 @@ inductive ClaimResolution where
 def customResolver (r : ClaimResolver) : ClaimResolver :=
   { r with isConfirmed := fun ex loc c => (r.isConfirmed ex loc c).map fun (ok, _) => (ok, ex) }
 
-/-- The claims still to confirm, in `Claim` order (`unresolved_claims`). -/
-def unresolvedClaims (pv : PendingValidation) : List Claim :=
-  pv.pendingClaims.mergeSort fun a b => compare a b != .gt
-
 /-- `resolve_claims`: confirm each claim in order. A mint the resolver found expired stops at
 once with `mintLockExpired`; the opids of the other unconfirmed claims are returned. -/
 def resolveClaims (pv : PendingValidation) (r : CheckedClaimResolver) (claims : List Claim) :
@@ -228,7 +224,7 @@ with `mintLockNotFound`. -/
 def validateWithClaims (c : Consignment) (expectTransfer : Bool) (schema : AssetSchema)
     (claims : ClaimResolution) (cfg : ValidationConfig) : Except Error PendingValidation := do
   let pv ← (c.validateDeterministic expectTransfer schema.rules cfg).mapError validationError
-  let pending := unresolvedClaims pv
+  let pending := pv.unresolvedClaims
   if pending.isEmpty then return pv
   if !schema.supportsMint then
     throw (.consignmentValidationFailed s!"{schema.name} schema does not support claims")
@@ -796,9 +792,10 @@ def requireGlobal {α : Type} (ctx : String) (g : Genesis) (t : GlobalStateType)
   | some a => pure a
   | none => throw (.rgbInspection s!"{ctx}: missing {t} global")
 
-/-- A media file as inspection shows it: the digest and `type/subtype` (`*` when absent). -/
+/-- A media file as inspection shows it: the digest in hex and `type/subtype` (`*` when
+absent). -/
 def mediaInfo (a : Attachment) : RgbMediaInfo :=
-  ⟨a.digest, a.ty.ty ++ "/" ++ a.ty.subtype.getD "*"⟩
+  ⟨Hex.ofBytes a.digest, a.ty.ty ++ "/" ++ a.ty.subtype.getD "*"⟩
 
 /-- An EVM contract as inspection shows it. -/
 def evmContractInfo (c : EvmContract) : RgbEvmContractInfo :=
@@ -854,8 +851,8 @@ def genesisInfo (cid : ContractId) (schema : AssetSchema) (g : Genesis) :
   let mut media := terms.media.toList.map mediaInfo
   if schema == .uda then
     let token ← requireGlobal ctx g Schemas.gsTokens (fun | .tokenData t => some t | _ => none)
-    let attachments := token.attachments.mergeSort fun a b => a.1 ≤ b.1
-    media := media ++ token.media.toList.map mediaInfo ++ attachments.map (mediaInfo ·.2)
+    -- a decoded token keeps its attachments in key order
+    media := media ++ token.media.toList.map mediaInfo ++ token.attachments.map (mediaInfo ·.2)
   let outputs ← outputsInfo ctx (some schema) (Operation.genesis g).assignments g.chainNet none
     (some false)
   return { chainNet := g.chainNet.prefix_, timestamp := g.timestamp, issuer := g.issuer.s, name

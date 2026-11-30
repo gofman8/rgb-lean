@@ -272,9 +272,9 @@ def burn (w : Wallet) (world : World) (o : Online) (assetId : String) (amount : 
   let r ← match reason with
     | none => pure none
     | some h =>
-      match Hex.toBytes? h with
-      | none => throw (.invalidBurnReason s!"not a hex string: {h}")
-      | some b =>
+      match Hex.decode h with
+      | .error e => throw (.invalidBurnReason s!"not a hex string: {e}")
+      | .ok b =>
         if b.length != 32 then throw (.invalidBurnReason s!"expected 32 bytes, got {b.length}")
         else pure (some b)
   checkFeeRate feeRate

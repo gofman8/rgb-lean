@@ -170,6 +170,22 @@ def mintClaim : Claim := .lock (mint 500 500).id mintW.tx.txid 500 1000
 -- an unconfirmed lock refuses it, naming the mint
 #guard (bfaTransfer.validateWithClaims true bfaRules bfaResolver cfg (fun _ => false))
   matches .error (.inr _)
+
+/-- A mint of 500 spending mint right `no`, in a witness of its own. -/
+def mintOf (no : UInt16) : Transition := { mint 500 500 with inputs := [⟨bg.id, osMint, no⟩] }
+def mintWOf (no : UInt16) : WitnessBundle := witness bcid [coin (5 + no.toNat)] [mintOf no]
+def claimOf (no : UInt16) : Claim := .lock (mintOf no).id (mintWOf no).tx.txid 500 1000
+/-- The two mints, the one whose claim sorts last first. -/
+def mintOrder : List UInt16 := if compare (claimOf 0) (claimOf 1) == .gt then [0, 1] else [1, 0]
+def twoMints : Consignment := { transfer := true, genesis := bg, bundles := mintOrder.map mintWOf }
+def twoMintsResolver : Resolver :=
+  (Chain.resolver {} .bitcoinRegtest).withConsignmentTxes (twoMints.bundles.map (·.tx))
+
+-- claims are confirmed in `Claim` order, not in the order routines pushed them
+#guard (twoMints.validateWithClaims true bfaRules twoMintsResolver cfg (fun _ => false))
+  == .error (.inr (mintOf mintOrder.getLast!).id)
+#guard (twoMints.validateDeterministic true bfaRules cfg).map (·.unresolvedClaims)
+  == .ok (mintOrder.reverse.map claimOf)
 -- the minted amount equals the issued supply (error 1)
 #guard failsWith (check bfaRules bg [witness bcid [coin 5] [mint 500 400]]) (mint 500 400).id 1
 
@@ -208,6 +224,29 @@ def signedBy (k : String) : Transition := { pfaMove with signature := some (Sign
 #guard bfaBurnLib.byteLen == 46
 -- every standard schema's rules are consistent
 #guard all.all fun r => (SchemaRules.make r.schema r.scripts).toOption.isSome
+
+/-! ## The VM -/
+
+/-- The BFA genesis as context: no routine below reads it. -/
+def ctx : VmContext := ⟨bcid, bg.id, .genesis bg, none, {}, fun _ => none⟩
+def runs (code : List Instr) (entry : Nat := 0) (init : VmState := {}) : Bool :=
+  (Lib.run ⟨"alu:test", code⟩ entry ctx init).ok
+
+-- running off the end acts as `ret`; an entry or a jump at or past the end fails
+#guard runs [.put .a8 0 0]
+#guard !runs [] && !runs [.put .a8 0 0, .jmp 7] && !runs [.jif 3]
+#guard !(niaLib.run 33 ctx).ok && !(bfaTransferLib.run 8 ctx).ok
+-- a complete `extr` leaves `st0` as it was, false after a failed test
+def eightBytes : VmState := VmState.setS {} 0 [1, 0, 0, 0, 0, 0, 0, 0]
+#guard runs [.put .a16 0 0, .extr 0 .a64 0 0] 0 eightBytes
+#guard !runs [.put .a16 0 0, .ifz .a16 1, .extr 0 .a64 0 0] 0 eightBytes
+/-- Count `a16[1]` up to `n`: `n` jumps back, then one jump out. -/
+def countTo (n : Nat) : List Instr :=
+  [ .put .a16 1 0, .put .a16 2 1, .put .a16 3 n, .eqn .a16 1 3, .jif 24, .addUc .a16 2 1, .jmp 4
+  , .ret ]
+-- a loop runs until the jump counter overflows: 65 535 jumps pass, the next one fails
+#guard runs (countTo 10) && runs (countTo 65534)
+#guard !runs (countTo 65535)
 
 /-! ## Schema ids -/
 

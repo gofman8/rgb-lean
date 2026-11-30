@@ -18,8 +18,7 @@ namespace Rgb.Lib
 /-- `check_ticker`: all uppercase, then a `Ticker` (a letter, then letters or digits, 1 to 8). -/
 def checkTicker (t : String) : Result Unit :=
   if t.toUpper != t then .error (.invalidTicker "ticker needs to be all uppercase")
-  else if t.isEmpty then .error (.invalidTicker "ticker must contain at least one character.")
-  else if (Ticker.mk t).valid then .ok () else .error (.invalidTicker s!"invalid ticker {t}")
+  else (Ticker.check t).mapError .invalidTicker
 
 /-- `check_unicode_ticker` (BFA): 1 to 8 Unicode characters. -/
 def checkUnicodeTicker (t : String) : Result Unit :=
@@ -28,14 +27,13 @@ def checkUnicodeTicker (t : String) : Result Unit :=
     .error (.invalidTicker s!"ticker has {t.length} characters, while at most 8 are allowed.")
   else .ok ()
 
-/-- `check_name`: printable ASCII, 1 to 40 chars. -/
-def checkName (n : String) : Result Unit :=
-  if (Name.mk n).valid then .ok () else .error (.invalidName s!"invalid name {n}")
+/-- `check_name`: ASCII, 1 to 40 chars; a control character passes (`Name.check`). -/
+def checkName (n : String) : Result Unit := (Name.check n).mapError .invalidName
 
 /-- `check_details`: 1 to 255 UTF-8 bytes. -/
 def checkDetails (d : String) : Result Unit :=
   if d.isEmpty then .error (.invalidDetails "ident must contain at least one character")
-  else if (Details.mk d).valid then .ok () else .error (.invalidDetails "details too long")
+  else (Details.check d).mapError .invalidDetails
 
 /-- `check_precision`: 0 to 18. -/
 def checkPrecision (p : Nat) : Result Precision :=
@@ -43,8 +41,15 @@ def checkPrecision (p : Nat) : Result Precision :=
   | some x => .ok x
   | none => .error (.invalidPrecision "precision is too high")
 
+/-- `check_reject_list_url`: ASCII, 1 to 8000 chars; a control character passes. -/
 def checkRejectListUrl (u : String) : Result Unit :=
-  if (RejectListUrl.mk u).valid then .ok () else .error (.invalidRejectListUrl u)
+  (RejectListUrl.check u).mapError .invalidRejectListUrl
+
+/-- `add_global_state(..).expect(msg)`: the contract builder decodes the value, and rgb-lib
+panics where it does not decode (a name or URL with a control character). Model text of the
+`internal` error: the `expect` message. -/
+def addGlobal (v : StrictValue) (msg : String) : Result Unit :=
+  if v.wellFormed then .ok () else .error (.internal msg)
 
 /-- `check_contract_address`: `0x` then exactly 40 hex digits, read as 20 bytes. -/
 def checkContractAddress (a : String) : Result EvmAddress :=
@@ -136,8 +141,9 @@ def issueAssetNia (w : Wallet) (now : Nat) (ticker name : String) (precision : N
   checkTicker ticker
   checkName name
   let p ← checkPrecision precision
-  let utxos ← w.pickIssueUtxos (amounts.map fun _ => false) now
   let spec : AssetSpec := ⟨⟨ticker⟩, ⟨name⟩, none, p⟩
+  addGlobal (.assetSpec spec) "invalid spec"
+  let utxos ← w.pickIssueUtxos (amounts.map fun _ => false) now
   let g := { w.baseGenesis Schemas.nia now with
     globals := OrdMap.ofList
       [ (Schemas.gsNominal, [⟨.assetSpec spec⟩]), (Schemas.gsTerms, [⟨.contractTerms terms⟩])
@@ -155,6 +161,7 @@ def issueAssetCfa (w : Wallet) (now : Nat) (name : String) (details : Option Str
   let total ← totalIssueAmount amounts
   let p ← checkPrecision precision
   checkName name
+  addGlobal (.name ⟨name⟩) "invalid name"
   if let some d := details then checkDetails d
   let utxos ← w.pickIssueUtxos (amounts.map fun _ => false) now
   let g := { w.baseGenesis Schemas.cfa now with
@@ -180,6 +187,7 @@ def issueAssetUda (w : Wallet) (now : Nat) (ticker name : String) (details : Opt
   let utxos ← w.pickIssueUtxos [false] now
   let t := utxos.headD default
   let spec : AssetSpec := ⟨⟨ticker⟩, ⟨name⟩, details.map Details.mk, p⟩
+  addGlobal (.assetSpec spec) "invalid spec"
   let g := { w.baseGenesis Schemas.uda now with
     globals := OrdMap.ofList
       [ (Schemas.gsNominal, [⟨.assetSpec spec⟩]), (Schemas.gsTerms, [⟨.contractTerms terms⟩])
@@ -202,13 +210,16 @@ def issueAssetIfa (w : Wallet) (now : Nat) (ticker name : String) (precision : N
   checkTicker ticker
   checkName name
   let p ← checkPrecision precision
-  if let some u := rejectListUrl then checkRejectListUrl u
+  let spec : AssetSpec := ⟨⟨ticker⟩, ⟨name⟩, none, p⟩
+  addGlobal (.assetSpec spec) "invalid spec"
+  if let some u := rejectListUrl then
+    checkRejectListUrl u
+    addGlobal (.rejectListUrl ⟨u⟩) "invalid rejectListUrl"
   let utxos ← w.pickIssueUtxos (amounts.map (fun _ => false) ++ inflationAmounts.map (fun _ => true) ++
     (if linkRight then [true] else [])) now
   let assetU := utxos.take amounts.length
   let inflU := (utxos.drop amounts.length).take inflationAmounts.length
   let linkU := utxos.drop (amounts.length + inflationAmounts.length)
-  let spec : AssetSpec := ⟨⟨ticker⟩, ⟨name⟩, none, p⟩
   let g := { w.baseGenesis Schemas.ifa now with
     globals := OrdMap.ofList
       ([ (Schemas.gsNominal, [⟨.assetSpec spec⟩]), (Schemas.gsTerms, [⟨.contractTerms terms⟩])
@@ -244,6 +255,7 @@ def issueAssetBfa (w : Wallet) (now : Nat) (ticker name : String) (precision : N
   checkUnicodeTicker ticker
   let addr ← checkContractAddress contractAddress
   checkName name
+  addGlobal (.name ⟨name⟩) "invalid name"
   let p ← checkPrecision precision
   let rl ← match rejectListAddress with
     | some a => (checkContractAddress a).map (some ·)

@@ -56,7 +56,15 @@ def a3 : Wallet := (burned.1.refresh w2 o).toOption.get!.1
 def history2 : Consignment := (a3.stock.consign (a3.contractIdOf? inf).get! [] [] [] true).toOption.get!
 #guard (history2.validate true Schemas.ifaRules (w2.chain.resolver .bitcoinRegtest) { chainNet := .bitcoinRegtest }) matches .ok _
 #guard (a3.burn w2 o inf 0) matches .error .noBurnAmount
-#guard (a3.burn w2 o inf 5 (some "zz")) matches .error (.invalidBurnReason _)
+-- a reason that is not hex fails with the hex crate's text, on the UTF-8 bytes
+#guard (a3.burn w2 o inf 5 (some "zz"))
+  matches .error (.invalidBurnReason "not a hex string: Invalid character 'z' at position 0")
+#guard (a3.burn w2 o inf 5 (some "abc"))
+  matches .error (.invalidBurnReason "not a hex string: Odd number of digits")
+#guard (a3.burn w2 o inf 5 (some "é"))
+  matches .error (.invalidBurnReason "not a hex string: Invalid character 'Ã' at position 0")
+#guard (a3.burn w2 o inf 5 (some "€"))
+  matches .error (.invalidBurnReason "not a hex string: Odd number of digits")
 #guard (a3.burn w2 o inf 5 (some "abcd")) matches .error (.invalidBurnReason "expected 32 bytes, got 2")
 -- the reason is hex of either case
 #guard (a3.burn w2 o inf 5 (some "ABCD"))
