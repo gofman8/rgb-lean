@@ -37,9 +37,11 @@ structure Resolver where
   getBlockHeader : Nat → Except WitnessResolverError BlockHeader := fun _ => .error .notSupported
   checkChainNet : ChainNet → Except WitnessResolverError Unit
 
-/-- A resolver backed by the simulated chain of network `net`. Like rgb-ops indexers, it
-compares chain hashes (`check_chain_net`), so it serves every chain net with `net`'s
-genesis block: signet and custom signet share one. -/
+/-- A resolver backed by the simulated chain of network `net`. Like rgb-ops's Esplora and
+bitcoind indexers, it compares chain hashes only (`check_chain_net`), so it serves every chain
+net with `net`'s genesis block: signet and custom signet share one. An Electrum indexer also
+fetches a known transaction of the requested chain net, so a custom-signet server refuses
+`bitcoinSignet`. -/
 def Chain.resolver (c : Chain) (net : ChainNet) : Resolver where
   resolveWitness t :=
     match c.findMined? t with

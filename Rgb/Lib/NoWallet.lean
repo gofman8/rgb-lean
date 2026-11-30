@@ -143,19 +143,21 @@ def parseOpout? (known : List OpId) (s : String) : Option Opout :=
 def firstGlobal? (g : Genesis) (t : GlobalStateType) : Option StrictValue :=
   ((g.globals.find? t).bind (·.head?)).map (·.v)
 
-/-- The bridge location a BFA genesis commits to (`BridgedFungibleAsset::bridge_location`). -/
+/-- The bridge location a BFA genesis commits to (`BridgedFungibleAsset::bridge_location`),
+read with StrictDecode. -/
 def bridgeLocation (g : Genesis) : Except String BridgeLocation :=
   match firstGlobal? g Schemas.gsBridgeLocation with
   | none => .error "genesis has no `bridgeLocation` global state"
   | some v =>
     match v with
-    | .bridgeLocation l => if v.wellFormed then .ok l else .error invalid
+    | .bridgeLocation l => if v.decodes then .ok l else .error invalid
     | _ => .error invalid
 where
   invalid : String := "genesis global state `bridgeLocation` is not a valid bridge location"
 
 /-- Where an asset's reject list is published (`genesis_reject_list_source`): the first value
-of `rejectList` for BFA, of `rejectListUrl` for IFA; the other schemas have none. -/
+of `rejectList` for BFA, of `rejectListUrl` for IFA, read with StrictDecode; the other schemas
+have none. -/
 def genesisRejectListSource (s : AssetSchema) (g : Genesis) :
     Except String (Option RejectListSource) :=
   match s with
@@ -164,15 +166,15 @@ def genesisRejectListSource (s : AssetSchema) (g : Genesis) :
     | none => .ok none
     | some v =>
       match v with
-      | .rejectListLocation (.url u) => if v.wellFormed then .ok (some (.url u.s)) else bad v
-      | .rejectListLocation (.evm c) => if v.wellFormed then .ok (some (.evm c)) else bad v
+      | .rejectListLocation (.url u) => if v.decodes then .ok (some (.url u.s)) else bad v
+      | .rejectListLocation (.evm c) => if v.decodes then .ok (some (.evm c)) else bad v
       | _ => bad v
   | .ifa =>
     match firstGlobal? g Schemas.gsRejectListUrl with
     | none => .ok none
     | some v =>
       match v with
-      | .rejectListUrl u => if v.wellFormed then .ok (some (.url u.s)) else bad v
+      | .rejectListUrl u => if v.decodes then .ok (some (.url u.s)) else bad v
       | _ => bad v
   | .nia | .uda | .cfa => .ok none
 where
@@ -807,13 +809,13 @@ def verifyWitnessCommitment (proof : DbcProof) (commitment : Digest) (tx : Tx) :
     .error (.rgbInspection s!"witness {tx.txid} doesn't commit to {commitment}: {reprStr e}")
 
 /-- Decode the first value of a genesis global with `f`: none when absent, refused when it
-does not decode. -/
+does not decode with StrictDecode (`T::from_strict_serialized`). -/
 def readGlobal {α : Type} (ctx : String) (g : Genesis) (t : GlobalStateType)
     (f : StrictValue → Option α) : Except Error (Option α) :=
   match firstGlobal? g t with
   | none => .ok none
   | some v =>
-    match if v.wellFormed then f v else none with
+    match if v.decodes then f v else none with
     | some a => .ok (some a)
     | none => .error (.rgbInspection s!"{ctx}: invalid {t} global: {reprStr v.semId} value")
 

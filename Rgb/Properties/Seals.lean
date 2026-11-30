@@ -3,7 +3,7 @@ import Rgb.Consensus.Occurrences
 import Rgb.Consensus.Validation
 
 /-!
-# Seals, ids and occurrences: expected behaviour
+# Seals, ids, occurrences and schema rules: expected behaviour
 
 Statements about the model that hold for every input.
 -/
@@ -61,6 +61,53 @@ theorem validateSealClosing_ok (cid : ContractId) (bid : BundleId) (tx : Tx) (an
           · split at h
             · contradiction
             · assumption
+
+/-- A bind that succeeds has a first step that succeeds. -/
+private theorem bind_eq_ok {ε α β : Type} {x : Except ε α} {f : α → Except ε β} {b : β}
+    (h : x >>= f = .ok b) : ∃ a, x = .ok a ∧ f a = .ok b := by
+  cases x with
+  | error e => cases h
+  | ok a => exact ⟨a, rfl, h⟩
+
+/-- A loop that throws on the elements where `p` holds succeeds only when `p` holds for none. -/
+private theorem forIn_throw_ok {α ε : Type} {xs : List α} {p : α → Bool} {e : α → ε}
+    {u : PUnit}
+    (h : (forIn xs PUnit.unit fun x (_ : PUnit) =>
+      if p x = true then do
+        throw (e x)
+        pure (ForInStep.yield PUnit.unit)
+      else pure (ForInStep.yield PUnit.unit) : Except ε PUnit) = .ok u) :
+    ∀ x ∈ xs, p x = false := by
+  induction xs with
+  | nil => simp
+  | cons a t ih =>
+    intro x hx
+    simp only [List.forIn_cons] at h
+    by_cases ha : p a = true
+    · simp [ha] at h
+      cases h
+    · simp only [ha, Bool.false_eq_true, ↓reduceIte, pure_bind] at h
+      cases hx with
+      | head => simpa using ha
+      | tail _ hx => exact ih h x hx
+
+/-- Rules that `SchemaRules.make` builds hold the library of every routine of their schema, so
+the validator finds each routine's library and never fails with `missingScript`. -/
+theorem SchemaRules.make_finds_routines {s : Schema} {scripts : List Lib} {r : SchemaRules}
+    (h : SchemaRules.make s scripts = .ok r) (site : LibSite) (hs : site ∈ r.schema.libSites) :
+    (r.scripts.find? (·.id == site.lib)).isSome := by
+  unfold SchemaRules.make at h
+  obtain ⟨_, h1, h⟩ := bind_eq_ok h
+  obtain ⟨_, _, h⟩ := bind_eq_ok h
+  have hr : r = ⟨s, scripts⟩ := by
+    split at h
+    · cases h
+    · cases h; rfl
+  subst hr
+  have hl : site.lib ∈ s.libs := by
+    simp only [Schema.libs, List.mem_eraseDups, List.mem_map]
+    exact ⟨site, hs, rfl⟩
+  simpa [List.find?_isSome, List.any_eq_true] using forIn_throw_ok h1 site.lib hl
 
 /-- Revealing a seal inside a bundle keeps the bundle id. -/
 theorem TransitionBundle.revealSeal_bundleId (b : TransitionBundle) (s : GraphSeal) :

@@ -45,8 +45,8 @@ def checkPrecision (p : Nat) : Result Precision :=
 def checkRejectListUrl (u : String) : Result Unit :=
   (RejectListUrl.check u).mapError .invalidRejectListUrl
 
-/-- `add_global_state(..).expect(msg)`: the contract builder decodes the value, and rgb-lib
-panics where it does not decode (a name or URL with a control character). Model text of the
+/-- `add_global_state(..).expect(msg)`: the contract builder runs the strict-types check, and
+rgb-lib panics where it fails (a name or URL with a control character). Model text of the
 `internal` error: the `expect` message. -/
 def addGlobal (v : StrictValue) (msg : String) : Result Unit :=
   if v.wellFormed then .ok () else .error (.internal msg)

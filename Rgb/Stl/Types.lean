@@ -5,8 +5,10 @@ import Rgb.Bitcoin.Tx
 
 The strict types that the standard schemas put into global and owned state
 (`rgb-ops` `stl`, `rgb-invoicing` `amount`/`data`). Each type states its bounds
-as a `valid` check; strict decoding refuses a value that breaks them, so a
-consignment carrying such a value fails validation.
+as a `valid` check. The strict-types check of consensus and of the contract builder
+refuses a value that breaks them, so a consignment carrying such a value fails
+validation. StrictDecode, which rgb-lib uses to read values, applies the same bounds
+but takes any ASCII character as `AsciiPrintable` (`Charset.isAscii`).
 -/
 
 namespace Rgb
@@ -16,10 +18,12 @@ def isAlpha (c : Char) : Bool := ('A' ≤ c && c ≤ 'Z') || ('a' ≤ c && c ≤
 def isDigit (c : Char) : Bool := '0' ≤ c && c ≤ '9'
 def isAlphaNum (c : Char) : Bool := isAlpha c || isDigit c
 def isAlphaSmall (c : Char) : Bool := 'a' ≤ c && c ≤ 'z'
-/-- ASCII printable: space (0x20) to tilde (0x7E). -/
+/-- ASCII printable: space (0x20) to tilde (0x7E), the `AsciiPrintable` characters of the
+strict-types check (consensus, the contract builder). -/
 def isAsciiPrintable (c : Char) : Bool := 0x20 ≤ c.toNat && c.toNat ≤ 0x7E
-/-- Any ASCII character (0x00 to 0x7F): what `AsciiPrintable` accepts when a string is built
-from text; strict decoding accepts `isAsciiPrintable` only. -/
+/-- Any ASCII character (0x00 to 0x7F): what `AsciiPrintable::try_from(u8)` accepts, so a
+string built from text and a value read with StrictDecode (rgb-lib) may hold a control
+character. -/
 def isAscii (c : Char) : Bool := c.toNat < 0x80
 /-- Characters allowed after the first one in a media type name (`MimeChar`). -/
 def isMimeChar (c : Char) : Bool :=
@@ -42,8 +46,8 @@ def rstringCheck (first rest : Char → Bool) (min max : Nat) (s : String) : Exc
       | none =>
         if min ≤ cs.length + 1 && cs.length + 1 ≤ max then .ok () else .error invalidLength
 
-/-- `RString<First, Rest, MIN, MAX>` as strict decoding checks it: character classes and
-length bounds in characters. -/
+/-- `RString<First, Rest, MIN, MAX>` within its bounds: character classes and length bounds in
+characters. -/
 def rstringValid (first rest : Char → Bool) (min max : Nat) (s : String) : Bool :=
   (rstringCheck first rest min max s).toBool
 
@@ -77,16 +81,18 @@ structure Article where
 
 def Article.valid (a : Article) : Bool := rstringValid Charset.isAlpha Charset.isAlphaNum 1 32 a.s
 
-/-- Asset name: ASCII printable, 1 to 40 chars. -/
+/-- Asset name: `AsciiPrintable` characters, 1 to 40 chars. -/
 structure Name where
   s : String
   deriving DecidableEq, Hashable, Repr, Inhabited
 
-def Name.valid (n : Name) : Bool :=
-  rstringValid Charset.isAsciiPrintable Charset.isAsciiPrintable 1 40 n.s
+/-- `printable` is the `AsciiPrintable` class: `isAsciiPrintable` in the strict-types check,
+`isAscii` in StrictDecode. -/
+def Name.valid (n : Name) (printable : Char → Bool := Charset.isAsciiPrintable) : Bool :=
+  rstringValid printable printable 1 40 n.s
 
-/-- `Name::try_from` on text: any ASCII character passes, so a control character passes here
-and fails decoding (`Name.valid`). -/
+/-- `Name::try_from` on text, which StrictDecode applies to bytes: any ASCII character passes,
+so a control character passes here and fails the strict-types check (`Name.valid`). -/
 def Name.check (s : String) : Except String Unit :=
   rstringCheck Charset.isAscii Charset.isAscii 1 40 s
 
@@ -185,8 +191,8 @@ structure AssetSpec where
   precision : Precision
   deriving DecidableEq, Hashable, Repr, Inhabited
 
-def AssetSpec.valid (s : AssetSpec) : Bool :=
-  s.ticker.valid && s.name.valid && (s.details.map Details.valid).getD true
+def AssetSpec.valid (s : AssetSpec) (printable : Char → Bool := Charset.isAsciiPrintable) : Bool :=
+  s.ticker.valid && s.name.valid printable && (s.details.map Details.valid).getD true
 
 /-- Contract spec of collectible contracts: article, name, details and precision. -/
 structure ContractSpec where
@@ -196,8 +202,10 @@ structure ContractSpec where
   precision : Precision
   deriving DecidableEq, Hashable, Repr, Inhabited
 
-def ContractSpec.valid (s : ContractSpec) : Bool :=
-  (s.article.map Article.valid).getD true && s.name.valid && (s.details.map Details.valid).getD true
+def ContractSpec.valid (s : ContractSpec) (printable : Char → Bool := Charset.isAsciiPrintable) :
+    Bool :=
+  (s.article.map Article.valid).getD true && s.name.valid printable &&
+  (s.details.map Details.valid).getD true
 
 /-- Index of a token of a unique-asset contract. -/
 structure TokenIndex where
@@ -222,20 +230,22 @@ def keysAscending : List UInt8 → Bool
   | a :: b :: rest => a < b && keysAscending (b :: rest)
   | _ => true
 
-def TokenData.valid (t : TokenData) : Bool :=
-  (t.ticker.map Ticker.valid).getD true && (t.name.map Name.valid).getD true &&
+def TokenData.valid (t : TokenData) (printable : Char → Bool := Charset.isAsciiPrintable) : Bool :=
+  (t.ticker.map Ticker.valid).getD true && (t.name.map (·.valid printable)).getD true &&
   (t.details.map Details.valid).getD true && (t.preview.map EmbeddedMedia.valid).getD true &&
   (t.media.map Attachment.valid).getD true && t.attachments.length ≤ 20 &&
   keysAscending (t.attachments.map (·.1)) &&
   t.attachments.all (·.2.valid) && (t.reserves.map ProofOfReserves.valid).getD true
 
-/-- URL of a reject list: ASCII printable, 1 to 8000 chars. -/
+/-- URL of a reject list: `AsciiPrintable` characters, 1 to 8000 chars. -/
 structure RejectListUrl where
   s : String
   deriving DecidableEq, Hashable, Repr, Inhabited
 
-def RejectListUrl.valid (u : RejectListUrl) : Bool :=
-  rstringValid Charset.isAsciiPrintable Charset.isAsciiPrintable 1 8000 u.s
+/-- `printable` as in `Name.valid`. -/
+def RejectListUrl.valid (u : RejectListUrl)
+    (printable : Char → Bool := Charset.isAsciiPrintable) : Bool :=
+  rstringValid printable printable 1 8000 u.s
 
 /-- `RejectListUrl::try_from` on text: as `Name.check`, a control character passes here. -/
 def RejectListUrl.check (s : String) : Except String Unit :=
@@ -265,8 +275,10 @@ inductive RejectListLocation where
   | evm (c : EvmContract)
   deriving DecidableEq, Hashable, Repr, Inhabited
 
-def RejectListLocation.valid : RejectListLocation → Bool
-  | .url u => u.valid
+def RejectListLocation.valid (l : RejectListLocation)
+    (printable : Char → Bool := Charset.isAsciiPrintable) : Bool :=
+  match l with
+  | .url u => u.valid printable
   | .evm c => c.address.valid
 
 /-- Block number on the bridged chain. -/
@@ -281,13 +293,14 @@ structure BurnReason where
 
 def BurnReason.valid (r : BurnReason) : Bool := r.bytes.length == 32
 
-/-- Proofs attached to a burn (`SmallOrdSet<ProofOfReserves>`). No value decodes: strict
-types refuse a struct as a set element (`is_valid_collection_key`), even in an empty set. -/
+/-- Proofs attached to a burn (`SmallOrdSet<ProofOfReserves>`). No value passes the strict-types
+check, which refuses a struct as a set element (`is_valid_collection_key`), even in an empty
+set; StrictDecode reads one (`ProofOfReserves.setDecodes`). -/
 structure BurnMeta where
   burnProofs : List ProofOfReserves
   deriving DecidableEq, Hashable, Repr, Inhabited
 
-/-- Reserves attached to an issuance; as `BurnMeta`, no value decodes. -/
+/-- Reserves attached to an issuance; read as `BurnMeta` is. -/
 structure IssueMeta where
   reserves : List ProofOfReserves
   deriving DecidableEq, Hashable, Repr, Inhabited
@@ -332,6 +345,23 @@ def TokenData.strictLen (t : TokenData) : Nat :=
     + 1 + (t.attachments.map (1 + ·.2.strictLen)).sum + opt ProofOfReserves.strictLen t.reserves
 
 end
+
+/-- Rust's order of reserve proofs (derived `Ord`): by outpoint, then by proof bytes. -/
+def ProofOfReserves.lt (a b : ProofOfReserves) : Bool :=
+  match compare a.utxo b.utxo with
+  | .lt => true
+  | .gt => false
+  | .eq => decide (a.proof < b.proof)
+
+/-- Proofs in strictly ascending order. -/
+def ProofOfReserves.ascending : List ProofOfReserves → Bool
+  | a :: b :: rest => a.lt b && ascending (b :: rest)
+  | _ => true
+
+/-- A `SmallOrdSet<ProofOfReserves>` as StrictDecode reads it: proofs in strictly ascending
+order after a two-byte count, in a value that fits a `SmallBlob`. -/
+def ProofOfReserves.setDecodes (ps : List ProofOfReserves) : Bool :=
+  ascending ps && 2 + (ps.map (·.strictLen)).sum ≤ Bound.u16
 
 /-! ## Encodings: a value commits to each of its fields -/
 

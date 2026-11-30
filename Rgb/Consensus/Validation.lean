@@ -88,6 +88,8 @@ inductive Failure where
   | scriptFailure (opid : OpId) (errno : Option UInt8)
   /-- Never emitted: evolving the contract state cannot fail. -/
   | contractStateFilled (opid : OpId)
+  /-- Never emitted: `SchemaRules.make` refuses rules without a routine's library
+  (`scriptAbsent`). -/
   | missingScript (opid : OpId) (lib : String)
   /-- Never emitted: the validator finds a library by the id it carries. -/
   | scriptIdMismatch (opid : OpId) (expected actual : String)
@@ -100,6 +102,7 @@ inductive Warning where
   /-- Witnesses above the safe height, by height (0 for unmined ones). -/
   | unsafeHistory (byHeight : List (Nat × List Txid))
   | invalidSpvProof (b : BundleId) (t : Txid)
+  /-- For downstream use; never emitted by consensus or rgb-ops. -/
   | custom (s : String)
   deriving DecidableEq, Repr
 

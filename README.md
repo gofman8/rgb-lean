@@ -53,7 +53,7 @@ layer keys assets by these texts.
 | VM | `Consensus.Vm` | an interpreter of the RGB opcodes (`svs`, `sas`, `sps`, `ldg`, `ldc`, `ldm`, `vts`, `plc`, ...) and the AluVM base instructions the scripts use; error codes from `a8[0]`; the jump counter that bounds a run; bridge lock claims |
 | Commitments | `Commit.Mpc`, `Commit.Dbc` | multi-protocol commitment trees, proofs and the merkle blocks witnesses keep; opret and tapret commitments; anchors; SPV proofs |
 | Validation | `Consensus.Validation`, `Consensus.Resolver` | both validation phases with every failure and warning (those that never arise are marked); witness resolvers |
-| Standard types | `Stl.Types`, `Stl.Value` | ticker, name, details, precision, terms, token data, EVM and bridge types, with their bounds, strict-encoded sizes and the errors of building them from text |
+| Standard types | `Stl.Types`, `Stl.Value` | ticker, name, details, precision, terms, token data, EVM and bridge types, with their bounds, strict-encoded sizes and the errors of building them from text; what the strict-types check of consensus accepts and what rgb-lib's StrictDecode reads (ASCII control characters too) |
 | Containers and stash | `Ops.State`, `Ops.Consignment`, `Ops.Psbt`, `Ops.Witness`, `Ops.Stock` | consignments, fascia; RGB data in a PSBT (transitions, consumer maps, opret host) and its commit; the stash: import, acceptance with merge-revealed copies, composition with retrieved SPV proofs, visibility, reorg (in)validation |
 | Invoices | `Invoice.Amount`, `Invoice.Invoice` | amounts in fast32 text, coin amounts, allocations; the `rgb:` invoice URI with its parser (every error, in the library's order), printer and builder; rgb-lib's invoice layer: invoice data, the assignment each schema accepts, recipient ids, transport endpoints |
 | Wallet | `Lib.*` | rgb-lib: constants, enums, all 166 errors, objects, database, wallet state, balances, UTXO slots, vanilla operations, issuance of the five schemas, receive, send, refresh, out-of-band exchange, fail and delete, inflate, burn, link (begin, end, all in one), BFA mints (begin, end, received mints waiting for their bridge locks), reject lists, the transfer status machine as a table; keys and mnemonics, backups and restore, multisig wallets coordinated through a hub (`Lib.Keys`, `Lib.Backup`, `Lib.Multisig`) |
@@ -104,7 +104,7 @@ that the model does not check (see Model simplifications).
 - `Validation`: an NIA contract and transfer; refusals by its script, schema, contract,
   operation id, inputs, seals and commitments, consignment type, chain network and
   resolver; a witness-output seal closed by a later witness; unknown claims; safe
-  height and SPV proofs; strict values that do not decode.
+  height and SPV proofs; strict values the strict-types check refuses or StrictDecode reads.
 - `Schemas`: IFA inflation, burn and link; UDA fractions; BFA mints and their
   bridge claims, confirmed in `Claim` order; PFA signatures; script offsets as in
   rgb-schemas; schema ids; the VM's entries, jumps, jump counter and `extr`.
@@ -168,7 +168,8 @@ that the model does not check (see Model simplifications).
   resolver leaves unconfirmed, safe heights, reject-listed outputs from URL and
   EVM lists, BFA mints with a confirmed, pending or expired lock, inspection (a
   PSBT that does not parse, a fascia without its entropy, type numbers, linked
-  contracts, media digests), SPV proof filling.
+  contracts, media digests, control characters in names and reject list URLs), SPV
+  proof filling.
 
 ## Theorems (`Rgb/Properties`, `Rgb/Lib/StateMachine`)
 
@@ -177,6 +178,8 @@ that the model does not check (see Model simplifications).
   revealing one in a bundle keeps the opids and ids of its known transitions;
 - validation accepts the closing of a transition's input seals only when the
   witness spends each seal's outpoint and carries the bundle's commitment;
+- rules that `SchemaRules.make` builds hold the library of every routine of their
+  schema, so validation never fails with `missingScript`;
 - a passing `svs` means inputs and outputs sum to the same amount; `sas`/`sps`
   fix the output/input sums; outputs are never zero;
 - the transfer status machine, a table of the status changes rgb-lib makes (the

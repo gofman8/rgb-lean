@@ -544,6 +544,23 @@ def withMedia (digest : Bytes) : Genesis :=
 #guard (genesisInfo niaCid .nia (withMedia (List.replicate 31 0xab))).map (·.media)
   == .error (.rgbInspection
     s!"{ctxG}: invalid {gsTerms} global: {reprStr SemId.contractTerms} value")
+-- inspection reads globals with StrictDecode, which takes any ASCII character in a name or a
+-- reject list URL; validation refuses both
+def named (n : String) : Genesis :=
+  { niaGenesis with
+    globals := niaGenesis.globals.insert gsNominal [⟨.assetSpec { spec with name := ⟨n⟩ }⟩] }
+def tabContract : ConsignmentFile := .contract { transfer := false, genesis := named "Te\tther" }
+#guard (inspectConsignment "tab.rgb" tabContract .all).map (·.genesis.name) == .ok "Te\tther"
+#guard validateNia opts tabContract == .error (.consignmentValidationFailed
+  (reprStr (Failure.schemaInvalidGlobalValue (named "Te\tther").id gsNominal .assetSpec)))
+#guard (genesisInfo niaCid .ifa { niaGenesis with
+    globals := linkedGlobals.insert gsRejectListUrl [⟨.rejectListUrl ⟨"http://x\n"⟩⟩] }).map
+  (·.rejectList) == .ok (some (.url "http://x\n"))
+#guard (genesisInfo niaCid .bfa (bfaGenesis (some (.url ⟨"http://x\n"⟩)))).map (·.rejectList)
+  == .ok (some (.url "http://x\n"))
+-- a character outside ASCII does not decode
+#guard (genesisInfo niaCid .nia (named "Te℧ther")).map (·.name)
+  == .error (.rgbInspection s!"{ctxG}: invalid {gsNominal} global: {reprStr SemId.assetSpec} value")
 
 /-! ## SPV proofs -/
 

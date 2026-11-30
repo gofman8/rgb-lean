@@ -55,13 +55,17 @@ def contractOf (g : Genesis) : Consignment := { transfer := false, genesis := g 
 -- a contract is not a transfer
 #guard ((contractOf genesis).validate true niaRules .dumb cfg)
   == .error (.invalidConsignment (.custom "invalid consignment type"))
--- every operation's routine must be among the scripts of the rules
+-- `SchemaRules.make` refuses rules without a routine's library, for every standard schema;
+-- only hand-built rules reach the validator's own check (`SchemaRules.make_finds_routines`)
+#guard Schemas.all.all fun r => (SchemaRules.make r.schema []) matches .error (.scriptAbsent _)
 #guard ((contractOf genesis).validate false { niaRules with scripts := [] } .dumb cfg)
   == .error (.invalidConsignment (.missingScript genesis.id niaLib.id))
--- an indexer serves every chain net with its genesis block: signet and custom signet share one
+-- an indexer on signet serves a contract on custom signet: they share the genesis block
 def customSignet : Genesis := { genesis with chainNet := .bitcoinSignetCustom }
 #guard ((contractOf customSignet).validate false niaRules (chain.resolver .bitcoinSignet)
   { chainNet := .bitcoinSignetCustom }) matches .ok _
+-- the other way round on Esplora and bitcoind, which compare chain hashes only; an Electrum
+-- server on custom signet refuses, as it fetches a transaction of default signet
 #guard ((chain.resolver .bitcoinSignetCustom).checkChainNet .bitcoinSignet) matches .ok ()
 
 /-! ## A transfer -/
@@ -245,10 +249,20 @@ def token (t : TokenData) : Bool := (StrictValue.tokenData t).conforms .tokenDat
 #guard token { index := ⟨0⟩, attachments := [(0, att 32), (1, att 32)] }
 #guard [[(1, att 32), (0, att 32)], [(0, att 32), (0, att 32)], [(0, att 31)]].all fun l =>
   !token { index := ⟨0⟩, attachments := l }
--- a set of reserve proofs never decodes, even an empty one
+-- a set of reserve proofs never passes the strict-types check, even an empty one
 #guard !(StrictValue.burnMeta ⟨[]⟩).conforms .burnMeta
 #guard !(StrictValue.issueMeta ⟨[]⟩).conforms .issueMeta
--- a name with a control character does not decode
+-- a name with a control character fails the strict-types check; StrictDecode, which rgb-lib
+-- reads genesis globals with, takes any ASCII character
 #guard !(StrictValue.name ⟨"Te\tther"⟩).conforms .name
+#guard (StrictValue.name ⟨"Te\tther"⟩).decodes && !(StrictValue.name ⟨"Te℧ther"⟩).decodes
+#guard (StrictValue.assetSpec { spec with name := ⟨"Te\tther"⟩ }).decodes
+#guard (StrictValue.rejectListLocation (.url ⟨"http://x\n"⟩)).decodes
+#guard (StrictValue.tokenData { index := ⟨0⟩, name := some ⟨"Uni\tque"⟩ }).decodes
+#guard (StrictValue.attachmentType 0 "a\tb").decodes && !(StrictValue.attachmentType 0 "").decodes
+-- StrictDecode reads a set of reserve proofs whose proofs ascend
+def proof (b : UInt8) : ProofOfReserves := ⟨utxoA, [b]⟩
+#guard (StrictValue.burnMeta ⟨[]⟩).decodes && (StrictValue.issueMeta ⟨[proof 1, proof 2]⟩).decodes
+#guard [[proof 2, proof 1], [proof 1, proof 1]].all fun l => !(StrictValue.burnMeta ⟨l⟩).decodes
 
 end Rgb.Examples.NiaValidation

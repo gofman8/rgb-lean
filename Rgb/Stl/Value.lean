@@ -5,8 +5,9 @@ import Rgb.Stl.Types
 
 Structured state and metadata hold strict-encoded data of a semantic type that
 the schema names by its `SemId`. The model represents a value as one of the
-standard types, tagged with its semantic type; `conforms` is what strict
-decoding checks: the right type and every bound of that type.
+standard types, tagged with its semantic type. `conforms` is the strict-types check
+of consensus and of the contract builder: the right type and every bound of that
+type. `decodes` is StrictDecode, which rgb-lib uses to read genesis globals.
 -/
 
 namespace Rgb
@@ -100,7 +101,7 @@ def semId : StrictValue → SemId
   | attachmentType _ _ => .attachmentType | bytes32 _ => .bytes32 | pubkey _ => .pubkey
   | signature _ => .signature | raw n _ => .other n
 
-/-- Every bound of the value's type holds (what strict decoding enforces), and its strict
+/-- Every bound of the value's type holds (what the strict-types check enforces), and its strict
 encoding fits the `SmallBlob` of a state or metadata value: only terms and token data can
 pass `Bound.u16` bytes while their fields keep their bounds. -/
 def wellFormed : StrictValue → Bool
@@ -127,8 +128,23 @@ def wellFormed : StrictValue → Bool
   | raw _ b => b.length ≤ Bound.u16
   | _ => true
 
-/-- The value decodes as `sem`: the strict-type check of structured state. -/
+/-- The value passes the strict-types check as `sem`. -/
 def conforms (v : StrictValue) (sem : SemId) : Bool := v.semId == sem && v.wellFormed
+
+/-- StrictDecode (`from_strict_serialized`): as `wellFormed`, but `AsciiPrintable` takes any
+ASCII character and a set of reserve proofs decodes when its proofs ascend. -/
+def decodes (v : StrictValue) : Bool :=
+  match v with
+  | assetSpec s => s.valid Charset.isAscii
+  | contractSpec s => s.valid Charset.isAscii
+  | name n => n.valid Charset.isAscii
+  | tokenData t => t.valid Charset.isAscii && t.strictLen ≤ Bound.u16
+  | rejectListUrl u => u.valid Charset.isAscii
+  | rejectListLocation l => l.valid Charset.isAscii
+  | attachmentType _ n => 1 ≤ n.length && n.length ≤ 20 && n.toList.all Charset.isAscii
+  | burnMeta m => ProofOfReserves.setDecodes m.burnProofs
+  | issueMeta m => ProofOfReserves.setDecodes m.reserves
+  | _ => v.wellFormed
 
 def asAmount? : StrictValue → Option UInt64
   | amount v => some v
