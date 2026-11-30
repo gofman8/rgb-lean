@@ -37,7 +37,8 @@ def a2 : Wallet := (inflated.1.refresh w1 o).toOption.get!.1
 #guard (a2.listUnspents.flatMap (·.rgbAllocations)).any (·.assignment == .inflationRight 20)
 #guard ((a2.db.asset? inf).bind (·.knownCirculatingSupply)) == some 130
 -- the history the wallet built is valid for the IFA scripts
-def history : Consignment := (a2.stock.consign (a2.contractIdOf? inf).get! [] [] [] true).toOption.get!
+def history : Consignment :=
+  (a2.stock.consign (a2.contractIdOf? inf).get! [] [] [] true).toOption.get!.1
 #guard (history.validate true Schemas.ifaRules (w1.chain.resolver .bitcoinRegtest) { chainNet := .bitcoinRegtest }) matches .ok _
 -- inflation above the remaining allowance, zero amounts, empty lists, other schemas
 #guard (a2.inflate w1 o inf [21]) matches .error (.insufficientAssignments _ _)
@@ -53,7 +54,8 @@ def a3 : Wallet := (burned.1.refresh w2 o).toOption.get!.1
 
 -- 40 destroyed: the burn spends exactly 40 after a split, the change stays
 #guard a3.assetBalance inf == ⟨90, 90, 90⟩
-def history2 : Consignment := (a3.stock.consign (a3.contractIdOf? inf).get! [] [] [] true).toOption.get!
+def history2 : Consignment :=
+  (a3.stock.consign (a3.contractIdOf? inf).get! [] [] [] true).toOption.get!.1
 #guard (history2.validate true Schemas.ifaRules (w2.chain.resolver .bitcoinRegtest) { chainNet := .bitcoinRegtest }) matches .ok _
 #guard (a3.burn w2 o inf 0) matches .error .noBurnAmount
 -- a reason that is not hex fails with the hex crate's text, on the UTF-8 bytes

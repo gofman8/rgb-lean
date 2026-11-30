@@ -122,7 +122,8 @@ def finalizeIssuance (w : Wallet) (now : Nat) (schema : AssetSchema) (g : Genesi
     let (ci, d) := db.fresh
     db := { d with colorings := d.colorings ++ [⟨ci, t.idx, ati, .issue, a⟩] }
   db := { db with backupInfo := { db.backupInfo with lastOperationTimestamp := now } }
-  return ({ w with db, stock := w.stock.consumeGenesis g }, asset)
+  let stock ← (w.stock.consumeGenesis g).mapError fun e => .internal (reprStr e)
+  return ({ w with db, stock }, asset)
 
 /-- Genesis seal on a UTXO with a blinding derived from the time and position. -/
 def issueSeal (now : Nat) (i : Nat) (t : DbTxo) : BuilderSeal GenesisSeal :=

@@ -28,8 +28,8 @@ def importContract (w : Wallet) (now : Nat) (c : Consignment) (size : Nat := 0) 
   | .ok _ => pure ()
   let (ai, db) := w.db.fresh
   let row := assetRowOf schema c.genesis now
-  return { w with db := { db with assets := db.assets ++ [{ row with idx := ai }] }
-                  stock := w.stock.consumeGenesis c.genesis }
+  let stock ← (w.stock.consumeGenesis c.genesis).mapError fun e => .internal (reprStr e)
+  return { w with db := { db with assets := db.assets ++ [{ row with idx := ai }] }, stock }
 
 /-- The genesis-only consignment of a known asset (`export_contract`). -/
 def exportContract (w : Wallet) (assetId : String) : Result Consignment := do

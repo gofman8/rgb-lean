@@ -552,7 +552,10 @@ def sendEndStep (w : Wallet) (txid : Txid) : Net (Wallet × List (String × Cons
   let some op := w.pending.find? (·.txid == txid) | throw (.unknownTransfer (toString txid))
   if op.kind != some .transfer then throw (.wrongOperation (toString txid))
   let some fascia := op.fascia | throw (.internal "missing fascia")
-  -- one consignment per asset with recipients
+  -- one consignment per asset with recipients, with the SPV proofs the indexer gives, which the
+  -- stash keeps (`gen_consignments`)
+  let spv := (← get).chain.spvResolver
+  let mut stock := w.stock
   let mut cons : List (String × Consignment) := []
   for (assetId, ls) in op.recipients do
     let some cid := w.contractIdOf? assetId | continue
@@ -562,9 +565,11 @@ def sendEndStep (w : Wallet) (txid : Txid) : Net (Wallet × List (String × Cons
     let outs := ls.filterMap fun lr => match lr.beneficiary, lr.vout with
       | .witnessVout _, some v => some (op.tx.outpoint v)
       | _, _ => none
-    let c ← Net.ofResult ((w.stock.transferFromFascia cid outs secrets [] fascia).mapError
-      fun e => .internal (reprStr e))
+    let (c, proofs) ← Net.ofResult ((stock.transferFromFascia cid outs secrets [] fascia
+      (some spv)).mapError fun e => .internal (reprStr e))
+    stock := stock.storeSpvProofs proofs
     cons := cons ++ [(assetId, c)]
+  let w := { w with stock }
   let some seed := op.operationSecretKey | throw (.internal "missing operation secret key")
   let sender : ProxyCrypto.SecretKey := ⟨seed⟩
   let batch := (op.recipients.map (·.2.length)).sum > 1

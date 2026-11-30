@@ -80,8 +80,9 @@ def mintBegin (w : Wallet) (world : World) (o : Online) (assetId : String) (reci
     | .blindedSeal s, _ => ([], [s])
     | .witnessVout _, some v => ([op.tx.outpoint v], [])
     | .witnessVout _, none => ([], [])
-  let c ← (w.stock.transferFromFascia cid outs secrets [] fascia).mapError
-    fun e => .internal (reprStr e)
+  let (c, proofs) ← (w.stock.transferFromFascia cid outs secrets [] fascia
+    (some world.chain.spvResolver)).mapError fun e => .internal (reprStr e)
+  let w := { w with stock := w.stock.storeSpvProofs proofs }
   let hash := (ProxyCrypto.Payload.consignment c).hash
   let (posted, world) :=
     (postTransferData [lr] c opKey (some senderEndpoint) hash false).exec world

@@ -7,6 +7,9 @@ import Rgb.Examples.Validation
 The issuer's and the receiver's stashes through one transfer: import, fascia,
 composition, acceptance, and what a reorganisation does to visible state; the seal
 witnesses and SPV proofs a stash keeps; the order of a stored and a composed bundle.
+Then: ancestors spending several outputs of one parent, merge-revealed copies, stale
+consignments, invalidation of later descendants, SPV proofs a composition retrieves,
+bundles of one height, fascia bundles out of order, and contract state.
 -/
 
 namespace Rgb.Examples.StockScenario
@@ -14,7 +17,7 @@ namespace Rgb.Examples.StockScenario
 open Rgb Rgb.Schemas Rgb.Examples.NiaValidation
 
 /-- The issuer imports the schema and its own issuance. -/
-def issuer0 : Stock := (Stock.importSchema {} niaRules).consumeGenesis genesis
+def issuer0 : Stock := ((Stock.importSchema {} niaRules).consumeGenesis genesis).toOption.get!
 
 -- the issuance is visible on the issuer's output
 #guard issuer0.allocationsAt cid [utxoA] == [(utxoA, spendGenesis, .amount 1000)]
@@ -28,12 +31,14 @@ def wtxid : Txid := fascia.witnessId
 -- the change is visible on output 1 of the witness; the receiver's share is concealed
 #guard issuer1.allocations cid == [(utxoA, spendGenesis, .amount 1000), (⟨wtxid, 1⟩, ⟨t1.id, osAsset, 1⟩, .amount 400)]
 -- the consignment for the receiver: genesis plus the transfer bundle, found by the concealed seal
-def toBob : Consignment := (issuer1.consign cid [] [bobSeal.conceal] [] true).toOption.get!
+def toBob : Consignment := (issuer1.consign cid [] [bobSeal.conceal] [] true).toOption.get!.1
 #guard toBob.bundles.length == 1 && toBob.genesis == genesis
 -- the same consignment built from the fascia before consuming it
-#guard ((issuer0.transferFromFascia cid [] [bobSeal.conceal] [] fascia).map (·.bundles.length)) == .ok 1
+#guard ((issuer0.transferFromFascia cid [] [bobSeal.conceal] [] fascia).map (·.1.bundles.length))
+  == .ok 1
 -- an output with no state of the contract cannot be requested
-#guard (issuer1.consign cid [utxoB] [] [] true) == .error (.inconsistency (.outpointUnknown utxoB cid))
+#guard ((issuer1.consign cid [utxoB] [] [] true).map (·.1))
+  == .error (.inconsistency (.outpointUnknown utxoB cid))
 
 /-- The receiver knows its seal, imports the schema, validates and accepts. -/
 def bob0 : Stock := (Stock.importSchema {} niaRules).storeSecretSeal bobSeal
@@ -145,7 +150,232 @@ def opids2 (b : TransitionBundle) : List OpId := b.knownTransitions.map (·.opid
 
 -- the stash stores a bundle as it comes; a consignment reveals its transitions parents first
 #guard (issuer2.bundles.map fun (_, b) => opids2 b) == [[t2.id, t1.id]]
-#guard ((issuer2.consign cid [⟨fascia2.witnessId, 2⟩] [] [] true).map fun c =>
+#guard ((issuer2.consign cid [⟨fascia2.witnessId, 2⟩] [] [] true).map fun (c, _) =>
     c.bundles.map fun w => opids2 w.bundle) == .ok [[t1.id, t2.id]]
+
+/-! ## Ancestors spending several outputs of one parent -/
+
+/-- A fascia of one transition, its witness spending `prev`. -/
+def fasciaOf (prev : Outpoint) (t : Transition) (e : UInt64) : Fascia :=
+  let tx := mkTx [prev] [⟨0, .opReturn none⟩, ⟨546, .p2wpkh "issuer"⟩]
+  (commitBundles tx [(cid, TransitionBundle.ofTransitions [t])] e).toOption.get!
+/-- A transfer of `ins` to amounts on output 1 of its witness, each with a blinding. -/
+def onWitness (ins : List Opout) (outs : List (UInt64 × UInt64)) : Transition :=
+  { contractId := cid, transitionType := tsTransfer, inputs := ins
+    assignments := OrdMap.ofList [(osAsset, .fungible
+      (outs.map fun (b, a) => (.revealed (GraphSeal.witnessVout 1 b), ⟨a⟩)))] }
+/-- The three outputs of a transition. -/
+def all3 (t : Transition) : List Opout :=
+  [⟨t.id, osAsset, 0⟩, ⟨t.id, osAsset, 1⟩, ⟨t.id, osAsset, 2⟩]
+def u1 : Transition := onWitness [spendGenesis] [(11, 300), (12, 300), (13, 400)]
+def u2 : Transition := onWitness (all3 u1) [(11, 100), (12, 100), (13, 800)]
+def u3 : Transition := onWitness (all3 u2) [(14, 1000)]
+def fu1 : Fascia := fasciaOf utxoA u1 1
+def fu2 : Fascia := fasciaOf ⟨fu1.witnessId, 1⟩ u2 2
+def fu3 : Fascia := fasciaOf ⟨fu2.witnessId, 1⟩ u3 3
+def chained : Stock :=
+  [fu1, fu2, fu3].foldl (fun s f => (s.consumeFascia f .tentative).toOption.get!) issuer0
+def toU3 : Consignment := (chained.consign cid [⟨fu3.witnessId, 1⟩] [] [] true).toOption.get!.1
+
+-- every ancestor is consigned, however often a child spends from it: the history is valid
+#guard toU3.bundles.length == 3
+#guard (toU3.validate true niaRules ((chain.resolver .bitcoinRegtest).withConsignmentTxes
+  [fu1.sealWitness.tx, fu2.sealWitness.tx, fu3.sealWitness.tx]) cfg) matches .ok _
+/-- Two halves of the issuance, on outputs 1 and 2 of the witness. -/
+def w1 : Transition :=
+  { contractId := cid, transitionType := tsTransfer, inputs := [spendGenesis]
+    assignments := OrdMap.ofList [(osAsset, .fungible
+      [(.revealed (GraphSeal.witnessVout 1 61), ⟨500⟩),
+       (.revealed (GraphSeal.witnessVout 2 62), ⟨500⟩)])] }
+def fw1 : Fascia :=
+  let tx := mkTx [utxoA] [⟨0, .opReturn none⟩, ⟨546, .p2wpkh "a"⟩, ⟨546, .p2wpkh "b"⟩]
+  (commitBundles tx [(cid, TransitionBundle.ofTransitions [w1])] 1).toOption.get!
+def w2 : Transition := onWitness [⟨w1.id, osAsset, 0⟩] [(63, 500)]
+def w3 : Transition := onWitness [⟨w1.id, osAsset, 1⟩] [(64, 100), (65, 100), (66, 300)]
+/-- Spends `w2`'s output, then the three outputs of `w3`. -/
+def w4 : Transition := onWitness (⟨w2.id, osAsset, 0⟩ :: all3 w3) [(67, 1000)]
+def fw2 : Fascia := fasciaOf ⟨fw1.witnessId, 1⟩ w2 2
+def fw3 : Fascia := fasciaOf ⟨fw1.witnessId, 2⟩ w3 3
+def fw4 : Fascia :=
+  let tx := mkTx [⟨fw2.witnessId, 1⟩, ⟨fw3.witnessId, 1⟩] [⟨0, .opReturn none⟩, ⟨546, .p2wpkh "c"⟩]
+  (commitBundles tx [(cid, TransitionBundle.ofTransitions [w4])] 4).toOption.get!
+def toW4 : Consignment :=
+  (([fw1, fw2, fw3, fw4].foldl (fun s f => (s.consumeFascia f .tentative).toOption.get!) issuer0)
+    |>.consign cid [⟨fw4.witnessId, 1⟩] [] [] true).toOption.get!.1
+
+-- repeated inputs met on the way do not cut the walk short
+#guard toW4.bundles.length == 4
+#guard (toW4.validate true niaRules ((chain.resolver .bitcoinRegtest).withConsignmentTxes
+  [fw1.sealWitness.tx, fw2.sealWitness.tx, fw3.sealWitness.tx, fw4.sealWitness.tx]) cfg)
+  matches .ok _
+
+/-! ## Merge-revealed copies -/
+
+/-- The issuance with its seal concealed: the same operation. -/
+def concealedGenesis : Genesis := { genesis with
+  assignments := genesis.assignments.mapValues (TypedAssigns.mapSeals BuilderSeal.conceal) }
+#guard concealedGenesis.id == genesis.id && concealedGenesis != genesis
+-- a stored genesis takes the seals another copy reveals
+#guard ((((Stock.importSchema {} niaRules).consumeGenesis concealedGenesis).bind
+  (·.consumeGenesis genesis)).map (·.genesis? cid)) == .ok (some genesis)
+/-- Bob pays his 600 back to the issuer, on output 1 of his witness. -/
+def tBack : Transition := onWitness [⟨t1.id, osAsset, 0⟩] [(9, 600)]
+def fasciaBack : Fascia := fasciaOf utxoB tBack 7
+def back : Outpoint := ⟨fasciaBack.witnessId, 1⟩
+def toIssuer : Consignment :=
+  (((bob1.consumeFascia fasciaBack .tentative).toOption.get!).consign cid [back] [] [] true)
+    |>.toOption.get!.1
+def rBack : Resolver := (chain.resolver .bitcoinRegtest).withConsignmentTxes
+  [fascia.sealWitness.tx, fasciaBack.sealWitness.tx]
+def issuerBack : Stock :=
+  (issuer1.consumeConsignment (toIssuer.validate true niaRules rBack cfg).toOption.get! rBack)
+    |>.toOption.get!
+def bundle1 : BundleId := (TransitionBundle.ofTransitions [t1]).bundleId
+/-- Which seals of the first transfer's stored copy are revealed. -/
+def seals1 (s : Stock) : Option (List Bool) :=
+  (((s.bundle? bundle1).bind (·.transition? t1.id)).bind (·.assignments.find? osAsset)).map
+    (·.seals.map BuilderSeal.isRevealed)
+
+-- the issuer's stored transfer takes Bob's revealed seal, so its history of that 600 is valid
+#guard seals1 issuer1 == some [false, true] && seals1 issuerBack == some [true, true]
+#guard ((issuerBack.consign cid [back] [] [] true).toOption.get!.1.validate true niaRules rBack cfg)
+  matches .ok _
+/-- The transfer's fascia with its transition signed by `k`. -/
+def signedFascia (k : String) : Fascia :=
+  let sign (kt : KnownTransition) : KnownTransition :=
+    { kt with transition := { kt.transition with signature := some (Signature.sign k default) } }
+  { fascia with bundles := fascia.bundles.mapValues fun b =>
+      { b with knownTransitions := b.knownTransitions.map sign } }
+-- copies signed by different keys do not merge
+#guard (((issuer1.consumeFascia (signedFascia "k1") .tentative).bind
+  (·.consumeFascia (signedFascia "k2") .tentative)).map fun _ => ())
+  == .error (.mergeReveal (.signatureMismatch t1.id))
+/-- Another bundle holding the first transfer. -/
+def otherBundle : TransitionBundle :=
+  { inputMap := (TransitionBundle.ofTransitions [t1]).inputMap.insert ⟨genesis.id, osAsset, 5⟩ t1.id
+    knownTransitions := [⟨t1.id, t1⟩] }
+-- an operation filed under another bundle is refused
+#guard ((issuer1.consumeFascia { fascia with bundles := OrdMap.ofList [(cid, otherBundle)] }
+  .tentative).map fun _ => ())
+  == .error (.inconsistency (.distinctBundleOp t1.id bundle1 otherBundle.bundleId))
+
+/-! ## Stale consignments -/
+
+/-- The transfer bundle under a fee-bumped witness. -/
+def fasciaRbf : Fascia :=
+  let tx := mkTx [utxoA]
+    [⟨0, .opReturn none⟩, ⟨546, .p2wpkh "issuer"⟩, ⟨8000, .p2wpkh "issuer-btc"⟩]
+  (commitBundles tx [(cid, TransitionBundle.ofTransitions [t1])] 5).toOption.get!
+def validRbf : ValidConsignment :=
+  let c : Consignment := { toBob with bundles := (fasciaRbf.witnessBundle? cid).toList }
+  let r := (chain.resolver .bitcoinRegtest).withConsignmentTxes [fasciaRbf.sealWitness.tx]
+  (c.validate true niaRules r cfg).toOption.get!
+/-- `r`, failing to resolve `t`. -/
+def failOn (t : Txid) (r : Resolver) : Resolver :=
+  let resolve (x : Txid) : Except WitnessResolverError WitnessStatus :=
+    if x == t then .error (.resolverIssue none "down") else r.resolveWitness x
+  { r with resolveWitness := resolve }
+
+-- the witness is gone: the stored alternative is asked again, gone too, and the consignment stale
+#guard fasciaRbf.witnessId != wtxid
+#guard (bob1.consumeConsignment validRbf (chain.resolver .bitcoinRegtest))
+  matches .error .absentValidWitness
+-- a stored alternative archived by a reorg but mined again keeps the bundle valid
+#guard (bob3.consumeConsignment validRbf (chainMined.resolver .bitcoinRegtest)) matches .ok _
+-- an alternative the resolver fails on fails the acceptance
+#guard ((bob1.consumeConsignment validRbf (failOn wtxid (chain.resolver .bitcoinRegtest))).map
+  fun _ => ()) == .error (.witnessUnresolved wtxid (.resolverIssue none "down"))
+
+/-! ## Invalidation reaching later descendants -/
+
+def tZ : Transition := onWitness [spendGenesis] [(51, 1000)]
+def fZ : Fascia := fasciaOf utxoA tZ 1
+def tX : Transition := onWitness [⟨tZ.id, osAsset, 0⟩] [(52, 1000)]
+def fX : Fascia := fasciaOf ⟨fZ.witnessId, 1⟩ tX 2
+def tY : Transition := onWitness [⟨tX.id, osAsset, 0⟩] [(53, 1000)]
+def fY : Fascia := fasciaOf ⟨fX.witnessId, 1⟩ tY 3
+/-- A resolver knowing only the witness of `f`, in the mempool. -/
+def onlyTx (f : Fascia) : Resolver :=
+  (chain.resolver .bitcoinRegtest).withConsignmentTxes [f.sealWitness.tx]
+def z1 : Stock :=
+  ((((issuer0.consumeFascia fZ .tentative).bind (·.consumeFascia fX .tentative)).toOption.get!)
+    |>.updateWitnesses (onlyTx fZ)).1
+def z2 : Stock := (((z1.consumeFascia fY .tentative).toOption.get!).updateWitnesses (onlyTx fY)).1
+
+-- X's witness is gone: X is invalid
+#guard z1.invalidOps.contains tX.id && !z1.invalidOps.contains tZ.id
+-- Y is then built on X; once Z's witness is gone too, Z, X and Y are invalid, Y's state hidden
+#guard [tZ.id, tX.id, tY.id].all z2.invalidOps.contains
+#guard z2.allocationsAt cid [⟨fY.witnessId, 1⟩] == []
+
+/-! ## SPV proofs a composition retrieves -/
+
+-- a mined witness the stash has no proof of gets one from the resolver, returned to be kept
+#guard ((bob2.consign cid [utxoB] [] [] true (some chainMined.spvResolver)).map fun (c, ps) =>
+  (c.bundles.map (·.spvProof), ps)) == .ok ([spv], [(wtxid, spv.get!)])
+#guard ((bob2.storeSpvProofs [(wtxid, spv.get!)]).witness? wtxid).bind (·.spvProof) == spv
+-- without a resolver, or with one that has no proof, the bundle carries none
+#guard ((bob2.consign cid [utxoB] [] [] true).map fun (c, ps) => (c.bundles.map (·.spvProof), ps))
+  == .ok ([none], [])
+#guard ((bob2.consign cid [utxoB] [] [] true (some chain.spvResolver)).map fun (c, ps) =>
+  (c.bundles.map (·.spvProof), ps)) == .ok ([none], [])
+-- a proof the stash holds is not asked for
+#guard ((bobS.consign cid [utxoB] [] [] true (some chainMined.spvResolver)).map (·.2)) == .ok []
+-- a transfer from a fascia: its ancestors get proofs, the fascia's witness is not mined
+#guard ((bob2.transferFromFascia cid [back] [] [] fasciaBack (some chainMined.spvResolver)).map
+  fun (c, _) => c.bundles.map (·.spvProof.isSome)) == .ok [true, false]
+
+/-! ## Bundles of one height -/
+
+/-- Two outputs of the issuance, on outputs 1 and 2 of the witness. -/
+def v1 : Transition :=
+  { contractId := cid, transitionType := tsTransfer, inputs := [spendGenesis]
+    assignments := OrdMap.ofList [(osAsset, .fungible
+      [(.revealed (GraphSeal.witnessVout 1 21), ⟨500⟩),
+       (.revealed (GraphSeal.witnessVout 2 22), ⟨500⟩)])] }
+def gv1 : Fascia :=
+  let tx := mkTx [utxoA] [⟨0, .opReturn none⟩, ⟨546, .p2wpkh "a"⟩, ⟨546, .p2wpkh "b"⟩]
+  (commitBundles tx [(cid, TransitionBundle.ofTransitions [v1])] 1).toOption.get!
+def va : Transition := onWitness [⟨v1.id, osAsset, 0⟩] [(31, 500)]
+def vb : Transition := onWitness [⟨v1.id, osAsset, 1⟩] [(32, 500)]
+def gva : Fascia := fasciaOf ⟨gv1.witnessId, 1⟩ va 2
+def gvb : Fascia := fasciaOf ⟨gv1.witnessId, 2⟩ vb 3
+/-- The two independent tentative bundles a transition joining `ins` is consigned with. -/
+def joined (ins : List Opout) : Except StockError (List BundleId) :=
+  let v3 := onWitness ins [(41, 1000)]
+  let tx := mkTx [⟨gva.witnessId, 1⟩, ⟨gvb.witnessId, 1⟩] [⟨0, .opReturn none⟩, ⟨546, .p2wpkh "c"⟩]
+  let g3 := (commitBundles tx [(cid, TransitionBundle.ofTransitions [v3])] 4).toOption.get!
+  let st := [gv1, gva, gvb, g3].foldl
+    (fun s f => (s.consumeFascia f .tentative).toOption.get!) issuer0
+  (st.consign cid [⟨g3.witnessId, 1⟩] [] [] true).map fun (c, _) =>
+    ((c.bundles.map (·.bundle.bundleId)).drop 1).take 2
+def ab : List Opout := [⟨va.id, osAsset, 0⟩, ⟨vb.id, osAsset, 0⟩]
+
+-- bundles of one height go in bundle id order, whatever order the inputs name them in
+#guard joined ab == joined ab.reverse
+#guard (joined ab).map (fun l => l.length == 2 && l == l.mergeSort fun x y => compare x y != .gt)
+  == .ok true
+
+/-! ## Fascia bundles out of order -/
+
+def bundle2 : BundleId := (TransitionBundle.ofTransitions [t1, t2]).bundleId
+-- a transition placed after its child (`ConcealedTransition`, as rgb-ops names it)
+#guard ((issuer1.transferFromFascia cid [⟨fascia2.witnessId, 2⟩] [] [] fascia2r).map
+  (·.1.bundles.length)) == .error (.concealedTransition bundle2 t1.id)
+/-- The fascia with the first transition concealed. -/
+def fascia2c : Fascia := { fascia2 with bundles := fascia2.bundles.mapValues fun b =>
+  { b with knownTransitions := b.knownTransitions.filter (·.opid != t1.id) } }
+-- a transition the bundle conceals (`UnorderedTransition`, as rgb-ops names it)
+#guard ((issuer1.transferFromFascia cid [⟨fascia2.witnessId, 2⟩] [] [] fascia2c).map
+  (·.1.bundles.length)) == .error (.unorderedTransition bundle2 t1.id)
+
+/-! ## Contract state -/
+
+def state1 : ContractState :=
+  ({ contractId := cid, schemaId := genesis.schemaId } : ContractState).addOperation
+    (.genesis genesis) none none
+-- an operation added twice adds its global values once
+#guard (state1.addOperation (.genesis genesis) none none).globalValues gsIssuedSupply
+  (fun _ => none) 5 == [⟨.amount 1000⟩]
 
 end Rgb.Examples.StockScenario

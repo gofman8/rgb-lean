@@ -19,8 +19,8 @@ namespace Rgb
 /-- Tag of consignment ids. -/
 def consignmentTag : String := "urn:lnp-bp:rgb:consignment#2024-03-11"
 
-/-- A bundle with its witness (`WitnessBundle`); equality of witness bundles is
-by witness txid. -/
+/-- A bundle with its witness (`WitnessBundle`). Lean equality compares every field;
+rgb-ops compares witness ids only (`witnessId`). -/
 structure WitnessBundle where
   tx : Tx
   spvProof : Option SpvProof := none
@@ -77,6 +77,8 @@ inductive ConsignmentVer where
   | v1
   deriving DecidableEq, Repr, Inhabited
 
+/-- A consignment (`Consignment`). Lean equality compares every field; rgb-ops compares the
+witness bundles by witness id only. -/
 structure Consignment where
   version : ConsignmentVer := .v1
   /-- `true`: transfer consignment; `false`: contract consignment. -/

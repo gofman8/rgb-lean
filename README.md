@@ -54,7 +54,7 @@ layer keys assets by these texts.
 | Commitments | `Commit.Mpc`, `Commit.Dbc` | multi-protocol commitment trees, proofs and the merkle blocks witnesses keep; opret and tapret commitments; anchors; SPV proofs |
 | Validation | `Consensus.Validation`, `Consensus.Resolver` | both validation phases with every failure and warning (those that never arise are marked); witness resolvers |
 | Standard types | `Stl.Types`, `Stl.Value` | ticker, name, details, precision, terms, token data, EVM and bridge types, with their bounds, strict-encoded sizes and the errors of building them from text |
-| Containers and stash | `Ops.State`, `Ops.Consignment`, `Ops.Psbt`, `Ops.Witness`, `Ops.Stock` | consignments, fascia; RGB data in a PSBT (transitions, consumer maps, opret host) and its commit; the stash: import, acceptance, composition, visibility, reorg (in)validation |
+| Containers and stash | `Ops.State`, `Ops.Consignment`, `Ops.Psbt`, `Ops.Witness`, `Ops.Stock` | consignments, fascia; RGB data in a PSBT (transitions, consumer maps, opret host) and its commit; the stash: import, acceptance with merge-revealed copies, composition with retrieved SPV proofs, visibility, reorg (in)validation |
 | Invoices | `Invoice.Amount`, `Invoice.Invoice` | amounts in fast32 text, coin amounts, allocations; the `rgb:` invoice URI with its parser (every error, in the library's order), printer and builder; rgb-lib's invoice layer: invoice data, the assignment each schema accepts, recipient ids, transport endpoints |
 | Wallet | `Lib.*` | rgb-lib: constants, enums, all 166 errors, objects, database, wallet state, balances, UTXO slots, vanilla operations, issuance of the five schemas, receive, send, refresh, out-of-band exchange, fail and delete, inflate, burn, link, BFA mints (begin, end, received mints waiting for their bridge locks), reject lists, the transfer status machine |
 | Proxies | `Lib.ProxyCrypto`, `Lib.Proxy`, `Lib.ProxyClient` | proxy protocol 1.0, a proxy server, the wallet through proxies |
@@ -108,7 +108,11 @@ the modules that state each bound.
   rgb-schemas; schema ids; the VM's entries, jumps, jump counter and `extr`.
 - `Stock`: stashes through a transfer and a reorganisation; seal witnesses that
   do not merge; the SPV proofs a stash stores, keeps or drops; stored and
-  composed bundle order.
+  composed bundle order; ancestors spending several outputs of one parent;
+  merge-revealed copies and copies that do not merge; stale consignments and their
+  alternative witnesses; invalidation reaching later descendants; SPV proofs a
+  composition retrieves; bundles of one height; fascia bundles out of order;
+  contract state.
 - `Wallet`, `Transfer`, `Operations2`: two rgb-lib wallets: setup, issuance,
   blind and witness receives, sends, donations, out-of-band exchange, refresh,
   settlement, balances, inflate, burn, link and their listing, failing and
@@ -138,7 +142,8 @@ the modules that state each bound.
   are spent elsewhere; mint rights moved by a send.
 - `Contracts`: contract import and export, fee estimation; an IFA asset imported
   or received and its known circulating supply.
-- `Psbt`: double spends inside a PSBT, opret host, commit rules.
+- `Psbt`: double spends and copies that do not merge inside a PSBT, opret host,
+  commit rules in rgb-psbt-utils' order, a host that is final.
 - `RejectList`: reject-list decisions.
 - `Invoice`: amounts and allocations as text, the test invoices of
   rgb-invoicing read back unchanged, every parse error and which one wins,
@@ -181,6 +186,10 @@ the modules that state each bound.
   that byte.
 - An issuance whose name or reject list URL holds an ASCII control character returns an
   `internal` error where rgb-lib's contract builder panics.
+- A PSBT flags at most one opret host and no tapret host; a commit that fails leaves
+  the PSBT as it was, where rgb-psbt-utils may keep the MPC messages it set.
+- A consignment is composed from the requested operations in the order given, where
+  rgb-ops takes them from a hash set.
 - A send spends all state of the asset on its selected UTXOs.
 - A received witness counts as a donation when it is already on chain.
 - A proxy answers every call at once; a call to a URL where no proxy answers

@@ -48,6 +48,8 @@ inductive Inconsistency where
   | opBundleAbsent (o : OpId)
   | outpointUnknown (o : Outpoint) (c : ContractId)
   | distinctBundleContract (b : BundleId)
+  /-- An operation is filed under another bundle (`DistinctBundleOp`). -/
+  | distinctBundleOp (o : OpId) (present expected : BundleId)
   | bundleWitnessUnknown (b : BundleId)
   deriving DecidableEq, Repr
 
@@ -72,14 +74,34 @@ inductive StockError where
   /-- A fascia has no bundle for the contract (`ConsignError::UnrelatedContract`). -/
   | unrelatedContract (c : ContractId)
   | noRequestedTransition (b : BundleId)
+  /-- A transition a fascia bundle's requested ones spend from is one of its known transitions
+  placed after its child (`ConsignError::ConcealedTransition`). -/
+  | concealedTransition (b : BundleId) (o : OpId)
+  /-- A transition a fascia bundle's requested ones spend from is in its input map and not
+  known (`ConsignError::UnorderedTransition`). -/
+  | unorderedTransition (b : BundleId) (o : OpId)
   /-- A fascia bundle knows a transition its input map does not reference. -/
   | invalidBundle (c : ContractId) (b : BundleId)
+  /-- An incoming copy of an operation does not merge with the stored one (`DataError`). -/
   | mergeReveal (e : MergeRevealError)
   /-- A seal witness does not merge with the stored one (`DataError`). -/
   | witnessMerge (e : SealWitnessMergeError)
   /-- An anchor's MPC proof puts its contract elsewhere (`DataError`). -/
   | invalidMpcProof (e : Mpc.InvalidProof)
   deriving DecidableEq, Repr
+
+/-- Where a composition retrieves the SPV proofs the stash lacks (`ResolveSpvProof`). -/
+abbrev SpvResolver := Txid → Except WitnessResolverError SpvProof
+
+/-- The SPV proofs a composition retrieved, in txid order (`RetrievedSpvProofs`). -/
+abbrev RetrievedSpvProofs := List (Txid × SpvProof)
+
+/-- The SPV proof of a transaction mined on the simulated chain (an indexer's
+`resolve_spv_proof`). -/
+def Chain.spvResolver (c : Chain) : SpvResolver := fun t =>
+  match c.spvProof? t with
+  | some p => .ok p
+  | none => .error (.resolverIssue (some t) "transaction not mined")
 
 structure Stock where
   schemas : List SchemaRules := []
@@ -177,37 +199,54 @@ private def addGlobals (s : Stock) (cid : ContractId) (op : Operation) (bundle :
   let rows := (op.globalEntries none).map fun (ty, e) => GlobalRow.mk cid ty e.ord e.value bundle
   { s with globals := s.globals ++ rows.filter (fun r => !s.globals.contains r) }
 
-/-- Store genesis, merging revealed seals into a stored copy. -/
-def consumeGenesis (s : Stock) (g : Genesis) : Stock :=
+/-- Store genesis, merged into a stored copy (`consume_genesis`): a seal revealed in either copy
+stays revealed; state and indexes come from the incoming copy. -/
+def consumeGenesis (s : Stock) (g : Genesis) : Except StockError Stock := do
   let cid := g.contractId
-  let s := if (s.genesis? cid).isSome then s else { s with geneses := s.geneses ++ [g] }
+  let s ← match s.genesis? cid with
+    | none => pure { s with geneses := s.geneses ++ [g] }
+    | some old =>
+      let merged ← (old.mergeReveal g).mapError .mergeReveal
+      pure { s with geneses := s.geneses.map fun x => if x.contractId == cid then merged else x }
   let s := addGlobals s cid (.genesis g) none
-  addAssignments s cid (.genesis g) none none
+  return addAssignments s cid (.genesis g) none none
 
-/-- Index a bundle under a witness (`index_bundle`) and store its known transitions. -/
-def consumeBundle (s : Stock) (cid : ContractId) (b : TransitionBundle) (witness : Txid) :
+/-- Index a bundle under a witness and derive the state of its known transitions (`index_bundle`,
+`add_transition`): a bundle filed under another contract, or an operation filed under another
+bundle, is refused, and so is an assignment of a contract without genesis. -/
+def indexBundle (s : Stock) (cid : ContractId) (b : TransitionBundle) (witness : Txid) :
     Except StockError Stock := do
   let bid := b.bundleId
   if let some c := (s.bundleContract.find? (·.1 == bid)).map (·.2) then
     if c != cid then throw (.inconsistency (.distinctBundleContract bid))
-  let mut s := { s with
-    bundleContract := if s.bundleContract.any (·.1 == bid) then s.bundleContract else s.bundleContract ++ [(bid, cid)]
-    bundleWitnesses := if s.bundleWitnesses.contains (bid, witness) then s.bundleWitnesses
-      else s.bundleWitnesses ++ [(bid, witness)] }
-  -- merge the bundle with a stored copy (`merge_reveal`): transitions it did not know go last
-  let merged := match s.bundle? bid with
-    | none => b
-    | some old => b.knownTransitions.foldl (fun (acc : TransitionBundle) (kt : KnownTransition) =>
-        if acc.knows kt.opid then acc else { acc with knownTransitions := acc.knownTransitions ++ [kt] }) old
-  s := { s with bundles := (s.bundles.filter (·.1 != bid)) ++ [(bid, merged)] }
+  let contracts := if s.bundleContract.any (·.1 == bid) then s.bundleContract
+    else s.bundleContract ++ [(bid, cid)]
+  let witnesses := if s.bundleWitnesses.contains (bid, witness) then s.bundleWitnesses
+    else s.bundleWitnesses ++ [(bid, witness)]
+  let mut s := { s with bundleContract := contracts, bundleWitnesses := witnesses }
   for kt in b.knownTransitions do
     let t := kt.transition
-    s := { s with
-      opBundle := if s.opBundle.any (·.1 == kt.opid) then s.opBundle else s.opBundle ++ [(kt.opid, bid)]
-      opInputs := s.opInputs ++ (t.inputs.map (·, kt.opid, bid)).filter (fun e => !s.opInputs.contains e) }
+    if let some present := s.bundleOf? kt.opid then
+      if present != bid then throw (.inconsistency (.distinctBundleOp kt.opid present bid))
+    if !t.assignments.isEmpty && (s.genesis? cid).isNone then
+      throw (.inconsistency (.contractAbsent cid))
+    let inputs := (t.inputs.map (·, kt.opid, bid)).filter (!s.opInputs.contains ·)
+    let opBundle := if s.opBundle.any (·.1 == kt.opid) then s.opBundle
+      else s.opBundle ++ [(kt.opid, bid)]
+    s := { s with opBundle, opInputs := s.opInputs ++ inputs }
     s := addGlobals s cid (.transition t) (some bid)
     s := addAssignments s cid (.transition t) (some witness) (some bid)
   return s
+
+/-- Store a bundle, merged into a stored copy (`consume_bundle`): a transition both know is
+merge-revealed, one only the incoming copy knows goes last. -/
+def consumeBundle (s : Stock) (b : TransitionBundle) : Except StockError Stock := do
+  let bid := b.bundleId
+  match s.bundle? bid with
+  | none => return { s with bundles := s.bundles ++ [(bid, b)] }
+  | some old =>
+    let merged ← (old.mergeReveal b).mapError .mergeReveal
+    return { s with bundles := s.bundles.map fun (i, x) => (i, if i == bid then merged else x) }
 
 /-- Store a seal witness, merging it into a stored copy (`consume_witness`): the DBC proofs
 must be equal and the MPC blocks of one commitment, whose revealed leaves are joined; a stored
@@ -229,15 +268,21 @@ def setSpvProof (s : Stock) (t : Txid) (p : Option SpvProof) : Stock :=
 
 /-! ## (In)validation -/
 
-/-- Mark an operation and every operation built on it invalid (`set_ops_as_invalid`). -/
-def setOpsInvalid (s : Stock) (op : OpId) : Stock :=
-  let rec go (fuel : Nat) (s : Stock) (todo : List OpId) : Stock :=
+/-- Mark operations and every operation built on them invalid (`set_ops_as_invalid`), depth
+first. The operations `visited` by one update are walked once; one already invalid is walked
+again, as it may have gained descendants. Returns the stash and the visited operations. -/
+def setOpsInvalid (s : Stock) (ops : List OpId) (visited : List OpId := []) :
+    Stock × List OpId :=
+  -- each step pops one operation, and pushes its children when it was not visited
+  let rec go (fuel : Nat) (s : Stock) (visited todo : List OpId) : Stock × List OpId :=
     match fuel, todo with
-    | 0, _ | _, [] => s
+    | 0, _ | _, [] => (s, visited)
     | fuel + 1, o :: rest =>
-      if s.invalidOps.contains o then go fuel s rest
-      else go fuel { s with invalidOps := s.invalidOps ++ [o] } (rest ++ s.childOps o)
-  go (s.opBundle.length + s.opInputs.length + 1) s [op]
+      if visited.contains o then go fuel s visited rest
+      else
+        let invalidOps := if s.invalidOps.contains o then s.invalidOps else s.invalidOps ++ [o]
+        go fuel { s with invalidOps } (visited ++ [o]) (s.childOps o ++ rest)
+  go (ops.length + s.opInputs.length + 1) s visited ops
 
 /-- Valid again: operations of bundles with a valid witness whose inputs are
 valid (`maybe_update_ops_as_valid`), repeated until nothing changes. -/
@@ -292,11 +337,13 @@ def resolveWitnessOrd (r : Resolver) (l : Layer1) (txid : Txid) (spv : Option Sp
   | .ok st => return (st.witnessOrd, check)
 
 /-- Accept a validated consignment (`consume_consignment`): re-resolve every
-witness; a bundle left with no valid witness (and no valid alternative witness in
-the stash) refuses the consignment (`absentValidWitness`); otherwise store
-genesis, witnesses, bundles and indexes, and revalidate what a reorg had
-invalidated. The schema must be imported. An SPV proof no check verified is not
-stored unless the stash holds that very proof and the chain did not refute it; a
+witness; for a bundle whose witness is not valid, resolve the bundle's stored
+witnesses in txid order up to the first valid one. A bundle left with no valid
+witness (by these answers, or by the stored status of an alternative not asked
+about) refuses the consignment (`absentValidWitness`); otherwise store genesis,
+witnesses, bundles and indexes, and revalidate what a reorg had invalidated.
+The schema must be imported. An SPV proof no check verified is not stored
+unless the stash holds that very proof and the chain did not refute it; a
 refuted proof the stash holds is dropped. -/
 def consumeConsignment (s : Stock) (vc : ValidConsignment) (r : Resolver) : Except StockError Stock := do
   let c := vc.consignment
@@ -312,7 +359,15 @@ def consumeConsignment (s : Stock) (vc : ValidConsignment) (r : Resolver) : Exce
       if let some p := w.spvProof then
         if check == .refuted || check == .uncheckable then
           unverified := unverified ++ [(w.witnessId, p, check == .refuted)]
-  let ordOf (t : Txid) : Option WitnessOrd := ((resolved.find? (·.1 == t)).map (·.2)) <|> s.ord? t
+  for w in c.bundles do
+    if (resolved.lookup w.witnessId).any WitnessOrd.isValid then continue
+    for t in (s.witnessIdsOf w.bundle.bundleId).mergeSort fun a b => compare a b != .gt do
+      if !(resolved.any (·.1 == t)) then
+        match r.resolveWitness t with
+        | .error e => throw (.witnessUnresolved t e)
+        | .ok st => resolved := resolved ++ [(t, st.witnessOrd)]
+      if (resolved.lookup t).any WitnessOrd.isValid then break
+  let ordOf (t : Txid) : Option WitnessOrd := resolved.lookup t <|> s.ord? t
   let stale := c.bundles.filter fun w =>
     !((ordOf w.witnessId).any WitnessOrd.isValid) &&
     !((s.witnessIdsOf w.bundle.bundleId).any fun t => (ordOf t).any WitnessOrd.isValid)
@@ -328,14 +383,15 @@ def consumeConsignment (s : Stock) (vc : ValidConsignment) (r : Resolver) : Exce
     if refuted && stored then s := s.setSpvProof t none
   let known := (s.secretSeals.map (·.2))
   let c := c.revealSeals known
-  s := s.consumeGenesis c.genesis
+  s ← s.consumeGenesis c.genesis
   for w in c.bundles do
     s := putWitnessOrd s w.witnessId ((ordOf w.witnessId).getD .archived)
-    s ← s.consumeBundle cid w.bundle w.witnessId
+    s ← s.indexBundle cid w.bundle w.witnessId
     let block ← (Mpc.MerkleBlock.ofProof w.anchor.mpcProof cid w.bundle.bundleId).mapError
       .invalidMpcProof
     let spv := if unstorable.contains w.witnessId then none else w.spvProof
     s ← s.consumeWitness ⟨w.tx, block, w.anchor.dbcProof, spv⟩
+    s ← s.consumeBundle w.bundle
   return s.revalidate
 
 /-- Consume a fascia (`consume_fascia`): store the witness with the given status
@@ -346,8 +402,9 @@ def consumeFascia (s : Stock) (f : Fascia) (o : WitnessOrd) : Except StockError 
   s := putWitnessOrd s t o
   for (cid, b) in f.bundles.toList do
     if b.checkOpidCommitments.toOption.isNone then throw (.invalidBundle cid b.bundleId)
+    s ← s.indexBundle cid b t
     if (s.genesis? cid).isNone then throw (.inconsistency (.contractAbsent cid))
-    s ← s.consumeBundle cid b t
+    s ← s.consumeBundle b
   return s
 
 /-! ## State -/
@@ -405,127 +462,204 @@ def updateWitnesses (s : Stock) (r : Resolver) (afterHeight : Nat := 1) : Stock 
     | .mined p => p.height ≥ max afterHeight 1
     | .tentative | .archived => true
     | .ignored => false
-  let (s', failed) := candidates.foldl (fun (acc : Stock × List Txid) (t, old) =>
-    let (s, failed) := acc
+  -- every status first, with the witnesses that became archived
+  let step (acc : Stock × List Txid × List Txid) (e : Txid × WitnessOrd) :=
+    let (s, failed, archived) := acc
+    let (t, old) := e
     match resolveWitnessOrd r l t ((s.witness? t).bind (·.spvProof)) with
-    | .error _ => (s, failed ++ [t])
+    | .error _ => (s, failed ++ [t], archived)
     | .ok (o, check) =>
       let s := if check == .refuted then s.setSpvProof t none else s
-      let s := putWitnessOrd s t o
-      if old.isValid && !o.isValid then
-        let s := (s.bundlesOfWitness t).foldl (fun s b =>
-          if s.bundleHasValidWitness b then s else (s.opsInBundle b).foldl setOpsInvalid s) s
-        (s, failed)
-      else (s, failed)) (s, [])
-  (s'.revalidate, failed)
+      let archived := if old.isValid && !o.isValid then archived ++ [t] else archived
+      (putWitnessOrd s t o, failed, archived)
+  let (s, failed, archived) := candidates.foldl step (s, [], [])
+  -- then the operations of their bundles left without a valid witness, in one walk
+  let bundles := (archived.flatMap s.bundlesOfWitness).filter (!s.bundleHasValidWitness ·)
+  let s := (s.setOpsInvalid (bundles.flatMap s.opsInBundle)).1
+  (s.revalidate, failed)
 
 /-! ## Composing consignments -/
 
 /-- Height used to order bundles: mined height, tentative and ignored last. -/
 def ordHeight : WitnessOrd → Nat
   | .mined p => p.height
-  | .tentative => 4294967294
-  | .ignored => 4294967295
-  | .archived => 4294967295
+  | .tentative => Bound.u32 - 1
+  | .ignored => Bound.u32
+  | .archived => Bound.u32
 
-/-- The witness bundle of a stored bundle with the requested known transitions: the first one
-alone (`witness_bundle` with `to_concealed_except`), then the others revealed in the order
-given (`reveal_transition`). -/
-def witnessBundle (s : Stock) (cid : ContractId) (bid : BundleId) (opids : List OpId) (w : Txid) :
+/-- The witness bundle of a stored bundle revealing only `opid` (`witness_bundle` with
+`to_concealed_except`), anchored by witness `w`. -/
+def witnessBundle (s : Stock) (cid : ContractId) (bid : BundleId) (opid : OpId) (w : Txid) :
     Except StockError WitnessBundle := do
   let some b := s.bundle? bid | throw (.inconsistency (.bundleAbsent bid))
-  let some first := opids.find? b.knows | throw (.noRequestedTransition bid)
-  let mut wb ← (b.concealedExcept first).mapError fun _ => StockError.unrelatedTransition first
-  for o in opids do
-    if let some t := b.transition? o then
-      wb ← ((wb.revealTransition t).map (·.1)).mapError fun _ => StockError.unrelatedTransition o
+  let wb ← (b.concealedExcept opid).mapError fun _ => StockError.unrelatedTransition opid
   let some sw := s.witness? w | throw (.inconsistency (.witnessAbsent w))
   let some a := sw.anchor? cid | throw (.inconsistency (.witnessMissesContract w bid cid))
   return { tx := sw.tx, spvProof := sw.spvProof, anchor := a, bundle := wb }
 
+/-- Bundles being composed with their heights, and mined witnesses lacking a stored SPV proof. -/
+structure Composition where
+  bundles : List (BundleId × WitnessBundle × Nat) := []
+  pendingSpv : List Txid := []
+  deriving Inhabited
+
+/-- Compose an operation's transition (`consign_operations`, `consign_bundles`): the first
+operation of a bundle selects the bundle's best valid witness, a later one is revealed in it.
+Returns the transition's inputs. -/
+def compose (s : Stock) (cid : ContractId) (acc : Composition) (o : OpId) :
+    Except StockError (Composition × List OpId) := do
+  let some bid := s.bundleOf? o | throw (.inconsistency (.opBundleAbsent o))
+  let some b := s.bundle? bid | throw (.inconsistency (.bundleAbsent bid))
+  let some t := b.transition? o | throw (.concealed bid o)
+  let inputs := t.inputs.map (·.op)
+  match acc.bundles.find? (·.1 == bid) with
+  | some (_, wb, _) =>
+    let (rb, _) ← (wb.bundle.revealTransition t).mapError fun _ => .unrelatedTransition o
+    let reveal (e : BundleId × WitnessBundle × Nat) : BundleId × WitnessBundle × Nat :=
+      if e.1 == bid then (bid, { e.2.1 with bundle := rb }, e.2.2) else e
+    return ({ acc with bundles := acc.bundles.map reveal }, inputs)
+  | none =>
+    let ids := s.witnessIdsOf bid
+    if ids.isEmpty then throw (.inconsistency (.bundleWitnessUnknown bid))
+    let (w, ord) ← s.selectValidWitness ids
+    let wb ← s.witnessBundle cid bid o w
+    let pending := wb.spvProof.isNone && (ord matches .mined _)
+    let pendingSpv := if pending then acc.pendingSpv ++ [w] else acc.pendingSpv
+    return ({ bundles := acc.bundles ++ [(bid, wb, ordHeight ord)], pendingSpv }, inputs)
+
+/-- The stack's top operation that is neither genesis nor `seen`, and the stack below it. -/
+def popUnseen (gid : OpId) (seen : List OpId) : List OpId → Option (OpId × List OpId)
+  | [] => none
+  | o :: rest => if o == gid || seen.contains o then popUnseen gid seen rest else some (o, rest)
+
+/-- Compose the `start` operations in order, then their ancestors (`consign_operations`,
+`consign_bundles`): inputs go on a stack (top first), and each operation the stack holds is
+composed once. -/
+def composeAll (s : Stock) (cid : ContractId) (init : Composition) (start stack : List OpId) :
+    Except StockError Composition := do
+  let gid : OpId := ⟨cid.d⟩
+  let mut acc := init
+  let mut stack := stack
+  for o in start do
+    if o == gid then continue
+    let (acc', inputs) ← s.compose cid acc o
+    acc := acc'
+    stack := inputs.reverse ++ stack
+  -- each step composes a stored operation not seen yet, or fails
+  let mut seen : List OpId := []
+  for _ in [0:s.opBundle.length + 1] do
+    match popUnseen gid seen stack with
+    | none => break
+    | some (o, rest) =>
+      seen := seen ++ [o]
+      let (acc', inputs) ← s.compose cid acc o
+      acc := acc'
+      stack := inputs.reverse ++ rest
+  return acc
+
+/-- Order composed bundles (`order_bundles`): by height, then bundle id; each goes after the
+composed bundles it spends from, the first ready one in that order going next. -/
+def orderBundles (s : Stock) (wbs : List (BundleId × WitnessBundle × Nat)) :
+    Except StockError (List WitnessBundle) := do
+  let sorted := wbs.mergeSort fun a b =>
+    a.2.2 < b.2.2 || (a.2.2 == b.2.2 && compare a.1 b.1 != .gt)
+  let ids := sorted.map (·.1)
+  -- the bundle of an operation: a composed bundle knowing it, or the stored one
+  let bundleOf (o : OpId) : Option BundleId :=
+    ((sorted.find? (·.2.1.bundle.knows o)).map (·.1)) <|> s.bundleOf? o
+  let deps (bid : BundleId) (wb : WitnessBundle) : List BundleId :=
+    (wb.bundle.knownTransitions.flatMap fun kt => kt.transition.inputs.filterMap (bundleOf ·.op))
+      |>.filter fun d => d != bid && ids.contains d
+  let mut placed : List BundleId := []
+  let mut out : List WitnessBundle := []
+  let mut rest := sorted
+  for _ in sorted do
+    match rest.find? fun (bid, wb, _) => (deps bid wb).all placed.contains with
+    | none => throw .bundlesInconsistency
+    | some (bid, wb, _) =>
+      placed := placed ++ [bid]
+      out := out ++ [wb]
+      rest := rest.filter (·.1 != bid)
+  return out
+
+/-- Attach the SPV proofs of pending witnesses (`attach_spv_proofs`), best effort: a proof the
+resolver does not give is left out; a bundle carrying a proof keeps it. Returns the proofs. -/
+def attachSpvProofs (c : Consignment) (pending : List Txid) :
+    Option SpvResolver → Consignment × RetrievedSpvProofs
+  | none => (c, [])
+  | some r =>
+    let ids := pending.eraseDups.mergeSort fun a b => compare a b != .gt
+    let proofs := ids.filterMap fun t => (r t).toOption.map (t, ·)
+    let fill (w : WitnessBundle) : WitnessBundle :=
+      if w.spvProof.isNone then { w with spvProof := proofs.lookup w.witnessId } else w
+    ({ c with bundles := c.bundles.map fill }, proofs)
+
+/-- Store retrieved SPV proofs (`store_spv_proofs`); an unknown witness is skipped. -/
+def storeSpvProofs (s : Stock) (proofs : RetrievedSpvProofs) : Stock :=
+  proofs.foldl (fun s (t, p) => s.setSpvProof t (some p)) s
+
 /-- Compose a consignment (`consign`): the operations assigning to `outputs` or
 `secrets`, the requested `opids`, and all their ancestors, each in a bundle
-anchored by its best valid witness, ordered by height and dependency. -/
+anchored by its best valid witness, ordered by height, bundle id and dependency.
+With a resolver, the SPV proofs the stash lacks for mined witnesses are attached
+and returned. -/
 def consign (s : Stock) (cid : ContractId) (outputs : List Outpoint) (secrets : List SecretSeal)
-    (opids : List OpId) (transfer : Bool) : Except StockError Consignment := do
+    (opids : List OpId) (transfer : Bool) (spv : Option SpvResolver := none) :
+    Except StockError (Consignment × RetrievedSpvProofs) := do
   let some g := s.genesis? cid | throw (.inconsistency (.contractAbsent cid))
-  if (s.rules? g.schemaId).isNone then throw (.schemaNotImported g.schemaId)
   for o in outputs do
     if !(s.outpointOpouts.any fun (c, op, _) => c == cid && op == o) then
       throw (.inconsistency (.outpointUnknown o cid))
   let fromOutputs := (s.outpointOpouts.filter fun (c, o, _) => c == cid && outputs.contains o).map (·.2.2.op)
   let fromSecrets := (s.secretOpouts.filter fun (c, sec, _) => c == cid && secrets.contains sec).map (·.2.2.op)
-  let start := (opids ++ fromOutputs ++ fromSecrets).eraseDups.filter (· != g.id)
-  -- walk ancestors
-  let mut todo := start
-  let mut seen : List OpId := []
-  let mut fuel := s.opBundle.length + 1
-  while fuel > 0 && !todo.isEmpty do
-    fuel := fuel - 1
-    let o := todo.headD default
-    todo := todo.drop 1
-    if seen.contains o || o == g.id then continue
-    seen := seen ++ [o]
-    let some bid := s.bundleOf? o | throw (.inconsistency (.opBundleAbsent o))
-    let some b := s.bundle? bid | throw (.inconsistency (.bundleAbsent bid))
-    let some t := b.transition? o | throw (.concealed bid o)
-    todo := todo ++ t.inputs.map (·.op)
-  -- group by bundle, pick witnesses
-  let bids := (seen.filterMap s.bundleOf?).eraseDups
-  let mut wbs : List (WitnessBundle × Nat) := []
-  for bid in bids do
-    let ids := s.witnessIdsOf bid
-    if ids.isEmpty then throw (.inconsistency (.bundleWitnessUnknown bid))
-    let (w, o) ← s.selectValidWitness ids
-    let wb ← s.witnessBundle cid bid (seen.filter fun op => s.bundleOf? op == some bid) w
-    wbs := wbs ++ [(wb, ordHeight o)]
-  -- order: by height, then parents before children
-  let sorted := (wbs.mergeSort fun a b => a.2 ≤ b.2).map (·.1)
-  let deps (wb : WitnessBundle) : List BundleId :=
-    (wb.bundle.knownTransitions.flatMap fun kt => kt.transition.inputs.filterMap fun i => s.bundleOf? i.op)
-      |>.filter (· != wb.bundle.bundleId)
-  let mut placed : List WitnessBundle := []
-  let mut rest := sorted
-  let mut fuel2 := sorted.length + 1
-  while fuel2 > 0 && !rest.isEmpty do
-    fuel2 := fuel2 - 1
-    match rest.find? fun wb => (deps wb).all fun d =>
-        placed.any (·.bundle.bundleId == d) || !(sorted.any (·.bundle.bundleId == d)) with
-    | none => throw .bundlesInconsistency
-    | some wb =>
-      placed := placed ++ [wb]
-      rest := rest.filter (·.bundle.bundleId != wb.bundle.bundleId)
-  if !rest.isEmpty then throw .bundlesInconsistency
-  return { transfer, genesis := g, bundles := if transfer then placed else [] }
+  let acc ← s.composeAll cid {} (opids ++ fromOutputs ++ fromSecrets).eraseDups []
+  if (s.rules? g.schemaId).isNone then throw (.schemaNotImported g.schemaId)
+  let bundles ← s.orderBundles acc.bundles
+  let c : Consignment := { transfer, genesis := g, bundles := if transfer then bundles else [] }
+  return attachSpvProofs c acc.pendingSpv spv
 
 /-- The contract consignment of a contract (`export_contract`). -/
 def exportContract (s : Stock) (cid : ContractId) : Except StockError Consignment :=
-  s.consign cid [] [] [] false
+  (s.consign cid [] [] [] false).map (·.1)
 
 /-- A transfer whose last bundle comes from a fascia not consumed yet
 (`transfer_from_fascia`): the fascia transitions paying `outputs`/`secrets` (or
-listed in `opids`) and their ancestors from the stash. -/
-def transferFromFascia (s : Stock) (cid : ContractId) (outputs : List Outpoint) (secrets : List SecretSeal)
-    (opids : List OpId) (f : Fascia) : Except StockError Consignment := do
+listed in `opids`) and those of the bundle they spend from, then their ancestors
+from the stash; one they spend from that the bundle's input map holds but the walk
+back through its known transitions did not keep is refused. SPV proofs as `consign`. -/
+def transferFromFascia (s : Stock) (cid : ContractId) (outputs : List Outpoint)
+    (secrets : List SecretSeal) (opids : List OpId) (f : Fascia)
+    (spv : Option SpvResolver := none) : Except StockError (Consignment × RetrievedSpvProofs) := do
   let some b := f.bundles.find? cid | throw (.unrelatedContract cid)
+  let bid := b.bundleId
   let w := f.witnessId
   let requested (kt : KnownTransition) : Bool :=
     opids.contains kt.opid || kt.transition.assignments.toList.any fun (_, ta) =>
       ta.items.any fun (bs, _) => match bs.revealed? with
         | some g => outputs.contains (g.outpointOr w)
         | none => secrets.contains bs.toSecret
-  let (keep, _) := b.knownTransitions.reverse.foldl (fun (acc : List KnownTransition × List OpId) kt =>
+  -- from the last known transition back: the requested ones and those they spend from
+  let step (acc : List KnownTransition × List OpId) (kt : KnownTransition) :=
     let (keep, required) := acc
     if required.contains kt.opid || requested kt then
-      (kt :: keep, required.filter (· != kt.opid) ++ kt.transition.inputs.map (·.op))
-    else (keep, required)) ([], [])
-  if keep.isEmpty then throw (.noRequestedTransition b.bundleId)
+      (kt :: keep, (required.filter (· != kt.opid) ++ kt.transition.inputs.map (·.op)).eraseDups)
+    else (keep, required)
+  let (keep, required) := b.knownTransitions.reverse.foldl step ([], [])
+  let required := required.mergeSort fun a b => compare a b != .gt
+  if let some o := required.find? b.inputMapOpids.contains then
+    match required.find? b.knownOpids.contains with
+    | some k => throw (.concealedTransition bid k)
+    | none => throw (.unorderedTransition bid o)
+  if keep.isEmpty then throw (.noRequestedTransition bid)
   let some a := f.sealWitness.anchor? cid | throw (.unrelatedContract cid)
   let last : WitnessBundle := { tx := f.sealWitness.tx, anchor := a, bundle := { b with knownTransitions := keep } }
-  let parents := (keep.flatMap fun kt => kt.transition.inputs.map (·.op)).filter fun o =>
-    !(keep.any (·.opid == o))
-  let base ← s.consign cid [] [] parents true
-  return { base with bundles := base.bundles ++ [last] }
+  -- the required operations go on the stack largest first
+  let init : Composition := { bundles := [(bid, last, Bound.u32)] }
+  let acc ← s.composeAll cid init [] required.reverse
+  let some g := s.genesis? cid | throw (.inconsistency (.contractAbsent cid))
+  if (s.rules? g.schemaId).isNone then throw (.schemaNotImported g.schemaId)
+  let bundles ← s.orderBundles acc.bundles
+  return attachSpvProofs { transfer := true, genesis := g, bundles } acc.pendingSpv spv
 
 end Stock
 

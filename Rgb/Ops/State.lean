@@ -1,4 +1,5 @@
 import Rgb.Consensus.Vm
+import Rgb.Consensus.Bundle
 import Rgb.Bitcoin.Chain
 
 /-!
@@ -69,10 +70,11 @@ structure ContractState where
 namespace ContractState
 
 /-- Add an operation's global state and its revealed assignments (`add_operation`).
-Concealed seals add nothing; an allocation already present is not added twice. -/
+Concealed seals add nothing; a global entry or an allocation already present is not added
+twice. -/
 def addOperation (st : ContractState) (op : Operation) (witness : Option Txid)
     (bundleId : Option BundleId) : ContractState :=
-  let globals := op.globalEntries witness
+  let globals := (op.globalEntries witness).filter (!st.globals.contains ·)
   let allocs := op.assignments.toList.flatMap fun (ty, ta) =>
     ta.items.zipIdx.filterMap fun ((bs, st), i) =>
       bs.revealed?.map fun s =>
@@ -150,28 +152,58 @@ inductive MergeRevealError where
   | contractMismatch
   deriving DecidableEq, Repr
 
+/-- Merge the assignments of a second copy into the first (`MergeReveal for Assignments`): every
+type of the second must be in the first; position by position, a revealed seal of the second
+replaces the first's. -/
+def Assignments.mergeReveal {σ : Type} [SealKind σ] (a b : Assignments σ) :
+    Except MergeRevealError (Assignments σ) := do
+  for (ty, _) in b.toList do
+    if !a.contains ty then throw .assignmentsDifferentKeys
+  let merged := a.toList.map fun (ty, ta) =>
+    match b.find? ty with
+    | none => (ty, ta)
+    | some tb =>
+      -- the seal at position `i`: the second copy's when it is revealed there
+      let seal' (s : BuilderSeal σ) (i : Nat) : BuilderSeal σ :=
+        match tb.seals[i]? with
+        | some y => if y.isRevealed then y else s
+        | none => s
+      (ty, match ta with
+        | .declarative l => .declarative (l.zipIdx.map fun (s, i) => seal' s i)
+        | .fungible l => .fungible (l.zipIdx.map fun ((s, v), i) => (seal' s i, v))
+        | .structured l => .structured (l.zipIdx.map fun ((s, d), i) => (seal' s i, d)))
+  return ⟨merged⟩
+
 /-- Merge two copies of the same transition: a revealed seal wins over a
 concealed one; signatures must agree (`MergeReveal for Transition`). -/
 def Transition.mergeReveal (a b : Transition) : Except MergeRevealError Transition := do
   if a.id != b.id then throw (.operationMismatch a.id b.id)
-  for (ty, _) in b.assignments.toList do
-    if !a.assignments.contains ty then throw .assignmentsDifferentKeys
-  let merged := a.assignments.toList.map fun (ty, ta) =>
-    match b.assignments.find? ty with
-    | none => (ty, ta)
-    | some tb =>
-      let pick (x y : BuilderSeal GraphSeal) : BuilderSeal GraphSeal :=
-        if y.isRevealed then y else x
-      let sealsB := tb.seals
-      (ty,
-        match ta with
-        | .declarative l => .declarative (l.zipIdx.map fun (s, i) => (sealsB[i]?.map (pick s)).getD s)
-        | .fungible l => .fungible (l.zipIdx.map fun ((s, v), i) => ((sealsB[i]?.map (pick s)).getD s, v))
-        | .structured l => .structured (l.zipIdx.map fun ((s, d), i) => ((sealsB[i]?.map (pick s)).getD s, d)))
+  let assignments ← a.assignments.mergeReveal b.assignments
   let sig ← match a.signature, b.signature with
     | none, none => pure none
     | some s, none | none, some s => pure (some s)
     | some s, some s' => if s == s' then pure (some s) else throw (.signatureMismatch a.id)
-  return { a with assignments := ⟨merged⟩, signature := sig }
+  return { a with assignments, signature := sig }
+
+/-- Merge two copies of the same genesis: a revealed seal wins over a concealed one
+(`MergeReveal for Genesis`). -/
+def Genesis.mergeReveal (a b : Genesis) : Except MergeRevealError Genesis := do
+  if a.id != b.id then throw (.operationMismatch a.id b.id)
+  let assignments ← a.assignments.mergeReveal b.assignments
+  return { a with assignments }
+
+/-- Merge a second copy of a bundle into the first (`MergeReveal for TransitionBundle`): a
+transition both know is merged, one only the second knows goes last. -/
+def TransitionBundle.mergeReveal (a b : TransitionBundle) :
+    Except MergeRevealError TransitionBundle := do
+  let mut kts := a.knownTransitions
+  for kt in b.knownTransitions do
+    match kts.findIdx? (·.opid == kt.opid) with
+    | some i =>
+      let some old := kts[i]? | continue
+      let t ← old.transition.mergeReveal kt.transition
+      kts := kts.set i { old with transition := t }
+    | none => kts := kts ++ [kt]
+  return { a with knownTransitions := kts }
 
 end Rgb
