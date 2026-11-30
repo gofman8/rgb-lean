@@ -76,7 +76,7 @@ def pushTransitions (p : RgbPsbt) (ts : List Transition) : Except PsbtError (Rgb
       q := { q with transitions := q.transitions ++ [(opid, t)] }
       added := added + 1
     let mut cons := q.consumersOf t.contractId
-    for i in t.inputs do
+    for i in t.inputs.toList do
       match cons.find? i with
       | some other => if other != opid then throw .doubleSpend
       | none => cons := cons.insert i opid

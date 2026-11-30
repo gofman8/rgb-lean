@@ -167,8 +167,8 @@ structure Transition where
   transitionType : TransitionType
   metadata : Metadata := {}
   globals : GlobalState := {}
-  /-- Spent owned state: 1 to 65535 distinct opouts (`Inputs`). -/
-  inputs : List Opout
+  /-- Spent owned state: 1 to 65535 opouts, an ordered set (`Inputs`). -/
+  inputs : OrdSet Opout
   assignments : Assignments GraphSeal := {}
   signature : Option Signature := none
   deriving DecidableEq, Repr, Inhabited
@@ -249,7 +249,7 @@ def globals : Operation → GlobalState
 
 def inputs : Operation → List Opout
   | genesis _ => []
-  | transition t => t.inputs
+  | transition t => t.inputs.toList
 
 /-- Assignments with genesis seals turned into graph seals (`transmutate_seals`). -/
 def assignments : Operation → Assignments GraphSeal

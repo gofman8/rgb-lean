@@ -62,7 +62,8 @@ def icid : ContractId := ig.contractId
 
 /-- Inflate: spend the 400 allowance, issue `issued`, keep `left` as allowance. -/
 def inflate (issued outAsset left allowedMeta : UInt64) : Transition :=
-  { contractId := icid, transitionType := tsInflation, inputs := [⟨ig.id, osInflation, 0⟩]
+  { contractId := icid, transitionType := tsInflation
+    inputs := OrdSet.ofList [⟨ig.id, osInflation, 0⟩]
     metadata := OrdMap.ofList [(msAllowedInflation, amt allowedMeta)]
     globals := OrdMap.ofList [(gsIssuedSupply, [amt issued])]
     assignments := OrdMap.ofList
@@ -85,7 +86,7 @@ def inflNoMeta : Transition := { inflate 100 100 300 300 with metadata := {} }
 
 /-- Burn the 600 asset allocation with a declared burned amount. -/
 def burn (burned : Option UInt64) : Transition :=
-  { contractId := icid, transitionType := tsBurn, inputs := [⟨ig.id, osAsset, 0⟩]
+  { contractId := icid, transitionType := tsBurn, inputs := OrdSet.ofList [⟨ig.id, osAsset, 0⟩]
     globals := match burned with
       | some b => OrdMap.ofList [(gsBurnedAsset, [amt b])]
       | none => {} }
@@ -103,7 +104,7 @@ def burnW (t : Transition) : WitnessBundle := witness icid [coin 1] [t]
 /-- Link: spend the link right and name the linked contract. -/
 def other : ContractId := ⟨Digest.of "contract" ["other"]⟩
 def link : Transition :=
-  { contractId := icid, transitionType := tsLink, inputs := [⟨ig.id, osLink, 0⟩]
+  { contractId := icid, transitionType := tsLink, inputs := OrdSet.ofList [⟨ig.id, osLink, 0⟩]
     globals := OrdMap.ofList [(gsLinkedToContract, [⟨.contractId other.d⟩])] }
 #guard check ifaRules ig [witness icid [coin 3] [link]] matches .ok _
 -- the link right is spent by the link: linking twice needs a second right
@@ -127,7 +128,8 @@ def ug : Genesis := udaGenesis 0 1
 #guard failsWith (check udaRules (udaGenesis 0 2) []) (udaGenesis 0 2).id 10
 
 def udaMove (index : UInt32) (fraction : UInt64) : Transition :=
-  { contractId := ug.contractId, transitionType := tsTransfer, inputs := [⟨ug.id, osAsset, 0⟩]
+  { contractId := ug.contractId, transitionType := tsTransfer
+    inputs := OrdSet.ofList [⟨ug.id, osAsset, 0⟩]
     assignments := OrdMap.ofList [(osAsset, .structured [(wseal 1, ⟨.allocation ⟨index⟩ fraction⟩)])] }
 
 #guard check udaRules ug [witness ug.contractId [coin 4] [udaMove 0 1]] matches .ok _
@@ -150,7 +152,7 @@ def bcid : ContractId := bg.contractId
 #guard check bfaRules bg [] matches .ok _
 
 def mint (issued outAsset : UInt64) : Transition :=
-  { contractId := bcid, transitionType := tsMint, inputs := [⟨bg.id, osMint, 0⟩]
+  { contractId := bcid, transitionType := tsMint, inputs := OrdSet.ofList [⟨bg.id, osMint, 0⟩]
     metadata := OrdMap.ofList [(msBeforeBlock, ⟨.blockNumber ⟨1000⟩⟩)]
     globals := OrdMap.ofList [(gsIssuedSupply, [amt issued])]
     assignments := OrdMap.ofList [(osAsset, .fungible [(wseal 1, ⟨outAsset⟩)])] }
@@ -172,7 +174,8 @@ def mintClaim : Claim := .lock (mint 500 500).id mintW.tx.txid 500 1000
     (·.status) == .error (.inr (mint 500 500).id)
 
 /-- A mint of 500 spending mint right `no`, in a witness of its own. -/
-def mintOf (no : UInt16) : Transition := { mint 500 500 with inputs := [⟨bg.id, osMint, no⟩] }
+def mintOf (no : UInt16) : Transition :=
+  { mint 500 500 with inputs := OrdSet.ofList [⟨bg.id, osMint, no⟩] }
 def mintWOf (no : UInt16) : WitnessBundle := witness bcid [coin (5 + no.toNat)] [mintOf no]
 def claimOf (no : UInt16) : Claim := .lock (mintOf no).id (mintWOf no).tx.txid 500 1000
 /-- The two mints, the one whose claim sorts last first. -/
@@ -191,7 +194,7 @@ def twoMintsResolver : Resolver :=
 
 /-- Propagate: one mint right becomes three. -/
 def propagate : Transition :=
-  { contractId := bcid, transitionType := tsPropagate, inputs := [⟨bg.id, osMint, 1⟩]
+  { contractId := bcid, transitionType := tsPropagate, inputs := OrdSet.ofList [⟨bg.id, osMint, 1⟩]
     assignments := OrdMap.ofList [(osMint, .declarative [wseal 1, wseal 2, wseal 3])] }
 #guard check bfaRules bg [witness bcid [coin 6] [propagate]] matches .ok _
 
@@ -205,7 +208,8 @@ def pg : Genesis :=
     assignments := OrdMap.ofList [(osAsset, .fungible [(gseal 7, ⟨100⟩)])] }
 
 def pfaMove : Transition :=
-  { contractId := pg.contractId, transitionType := tsTransfer, inputs := [⟨pg.id, osAsset, 0⟩]
+  { contractId := pg.contractId, transitionType := tsTransfer
+    inputs := OrdSet.ofList [⟨pg.id, osAsset, 0⟩]
     assignments := OrdMap.ofList [(osAsset, .fungible [(wseal 1, ⟨100⟩)])] }
 def signedBy (k : String) : Transition := { pfaMove with signature := some (Signature.sign k pfaMove.id.d) }
 

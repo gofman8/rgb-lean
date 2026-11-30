@@ -50,7 +50,8 @@ def niaCid : ContractId := niaGenesis.contractId
 def bobSeal : GraphSeal := GraphSeal.ofOutpoint utxoB 42
 
 def niaTransfer : Transition :=
-  { contractId := niaCid, transitionType := tsTransfer, inputs := [⟨niaGenesis.id, osAsset, 0⟩]
+  { contractId := niaCid, transitionType := tsTransfer
+    inputs := OrdSet.ofList [⟨niaGenesis.id, osAsset, 0⟩]
     assignments := OrdMap.ofList [(osAsset, .fungible
       [(.concealed bobSeal.conceal, ⟨600⟩), (.revealed (GraphSeal.witnessVout 1 7), ⟨400⟩)])] }
 
@@ -149,7 +150,8 @@ def bfaGenesis (rejectList : Option RejectListLocation) : Genesis :=
 
 /-- Mint 500 units spending the mint right; the lock has to be included before block 30. -/
 def mintOf (g : Genesis) : Transition :=
-  { contractId := g.contractId, transitionType := tsMint, inputs := [⟨g.id, osMint, 0⟩]
+  { contractId := g.contractId, transitionType := tsMint
+    inputs := OrdSet.ofList [⟨g.id, osMint, 0⟩]
     metadata := OrdMap.ofList [(msBeforeBlock, ⟨.blockNumber ⟨30⟩⟩)]
     globals := OrdMap.ofList [(gsIssuedSupply, [⟨.amount 500⟩])]
     assignments := OrdMap.ofList
@@ -243,7 +245,7 @@ def twoRights : Genesis :=
 def mintNo (no : UInt16) : Transition :=
   let out : GraphSeal := GraphSeal.witnessVout 1 (9 + no.toUInt64)
   { mintOf twoRights with
-    inputs := [⟨twoRights.id, osMint, no⟩]
+    inputs := OrdSet.ofList [⟨twoRights.id, osMint, no⟩]
     assignments := OrdMap.ofList [(osAsset, .fungible [(.revealed out, ⟨500⟩)])] }
 /-- Both mints in one witness. -/
 def twoW : WitnessBundle := witnessOf twoRights.contractId [utxoA, utxoB] [mintNo 0, mintNo 1]

@@ -150,7 +150,7 @@ def mintT : Transition :=
 -- the mint is saved as initiated, as a mint
 #guard aliceB1.transferStatuses bfa |>.contains (mintIdx, .initiated, .mint)
 -- it spends one mint right, records the amount as issued and commits to block 80
-#guard mintT.transitionType == Schemas.tsMint && mintT.inputs.length == 1 &&
+#guard mintT.transitionType == Schemas.tsMint && mintT.inputs.size == 1 &&
   mintT.globals.find? Schemas.gsIssuedSupply == some [⟨.amount 500⟩] &&
   mintT.metadata.find? Schemas.msBeforeBlock == some ⟨.blockNumber ⟨80⟩⟩
 -- the consignment waits on the recipient's proxy before the transaction is signed

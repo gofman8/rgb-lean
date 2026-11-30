@@ -132,12 +132,17 @@ def bobR : Stock × List Txid := bobS.updateWitnesses (chainReorg.resolver .bitc
 -- an update whose header read fails reports the witness and keeps its status and proof
 #guard (bobS.updateWitnesses downHeaders).2 == [wtxid]
 #guard ((bobS.updateWitnesses downHeaders).1.witness? wtxid).bind (·.spvProof) == spv
+-- the status stays mined in its block, also when the resolver gives the witness another block
+def downReorg : Resolver :=
+  { chainReorg.resolver .bitcoinRegtest with getBlockHeader := downHeaders.getBlockHeader }
+#guard bobS.ord? wtxid == some (.mined ⟨3, 1700001200⟩) && [downHeaders, downReorg].all fun r =>
+  (bobS.updateWitnesses r).2 == [wtxid] && (bobS.updateWitnesses r).1.ord? wtxid == bobS.ord? wtxid
 
 /-! ## Bundle order -/
 
 /-- A second transition in the same bundle, spending the change of the first. -/
 def t2 : Transition :=
-  { contractId := cid, transitionType := tsTransfer, inputs := [⟨t1.id, osAsset, 1⟩]
+  { contractId := cid, transitionType := tsTransfer, inputs := OrdSet.ofList [⟨t1.id, osAsset, 1⟩]
     assignments :=
       OrdMap.ofList [(osAsset, .fungible [(.revealed (GraphSeal.witnessVout 2 9), ⟨400⟩)])] }
 def fascia2 : Fascia :=
@@ -161,7 +166,7 @@ def fasciaOf (prev : Outpoint) (t : Transition) (e : UInt64) : Fascia :=
   (commitBundles tx [(cid, TransitionBundle.ofTransitions [t])] e).toOption.get!
 /-- A transfer of `ins` to amounts on output 1 of its witness, each with a blinding. -/
 def onWitness (ins : List Opout) (outs : List (UInt64 × UInt64)) : Transition :=
-  { contractId := cid, transitionType := tsTransfer, inputs := ins
+  { contractId := cid, transitionType := tsTransfer, inputs := OrdSet.ofList ins
     assignments := OrdMap.ofList [(osAsset, .fungible
       (outs.map fun (b, a) => (.revealed (GraphSeal.witnessVout 1 b), ⟨a⟩)))] }
 /-- The three outputs of a transition. -/
@@ -183,7 +188,7 @@ def toU3 : Consignment := (chained.consign cid [⟨fu3.witnessId, 1⟩] [] [] tr
   [fu1.sealWitness.tx, fu2.sealWitness.tx, fu3.sealWitness.tx]) cfg) matches .ok _
 /-- Two halves of the issuance, on outputs 1 and 2 of the witness. -/
 def w1 : Transition :=
-  { contractId := cid, transitionType := tsTransfer, inputs := [spendGenesis]
+  { contractId := cid, transitionType := tsTransfer, inputs := OrdSet.ofList [spendGenesis]
     assignments := OrdMap.ofList [(osAsset, .fungible
       [(.revealed (GraphSeal.witnessVout 1 61), ⟨500⟩),
        (.revealed (GraphSeal.witnessVout 2 62), ⟨500⟩)])] }
@@ -329,7 +334,7 @@ def z2 : Stock := (((z1.consumeFascia fY .tentative).toOption.get!).updateWitnes
 
 /-- Two outputs of the issuance, on outputs 1 and 2 of the witness. -/
 def v1 : Transition :=
-  { contractId := cid, transitionType := tsTransfer, inputs := [spendGenesis]
+  { contractId := cid, transitionType := tsTransfer, inputs := OrdSet.ofList [spendGenesis]
     assignments := OrdMap.ofList [(osAsset, .fungible
       [(.revealed (GraphSeal.witnessVout 1 21), ⟨500⟩),
        (.revealed (GraphSeal.witnessVout 2 22), ⟨500⟩)])] }
@@ -355,6 +360,9 @@ def ab : List Opout := [⟨va.id, osAsset, 0⟩, ⟨vb.id, osAsset, 0⟩]
 #guard joined ab == joined ab.reverse
 #guard (joined ab).map (fun l => l.length == 2 && l == l.mergeSort fun x y => compare x y != .gt)
   == .ok true
+-- the composition meets `vb`'s bundle first (its input is the larger opout); `va`'s goes first
+#guard compare (⟨va.id, osAsset, 0⟩ : Opout) ⟨vb.id, osAsset, 0⟩ == .lt &&
+  (joined ab).map (·.head?) == .ok (some (TransitionBundle.ofTransitions [va]).bundleId)
 
 /-! ## Fascia bundles out of order -/
 

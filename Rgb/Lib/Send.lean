@@ -526,7 +526,7 @@ def colorOperation (w : Wallet) (now : Nat) (tx : Tx) (btcChange : Option Nat)
         let n := if c + 1 == chunks then outs.length else 1
         let these := outs.take n
         let t : Transition := { contractId := p.cid, transitionType := tt
-                                inputs := (ins.take maxIn).map (·.1)
+                                inputs := OrdSet.ofList ((ins.take maxIn).map (·.1))
                                 assignments := OrdMap.ofList [(ty, typedAssigns these)] }
         ins := ins.drop maxIn
         outs := outs.drop n
@@ -537,7 +537,8 @@ def colorOperation (w : Wallet) (now : Nat) (tx : Tx) (btcChange : Option Nat)
     -- the main transition, with what its operation records; left out when it spends nothing
     let types := (assigned.map (·.1)).eraseDups
     let base : Transition :=
-      { contractId := p.cid, transitionType := mainTt, inputs := mainInputs.map (·.1)
+      { contractId := p.cid, transitionType := mainTt
+        inputs := OrdSet.ofList (mainInputs.map (·.1))
         assignments := OrdMap.ofList (types.map fun ty =>
           (ty, typedAssigns ((assigned.filter (·.1 == ty)).map (·.2)))) }
     let paidTotal := (p.recipients.map (·.assignment.mainAmount)).sum
@@ -586,7 +587,7 @@ def colorOperation (w : Wallet) (now : Nat) (tx : Tx) (btcChange : Option Nat)
       slots := s'
       let tt := (rules.bind fun r => r.schema.defaultTransitionFor? op.ty).getD Schemas.tsTransfer
       let moved := OrdMap.ofList [(op.ty, typedAssigns [(.revealed (sealAt d k), st)])]
-      ts := ts ++ [{ contractId := cid, transitionType := tt, inputs := [op]
+      ts := ts ++ [{ contractId := cid, transitionType := tt, inputs := OrdSet.ofList [op]
                      assignments := moved }]
       k := k + 1
       out := { out with extra := out.extra ++ [(toString cid, o, a, d)] }

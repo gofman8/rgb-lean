@@ -230,7 +230,7 @@ def indexBundle (s : Stock) (cid : ContractId) (b : TransitionBundle) (witness :
       if present != bid then throw (.inconsistency (.distinctBundleOp kt.opid present bid))
     if !t.assignments.isEmpty && (s.genesis? cid).isNone then
       throw (.inconsistency (.contractAbsent cid))
-    let inputs := (t.inputs.map (·, kt.opid, bid)).filter (!s.opInputs.contains ·)
+    let inputs := (t.inputs.toList.map (·, kt.opid, bid)).filter (!s.opInputs.contains ·)
     let opBundle := if s.opBundle.any (·.1 == kt.opid) then s.opBundle
       else s.opBundle ++ [(kt.opid, bid)]
     s := { s with opBundle, opInputs := s.opInputs ++ inputs }
@@ -511,7 +511,7 @@ def compose (s : Stock) (cid : ContractId) (acc : Composition) (o : OpId) :
   let some bid := s.bundleOf? o | throw (.inconsistency (.opBundleAbsent o))
   let some b := s.bundle? bid | throw (.inconsistency (.bundleAbsent bid))
   let some t := b.transition? o | throw (.concealed bid o)
-  let inputs := t.inputs.map (·.op)
+  let inputs := t.inputs.toList.map (·.op)
   match acc.bundles.find? (·.1 == bid) with
   | some (_, wb, _) =>
     let (rb, _) ← (wb.bundle.revealTransition t).mapError fun _ => .unrelatedTransition o
@@ -568,7 +568,8 @@ def orderBundles (s : Stock) (wbs : List (BundleId × WitnessBundle × Nat)) :
   let bundleOf (o : OpId) : Option BundleId :=
     ((sorted.find? (·.2.1.bundle.knows o)).map (·.1)) <|> s.bundleOf? o
   let deps (bid : BundleId) (wb : WitnessBundle) : List BundleId :=
-    (wb.bundle.knownTransitions.flatMap fun kt => kt.transition.inputs.filterMap (bundleOf ·.op))
+    (wb.bundle.knownTransitions.flatMap fun kt =>
+      kt.transition.inputs.toList.filterMap (bundleOf ·.op))
       |>.filter fun d => d != bid && ids.contains d
   let mut placed : List BundleId := []
   let mut out : List WitnessBundle := []
@@ -642,7 +643,8 @@ def transferFromFascia (s : Stock) (cid : ContractId) (outputs : List Outpoint)
   let step (acc : List KnownTransition × List OpId) (kt : KnownTransition) :=
     let (keep, required) := acc
     if required.contains kt.opid || requested kt then
-      (kt :: keep, (required.filter (· != kt.opid) ++ kt.transition.inputs.map (·.op)).eraseDups)
+      let parents := kt.transition.inputs.toList.map (·.op)
+      (kt :: keep, (required.filter (· != kt.opid) ++ parents).eraseDups)
     else (keep, required)
   let (keep, required) := b.knownTransitions.reverse.foldl step ([], [])
   let required := required.mergeSort fun a b => compare a b != .gt

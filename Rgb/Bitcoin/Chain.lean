@@ -54,7 +54,7 @@ inductive BroadcastError where
   | valueExceedsInputs (inputs outputs : Nat)
   /-- The fee is below the mempool's minimum for the size ("min relay fee not met"). -/
   | minFeeNotMet (fee minFee : Nat)
-  /-- The fee is above what a broadcast accepts for the size ("max-fee-exceeded"). -/
+  /-- The fee is above `sendrawtransaction`'s maximum ("Fee exceeds maximum configured"). -/
   | maxFeeExceeded (fee maxFee : Nat)
   deriving DecidableEq, Repr
 
@@ -65,7 +65,7 @@ structure Chain where
   clock : Int := 1700000000
   /-- Lowest fee rate the mempool accepts, in sat/vB; 0 accepts any. -/
   minFeeRate : Nat := 0
-  /-- Highest fee rate a broadcast accepts, in sat/vB (`maxfeerate` of `sendrawtransaction`). -/
+  /-- Highest fee rate `sendrawtransaction` accepts, in sat/vB (its `maxfeerate`). -/
   maxFeeRate : Nat := 10000
   deriving Repr, Inhabited
 
@@ -112,9 +112,7 @@ def isUnspent (c : Chain) (o : Outpoint) : Bool := (c.output? o).isSome && (c.sp
 def inputValue (c : Chain) (tx : Tx) : Nat :=
   ((tx.inputs.filterMap fun i => c.output? i.prevout).map (·.value.toNat)).sum
 
-/-- Add a transaction to the mempool: some inputs and outputs, at most `maxMoney` out, no
-outpoint spent twice, every input unspent (no double spend), no more out than in, and the fee
-at the mempool's minimum. -/
+/-- Add a transaction to the mempool, refusing what a node's mempool refuses. -/
 def broadcast (c : Chain) (tx : Tx) : Except BroadcastError Chain := do
   if tx.inputs.isEmpty then throw .noInputs
   if tx.outputs.isEmpty then throw .noOutputs

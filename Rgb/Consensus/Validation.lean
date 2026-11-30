@@ -377,7 +377,7 @@ def validateTransition (rules : SchemaRules) (contractId : ContractId) (bundle :
   let mut st := st
   let mut seals : List Outpoint := []
   let mut prev : OrdMap AssignmentType (List RevealedState) := {}
-  for input in t.inputs.mergeSort (fun a b => compare a b != .gt) do
+  for input in t.inputs.toList do
     if bundle.inputMap.find? input != some opid then
       throw (.inputMapTransitionMismatch bundleId opid input)
     match st.spendable.find? (·.opout == input) with
@@ -394,7 +394,7 @@ def validateTransition (rules : SchemaRules) (contractId : ContractId) (bundle :
 
 /-- Add a transition's spent opouts to the DAG (`connect_transition`). -/
 def connectTransition (d : List DagNode) (kt : KnownTransition) : List DagNode :=
-  let spent := kt.transition.inputs.map fun i => (i, i.op)
+  let spent := kt.transition.inputs.toList.map fun i => (i, i.op)
   if d.any (·.opid == kt.opid) then
     d.map fun n => if n.opid == kt.opid then { n with spent := n.spent ++ spent } else n
   else d ++ [⟨kt.opid, spent⟩]

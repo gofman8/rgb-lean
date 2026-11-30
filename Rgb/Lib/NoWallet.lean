@@ -358,7 +358,7 @@ def rejectCheckOrigins (c : Consignment) : List Opout :=
   let terminal := c.terminalOps
   let opouts := (c.bundles.flatMap (·.bundle.knownTransitions)).flatMap fun kt =>
     if terminal.contains kt.opid then
-      kt.transition.inputs ++ kt.transition.assignments.toList.flatMap fun (ty, ta) =>
+      kt.transition.inputs.toList ++ kt.transition.assignments.toList.flatMap fun (ty, ta) =>
         (List.range ta.len).map fun no => ⟨kt.opid, ty, no.toUInt16⟩
     else []
   opouts.eraseDups
@@ -770,11 +770,11 @@ def bundleInfo (cid : ContractId) (schema : Option AssetSchema) (chainNet : Chai
     let t := kt.transition
     if t.contractId != cid then
       throw (.rgbInspection s!"{ctx}: transition {kt.opid} is of contract {t.contractId}")
-    let committed := !checkCommitments || (t.id == kt.opid && !t.inputs.isEmpty &&
-      t.inputs.all fun i => bundle.inputMap.find? i == some kt.opid)
+    let committed := !checkCommitments || (t.id == kt.opid && !t.inputs.toList.isEmpty &&
+      t.inputs.toList.all fun i => bundle.inputMap.find? i == some kt.opid)
     if !committed then throw (.rgbInspection s!"{ctx}: transition {kt.opid} is not committed")
     let mut inputs : List RgbInputInfo := []
-    for i in t.inputs do
+    for i in t.inputs.toList do
       let inBundle := opids.contains i.op
       let resolved := match bundleOutput bundle i with
         | some r => some r

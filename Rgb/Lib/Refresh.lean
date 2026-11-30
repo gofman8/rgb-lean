@@ -146,7 +146,8 @@ it pays at the address, with the blinding both keys derive when through a proxy,
 assignment to that vout, whatever its blinding, is received there. -/
 def findPayments (c : Consignment) (b : Beneficiary) (blinding : Option UInt64 := none) :
     List (Txid × Nat × List (Opout × AllocatedState)) :=
-  let spent := c.bundles.flatMap fun wb => wb.bundle.knownTransitions.flatMap (·.transition.inputs)
+  let spent := c.bundles.flatMap fun wb =>
+    wb.bundle.knownTransitions.flatMap (·.transition.inputs.toList)
   c.bundles.flatMap fun wb =>
     let tx := wb.tx
     let assigns := wb.bundle.knownTransitions.flatMap fun kt =>

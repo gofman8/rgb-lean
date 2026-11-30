@@ -52,9 +52,9 @@ def knows (b : TransitionBundle) (opid : OpId) : Bool := b.knownTransitions.any 
 def transition? (b : TransitionBundle) (opid : OpId) : Option Transition :=
   (b.knownTransitions.find? (·.opid == opid)).map (·.transition)
 
-/-- Sort known transitions so each follows the bundle transitions it spends from,
-keeping their order otherwise (`sort_known_transitions`): depth first from each
-transition in order, its first unsorted parent in input order goes before it. -/
+/-- Sort known transitions depth first (`sort_known_transitions`): from each in order, its
+unsorted parents in the bundle go before it, the first in input (`Opout`) order first;
+transitions that do not spend from each other can change places. -/
 def sortKnown (b : TransitionBundle) : TransitionBundle :=
   -- a stack of opids to place; a step pushes a parent, places the top, or drops a placed one
   let rec walk (fuel : Nat) (stack : List OpId) (unsorted sorted : List KnownTransition) :
@@ -65,7 +65,7 @@ def sortKnown (b : TransitionBundle) : TransitionBundle :=
       match unsorted.find? (·.opid == top) with
       | none => walk fuel rest unsorted sorted
       | some kt =>
-        match kt.transition.inputs.find? (fun i => unsorted.any (·.opid == i.op)) with
+        match kt.transition.inputs.toList.find? (fun i => unsorted.any (·.opid == i.op)) with
         | some i => walk fuel (i.op :: stack) unsorted sorted
         | none => walk fuel rest (unsorted.filter (·.opid != top)) (sorted ++ [kt])
   let kts := b.knownTransitions
@@ -102,7 +102,7 @@ def revealSeal (b : TransitionBundle) (s : GraphSeal) : TransitionBundle :=
 
 /-- Build a bundle from transitions: each input of each transition maps to it. -/
 def ofTransitions (ts : List Transition) : TransitionBundle :=
-  { inputMap := OrdMap.ofList (ts.flatMap fun t => t.inputs.map (·, t.id))
+  { inputMap := OrdMap.ofList (ts.flatMap fun t => t.inputs.toList.map (·, t.id))
     knownTransitions := ts.map fun t => ⟨t.id, t⟩ }
 
 end TransitionBundle

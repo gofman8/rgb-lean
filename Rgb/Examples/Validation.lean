@@ -71,7 +71,7 @@ def changeSeal : GraphSeal := GraphSeal.witnessVout 1 7
 def spendGenesis : Opout := ⟨genesis.id, osAsset, 0⟩
 
 def mkTransfer (toBob change : UInt64) (inputs : List Opout := [spendGenesis]) : Transition :=
-  { contractId := cid, transitionType := tsTransfer, inputs
+  { contractId := cid, transitionType := tsTransfer, inputs := OrdSet.ofList inputs
     assignments := OrdMap.ofList [(osAsset, .fungible
       [(.concealed bobSeal.conceal, ⟨toBob⟩), (.revealed changeSeal, ⟨change⟩)])] }
 
@@ -188,7 +188,7 @@ def answering (tx : Tx) (ord : WitnessOrd) : Resolver :=
 
 /-- A second transfer of the change, on output 1 of the transfer's witness, to the same seal. -/
 def t2 : Transition :=
-  { contractId := cid, transitionType := tsTransfer, inputs := [⟨t1.id, osAsset, 1⟩]
+  { contractId := cid, transitionType := tsTransfer, inputs := OrdSet.ofList [⟨t1.id, osAsset, 1⟩]
     assignments := OrdMap.ofList [(osAsset, .fungible [(.revealed changeSeal, ⟨400⟩)])] }
 /-- `t2` in a witness spending output `vout` of the transfer's witness, then the validation of
 both transfers. -/

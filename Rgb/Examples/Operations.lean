@@ -34,7 +34,7 @@ def changeSeal : GraphSeal := GraphSeal.witnessVout 1 99
 
 def transfer : Transition :=
   { contractId := cid, transitionType := tsTransfer
-    inputs := [⟨genesis.id, osAsset, 0⟩]
+    inputs := OrdSet.ofList [⟨genesis.id, osAsset, 0⟩]
     assignments := OrdMap.ofList [(osAsset, .fungible
       [(.concealed receiverSeal.conceal, ⟨600⟩), (.revealed changeSeal, ⟨400⟩)])] }
 
@@ -74,7 +74,7 @@ def stranger : Transition := { transfer with nonce := 5 }
 /-- A second transition of the same bundle that spends the first one's change. -/
 def chained : Transition :=
   { contractId := cid, transitionType := tsTransfer
-    inputs := [⟨transfer.id, osAsset, 1⟩]
+    inputs := OrdSet.ofList [⟨transfer.id, osAsset, 1⟩]
     assignments := OrdMap.ofList [(osAsset, .fungible [(.revealed (GraphSeal.witnessVout 2 5), ⟨400⟩)])] }
 
 -- known transitions are sorted so that a parent precedes its child
@@ -83,7 +83,8 @@ def chained : Transition :=
 
 /-- A third transition of the bundle, spending another genesis output. -/
 def other : Transition :=
-  { contractId := cid, transitionType := tsTransfer, inputs := [⟨genesis.id, osAsset, 1⟩]
+  { contractId := cid, transitionType := tsTransfer
+    inputs := OrdSet.ofList [⟨genesis.id, osAsset, 1⟩]
     assignments :=
       OrdMap.ofList [(osAsset, .fungible [(.revealed (GraphSeal.witnessVout 3 6), ⟨1⟩)])] }
 
@@ -100,6 +101,25 @@ def knowing (ts : List Transition) : TransitionBundle :=
   == .ok [transfer.id, chained.id, other.id]
 #guard ((knowing [chained, transfer]).revealTransition other).map (opidsOf ·.1)
   == .ok [chained.id, transfer.id, other.id]
+
+def fromTransfer : Opout := ⟨transfer.id, osAsset, 0⟩
+def fromOther : Opout := ⟨other.id, osAsset, 0⟩
+/-- A transition spending outputs of `transfer` and `other`, its inputs written as `ins`. -/
+def bothOf (ins : List Opout) : Transition :=
+  { contractId := cid, transitionType := tsTransfer, inputs := OrdSet.ofList ins
+    assignments :=
+      OrdMap.ofList [(osAsset, .fungible [(.revealed (GraphSeal.witnessVout 4 8), ⟨601⟩)])] }
+/-- That transition with its inputs written in descending `Opout` order. -/
+def both : Transition := bothOf [fromOther, fromTransfer]
+
+-- the inputs are a set: written in either order they make one transition, with one id
+#guard compare fromTransfer fromOther == .lt && both == bothOf [fromTransfer, fromOther]
+-- the parents of a transition go before it in input (`Opout`) order, however they are written
+#guard opidsOf (TransitionBundle.ofTransitions [both, transfer, other]).sortKnown
+  == [transfer.id, other.id, both.id]
+-- transitions that do not spend from each other can change places
+#guard opidsOf (TransitionBundle.ofTransitions [both, other, transfer]).sortKnown
+  == [transfer.id, other.id, both.id]
 
 -- global state, metadata and transition types show in hex, assignment types in decimal
 #guard (toString gsNominal, toString msBeforeBlock, toString tsTransfer, toString osAsset)
