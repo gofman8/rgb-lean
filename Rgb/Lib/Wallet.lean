@@ -278,12 +278,8 @@ def parseProxyAuthKeys (keys : List (String × String)) :
     out := out ++ [(url, ⟨Hex.ofBytes b⟩)]
   return out
 
-/-- Go online (`go_online`): the proxy authentication keys, then the EVM chains are checked (a
-failure leaves the wallet as it was); then the session is set, keeping the id of a session the
-wallet has (the model has one indexer). Unless skipped, the consistency check then syncs the
-unspent colored outputs, and the UTXOs the database thinks unspent must be unspent on chain, or
-spent by this wallet's own outgoing transfer waiting for its counterparty. A failed consistency
-check leaves the wallet online, without the outputs it synced (its database changes roll back). -/
+/-- `go_online`: proxy keys, EVM chains, the session (one indexer: an existing id stays), then the
+consistency check; a failed check keeps the session and rolls back what its sync added. -/
 def goOnline (w : Wallet) (world : World) (skipConsistencyCheck : Bool := false)
     (evmChains : List (Nat × Evm.EvmChain) := []) (proxyAuthKeys : List (String × String) := []) :
     Wallet × Online × Result Unit :=
@@ -403,10 +399,8 @@ def assetBalance (w : Wallet) (assetId : String) (now : Option Nat := none) : Re
   let _ ← w.asset? assetId
   return w.balanceOf assetId now
 
-/-- `list_unspents`: colored TXOs not spent, or spent with a coloring of a transfer waiting for
-confirmations, with their settled or future allocations (only the settled ones with
-`settledOnly`); a spent TXO left with none is dropped. Then the vanilla UTXOs the chain shows,
-not colorable. `now` tells which reusable invoices are live. -/
+/-- `list_unspents`: colored TXOs with their settled or future allocations (only the settled ones
+with `settledOnly`), then the vanilla UTXOs; `now` tells which reusable invoices are live. -/
 def listUnspents (w : Wallet) (c : Chain) (settledOnly : Bool := false)
     (now : Option Nat := none) : List Unspent :=
   let waiting := (w.db.assetTransfers.filter fun a =>

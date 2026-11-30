@@ -105,6 +105,15 @@ def world3 : World := { acked.2.1 with chain := acked.2.1.chain.mine, now := wor
 
 #guard acked.2.2 == some begun.2.txid
 #guard (world3.chain.confirmations begun.2.txid) == 1
+/-- Alice's colored UTXOs as `list_unspents` shows them: amounts and settled flags. -/
+def aliceListed (settledOnly : Bool) : List (List (Assignment × Bool)) :=
+  ((alice7.listUnspents world3.chain settledOnly).filter (·.utxo.colorable)).map
+    (·.rgbAllocations.map fun a => (a.assignment, a.settled))
+-- the spent inputs of the send waiting for confirmations stay listed, their allocations settled
+#guard aliceListed false
+  == [[(.fungible 600, true)], [(.fungible 400, true)], [], [], [], [(.fungible 400, false)]]
+-- `settledOnly` hides the 400 change still to settle, not its UTXO
+#guard aliceListed true == [[(.fungible 600, true)], [(.fungible 400, true)], [], [], [], []]
 
 /-- Both refresh: one confirmation is enough. -/
 def bobDone : Wallet × World × List (Nat × RefreshedTransfer) := (bob3.refresh world3 bobO).toOption.get!
