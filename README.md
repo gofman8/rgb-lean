@@ -113,8 +113,9 @@ that the model does not check (see Model simplifications).
   composed bundle order; ancestors spending several outputs of one parent;
   merge-revealed copies and copies that do not merge; stale consignments and their
   alternative witnesses; invalidation reaching later descendants; SPV proofs a
-  composition retrieves; bundles of one height; fascia bundles out of order;
-  contract state.
+  composition retrieves; bundles of one height and the order a composition reveals
+  the transitions of one bundle in; revalidation from an accepted consignment's
+  operations and from a witness valid again; fascia bundles out of order; contract state.
 - `Wallet`, `Transfer`, `Operations2`: two rgb-lib wallets: setup, issuance,
   blind and witness receives, sends, donations, out-of-band exchange, refresh,
   settlement, balances, inflate, burn, link, their begin and end and their
@@ -159,7 +160,8 @@ that the model does not check (see Model simplifications).
   Bitcoin Core (exact, online); an IFA asset imported or received and its known
   circulating supply.
 - `Psbt`: double spends and copies that do not merge inside a PSBT, opret host,
-  commit rules in rgb-psbt-utils' order, a host that is final.
+  commit rules in rgb-psbt-utils' order, the first `OP_RETURN` output as the only
+  host that takes the commitment, a host that is final.
 - `RejectList`: reject-list decisions; lines trimmed of Unicode white space.
 - `Invoice`: amounts and allocations as text, the test invoices of
   rgb-invoicing read back unchanged, every parse error and which one wins,
@@ -217,7 +219,9 @@ that the model does not check (see Model simplifications).
 - An issuance whose name or reject list URL holds an ASCII control character returns an
   `internal` error where rgb-lib's contract builder panics.
 - A PSBT flags at most one opret host and no tapret host; a commit that fails leaves
-  the PSBT as it was, where rgb-psbt-utils may keep the MPC messages it set.
+  the PSBT as it was, where rgb-psbt-utils keeps the MPC messages it set on the host and,
+  after an `OpretProhibited` refusal, the MPC entropy, commitment and proof it put on the
+  first `OP_RETURN` output, so a later commit of that PSBT is refused as finalized.
 - A consignment is composed from the requested operations in the order given, where
   rgb-ops takes them from a hash set.
 - A send spends all state of the asset on its selected UTXOs.

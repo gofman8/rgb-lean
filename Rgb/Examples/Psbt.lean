@@ -31,7 +31,15 @@ def signedBy (k : String) : Transition := { t1 with signature := some (Signature
 def pushed : RgbPsbt := ((base.pushTransitions [t1]).toOption.get!).1
 #guard ({ tx := base.tx } : RgbPsbt).commit matches .error .noCloseMethod
 #guard pushed.commit matches .error .noCloseMethod
+/-- A consumer of the issuance whose transition is absent. -/
+def orphan : RgbPsbt :=
+  { tx := base.tx, consumers := [(cid, OrdMap.ofList [(spendGenesis, t1.id)])] }
+-- its bundle fails before the missing close method
+#guard (orphan.commit.map fun _ => ()) == .error (.invalidTransitionsNumber cid 0)
 #guard ({ pushed with closeMethod := some .opretFirst } : RgbPsbt).commit matches .error (.noHostOutput .opretFirst)
+-- without host and contracts, the host is missed first
+#guard ({ tx := base.tx, closeMethod := some .opretFirst } : RgbPsbt).commit
+  matches .error (.noHostOutput .opretFirst)
 #guard ({ base.setOpretHost with closeMethod := some .opretFirst } : RgbPsbt).commit
   matches .error .noContracts
 -- the model flags no tapret host
@@ -42,10 +50,21 @@ def ready : RgbPsbt := { pushed.setOpretHost with closeMethod := some .opretFirs
 -- the commitment goes into the first OP_RETURN output, which must exist and be the host
 #guard ({ pushed with closeMethod := some .opretFirst, opretHost := some 0 } : RgbPsbt).commit
   matches .error (.noProperOutput .opretFirst)
-def twoOpret : RgbPsbt :=
+/-- `pushed` with an `OP_RETURN` output after its payment. -/
+def opretLast : RgbPsbt :=
   { pushed with tx := { pushed.tx with outputs := pushed.tx.outputs ++ [⟨0, .opReturn none⟩] } }
-#guard ({ twoOpret with closeMethod := some .opretFirst, opretHost := some 0 } : RgbPsbt).commit
+#guard ({ opretLast with closeMethod := some .opretFirst, opretHost := some 0 } : RgbPsbt).commit
   matches .error .opretProhibited
+/-- `opretLast` with a second `OP_RETURN` output, before the payment. -/
+def twoOpret : RgbPsbt :=
+  let outputs := ⟨0, .opReturn none⟩ :: opretLast.tx.outputs
+  { opretLast with tx := { opretLast.tx with outputs } }
+/-- `p` committing by opret with output `h` flagged as host. -/
+def hostAt (p : RgbPsbt) (h : Nat) : RgbPsbt :=
+  { p with closeMethod := some .opretFirst, opretHost := some h }
+-- a host on the second `OP_RETURN` output is refused; on the first, it takes the commitment
+#guard (hostAt twoOpret 2).commit matches .error .opretProhibited
+#guard ((hostAt twoOpret 0).commit.map (·.1.mpcCommitments)) == .ok [0]
 -- a commit takes the host flag off; flagged again, the host holds the commitment and is final
 def committed : RgbPsbt := (ready.commit.toOption.get!).1
 #guard committed.opretHost == none && committed.mpcCommitments == [0]

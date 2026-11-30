@@ -14,7 +14,10 @@ not archived and, for owned state, its operation is not marked invalid. A
 witness-output seal lands on the same output index of every witness of its
 bundle. When a witness becomes archived (reorg, replacement) the operations of
 bundles left without a valid witness, and everything built on them, become
-invalid; they become valid again when a witness is valid again.
+invalid. A witness that becomes valid, or an accepted consignment revealing an
+invalid operation, revalidates from the operations of those bundles, then from the
+invalid children of each operation found valid; an operation the walk does not
+reach stays invalid.
 -/
 
 namespace Rgb
@@ -134,11 +137,21 @@ def ord? (s : Stock) (t : Txid) : Option WitnessOrd := (s.ords.find? (·.1 == t)
 def bundleOf? (s : Stock) (o : OpId) : Option BundleId := (s.opBundle.find? (·.1 == o)).map (·.2)
 def witnessIdsOf (s : Stock) (b : BundleId) : List Txid :=
   (s.bundleWitnesses.filter (·.1 == b)).map (·.2) |>.eraseDups
+/-- Bundles a witness anchors, in `BundleId` order (`bundles_of_witness`). -/
 def bundlesOfWitness (s : Stock) (t : Txid) : List BundleId :=
-  (s.bundleWitnesses.filter (·.2 == t)).map (·.1) |>.eraseDups
-def opsInBundle (s : Stock) (b : BundleId) : List OpId := (s.opBundle.filter (·.2 == b)).map (·.1)
+  ((s.bundleWitnesses.filter (·.2 == t)).map (·.1)).eraseDups.mergeSort
+    fun x y => compare x y != .gt
+/-- Operations of a bundle, in `OpId` order (`ops_in_bundle`). -/
+def opsInBundle (s : Stock) (b : BundleId) : List OpId :=
+  ((s.opBundle.filter (·.2 == b)).map (·.1)).mergeSort fun x y => compare x y != .gt
+/-- Operations spending an output of `o`, in `OpId` order (`op_children`). -/
 def childOps (s : Stock) (o : OpId) : List OpId :=
-  ((s.opInputs.filter fun (i, _, _) => i.op == o).map (·.2.1)).eraseDups
+  ((s.opInputs.filter fun (i, _, _) => i.op == o).map (·.2.1)).eraseDups.mergeSort
+    fun x y => compare x y != .gt
+/-- Opouts an operation spends, in `Opout` order (`input_opouts_for_op`). -/
+def inputsOf (s : Stock) (o : OpId) : List Opout :=
+  ((s.opInputs.filter fun (_, child, _) => child == o).map (·.1)).mergeSort
+    fun x y => compare x y != .gt
 
 /-- The bundle has a stored witness that is not archived. -/
 def bundleHasValidWitness (s : Stock) (b : BundleId) : Bool :=
@@ -284,20 +297,43 @@ def setOpsInvalid (s : Stock) (ops : List OpId) (visited : List OpId := []) :
         go fuel { s with invalidOps } (visited ++ [o]) (s.childOps o ++ rest)
   go (ops.length + s.opInputs.length + 1) s visited ops
 
-/-- Valid again: operations of bundles with a valid witness whose inputs are
-valid (`maybe_update_ops_as_valid`), repeated until nothing changes. -/
-def revalidate (s : Stock) : Stock :=
-  let rec go (fuel : Nat) (s : Stock) : Stock :=
-    match fuel with
-    | 0 => s
-    | fuel + 1 =>
-      let back := s.invalidOps.filter fun o =>
-        match s.bundleOf? o with
-        | none => false
-        | some b => s.bundleHasValidWitness b &&
-          ((s.opInputs.filter fun (_, child, _) => child == o).all fun (i, _, _) => !s.invalidOps.contains i.op)
-      if back.isEmpty then s else go fuel { s with invalidOps := s.invalidOps.filter (!back.contains ·) }
-  go (s.invalidOps.length + 1) s
+/-- Decide whether `o` is valid again (`maybe_update_ops_as_valid`): its bundle needs a valid
+witness and no input may be invalid, an uncertain parent being decided first; a valid `o` leaves
+the invalid operations and its invalid or uncertain children are decided next. Returns the stash,
+the operations still uncertain and the verdict. -/
+def validFrom (fuel : Nat) (s : Stock) (uncertain : List OpId) (o : OpId) :
+    Stock × List OpId × Bool :=
+  match fuel with
+  | 0 => (s, uncertain, false)
+  | fuel + 1 =>
+    -- inputs in `Opout` order, up to the first invalid one
+    let parent (acc : Stock × List OpId × Bool) (i : Opout) : Stock × List OpId × Bool :=
+      if !acc.2.2 then acc
+      else if acc.2.1.contains i.op then validFrom fuel acc.1 acc.2.1 i.op
+      else (acc.1, acc.2.1, !acc.1.invalidOps.contains i.op)
+    let child (acc : Stock × List OpId) (c : OpId) : Stock × List OpId :=
+      if acc.1.invalidOps.contains c || acc.2.contains c then
+        let (s, uncertain, _) := validFrom fuel acc.1 acc.2 c
+        (s, uncertain)
+      else acc
+    let witnessed := (s.bundleOf? o).any s.bundleHasValidWitness
+    let (s, uncertain, valid) := (s.inputsOf o).foldl parent (s, uncertain, witnessed)
+    let uncertain := uncertain.filter (· != o)
+    if !valid then (s, uncertain, false)
+    else
+      let s := { s with invalidOps := s.invalidOps.filter (· != o) }
+      let (s, uncertain) := (s.childOps o).foldl child (s, uncertain)
+      (s, uncertain, true)
+
+/-- Revalidate from `seeds` in order, each uncertain until decided; an operation the walk does
+not reach keeps its status. -/
+def revalidate (s : Stock) (seeds : List OpId) : Stock :=
+  -- the fuel bounds the depth of the walk
+  let fuel := (s.opBundle.length + 1) * (s.opInputs.length + 1)
+  let step (acc : Stock × List OpId) (o : OpId) : Stock × List OpId :=
+    let (s, uncertain, _) := validFrom fuel acc.1 acc.2 o
+    (s, uncertain)
+  (seeds.foldl step (s, seeds.eraseDups)).1
 
 /-! ## Accepting consignments -/
 
@@ -341,10 +377,11 @@ witness; for a bundle whose witness is not valid, resolve the bundle's stored
 witnesses in txid order up to the first valid one. A bundle left with no valid
 witness (by these answers, or by the stored status of an alternative not asked
 about) refuses the consignment (`absentValidWitness`); otherwise store genesis,
-witnesses, bundles and indexes, and revalidate what a reorg had invalidated.
-The schema must be imported. An SPV proof no check verified is not stored
-unless the stash holds that very proof and the chain did not refute it; a
-refuted proof the stash holds is dropped. -/
+the consignment's witnesses with their fresh statuses (an alternative keeps its
+stored one), bundles and indexes. When an operation the consignment's bundles
+reveal is invalid, revalidate from those operations. The schema must be imported.
+An SPV proof no check verified is not stored unless the stash holds that very
+proof and the chain did not refute it; a refuted proof the stash holds is dropped. -/
 def consumeConsignment (s : Stock) (vc : ValidConsignment) (r : Resolver) : Except StockError Stock := do
   let c := vc.consignment
   let cid := c.contractId
@@ -392,7 +429,8 @@ def consumeConsignment (s : Stock) (vc : ValidConsignment) (r : Resolver) : Exce
     let spv := if unstorable.contains w.witnessId then none else w.spvProof
     s ← s.consumeWitness ⟨w.tx, block, w.anchor.dbcProof, spv⟩
     s ← s.consumeBundle w.bundle
-  return s.revalidate
+  let touched := c.bundles.flatMap fun w => w.bundle.knownOpids.toList
+  return if touched.any s.invalidOps.contains then s.revalidate touched else s
 
 /-- Consume a fascia (`consume_fascia`): store the witness with the given status
 and every bundle; no validation happens here. -/
@@ -453,30 +491,35 @@ def contractsAssigning (s : Stock) (outpoints : List Outpoint) : List ContractId
 
 /-- Re-resolve stored witnesses (`update_witnesses`): mined at or above
 `afterHeight`, tentative and archived ones (ignored ones are skipped), each by its
-stored SPV proof first, then by the resolver; a refuted proof is dropped. A change
-between archived and valid (in)validates the bundles they anchor. Returns the
-stash and the witnesses whose resolution failed, which keep their status. -/
+stored SPV proof first, then by the resolver; a refuted proof is dropped. A witness
+that becomes archived invalidates the operations of its bundles left without a valid
+witness; one that becomes valid revalidates from the operations of its bundles.
+Returns the stash and the witnesses whose resolution failed, which keep their status. -/
 def updateWitnesses (s : Stock) (r : Resolver) (afterHeight : Nat := 1) : Stock × List Txid :=
   let l := (s.geneses.head?.map (·.chainNet.layer1)).getD .bitcoin
   let candidates := s.ords.filter fun (_, o) => match o with
     | .mined p => p.height ≥ max afterHeight 1
     | .tentative | .archived => true
     | .ignored => false
-  -- every status first, with the witnesses that became archived
-  let step (acc : Stock × List Txid × List Txid) (e : Txid × WitnessOrd) :=
-    let (s, failed, archived) := acc
+  -- every status first, with the witnesses that became archived and those that became valid
+  let step (acc : Stock × List Txid × List Txid × List Txid) (e : Txid × WitnessOrd) :=
+    let (s, failed, archived, restored) := acc
     let (t, old) := e
     match resolveWitnessOrd r l t ((s.witness? t).bind (·.spvProof)) with
-    | .error _ => (s, failed ++ [t], archived)
+    | .error _ => (s, failed ++ [t], archived, restored)
     | .ok (o, check) =>
       let s := if check == .refuted then s.setSpvProof t none else s
       let archived := if old.isValid && !o.isValid then archived ++ [t] else archived
-      (putWitnessOrd s t o, failed, archived)
-  let (s, failed, archived) := candidates.foldl step (s, [], [])
+      let restored := if !old.isValid && o.isValid then restored ++ [t] else restored
+      (putWitnessOrd s t o, failed, archived, restored)
+  let (s, failed, archived, restored) := candidates.foldl step (s, [], [], [])
   -- then the operations of their bundles left without a valid witness, in one walk
   let bundles := (archived.flatMap s.bundlesOfWitness).filter (!s.bundleHasValidWitness ·)
   let s := (s.setOpsInvalid (bundles.flatMap s.opsInBundle)).1
-  (s.revalidate, failed)
+  -- then from the operations of the bundles of each witness that became valid, in txid order
+  let restored := restored.mergeSort fun a b => compare a b != .gt
+  let seeds := restored.flatMap fun t => (s.bundlesOfWitness t).flatMap s.opsInBundle
+  (s.revalidate seeds, failed)
 
 /-! ## Composing consignments -/
 

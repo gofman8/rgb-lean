@@ -9,7 +9,7 @@ composition, acceptance, and what a reorganisation does to visible state; the se
 witnesses and SPV proofs a stash keeps; the order of a stored and a composed bundle.
 Then: ancestors spending several outputs of one parent, merge-revealed copies, stale
 consignments, invalidation of later descendants, SPV proofs a composition retrieves,
-bundles of one height, fascia bundles out of order, and contract state.
+bundles of one height, revalidation, fascia bundles out of order, and contract state.
 -/
 
 namespace Rgb.Examples.StockScenario
@@ -285,8 +285,15 @@ def failOn (t : Txid) (r : Resolver) : Resolver :=
 #guard fasciaRbf.witnessId != wtxid
 #guard (bob1.consumeConsignment validRbf (chain.resolver .bitcoinRegtest))
   matches .error .absentValidWitness
--- a stored alternative archived by a reorg but mined again keeps the bundle valid
+-- a stored alternative archived by a reorg but mined again keeps the consignment from being
+-- stale; the stash stores the consignment witness's status only, so the bundle has no valid
+-- witness and Bob's 600 stays hidden
 #guard (bob3.consumeConsignment validRbf (chainMined.resolver .bitcoinRegtest)) matches .ok _
+def bob3r : Stock :=
+  (bob3.consumeConsignment validRbf (chainMined.resolver .bitcoinRegtest)).toOption.get!
+#guard bob3r.ord? wtxid == some .archived && bob3r.ord? fasciaRbf.witnessId == some .archived
+#guard !bob3r.bundleHasValidWitness bundle1 && bob3r.invalidOps.contains t1.id
+#guard bob3r.allocationsAt cid [utxoB] == []
 -- an alternative the resolver fails on fails the acceptance
 #guard ((bob1.consumeConsignment validRbf (failOn wtxid (chain.resolver .bitcoinRegtest))).map
   fun _ => ()) == .error (.witnessUnresolved wtxid (.resolverIssue none "down"))
@@ -363,6 +370,60 @@ def ab : List Opout := [⟨va.id, osAsset, 0⟩, ⟨vb.id, osAsset, 0⟩]
 -- the composition meets `vb`'s bundle first (its input is the larger opout); `va`'s goes first
 #guard compare (⟨va.id, osAsset, 0⟩ : Opout) ⟨vb.id, osAsset, 0⟩ == .lt &&
   (joined ab).map (·.head?) == .ok (some (TransitionBundle.ofTransitions [va]).bundleId)
+/-- `va` and `vb` in one bundle, under a witness spending both outputs of `v1`. -/
+def gab : Fascia :=
+  let tx := mkTx [⟨gv1.witnessId, 1⟩, ⟨gv1.witnessId, 2⟩] [⟨0, .opReturn none⟩, ⟨546, .p2wpkh "ab"⟩]
+  (commitBundles tx [(cid, TransitionBundle.ofTransitions [va, vb])] 2).toOption.get!
+/-- The known transitions of that bundle in the consignment of a transition joining `ins`. -/
+def revealed (ins : List Opout) : Except StockError (List (List OpId)) :=
+  let tx := mkTx [⟨gab.witnessId, 1⟩] [⟨0, .opReturn none⟩, ⟨546, .p2wpkh "c"⟩]
+  let c := onWitness ins [(42, 1000)]
+  let gc := (commitBundles tx [(cid, TransitionBundle.ofTransitions [c])] 4).toOption.get!
+  let st := [gv1, gab, gc].foldl
+    (fun s f => (s.consumeFascia f .tentative).toOption.get!) issuer0
+  (st.consign cid [⟨gc.witnessId, 1⟩] [] [] true).map fun (k, _) =>
+    (k.bundles.filter (·.bundle.knows va.id)).map (·.bundle.knownTransitions.map (·.opid))
+
+-- inputs from two transitions of one bundle go on the stack in `Opout` order, the larger popped
+-- first: `vb` is revealed, then `va` joins it, however the inputs are listed
+#guard revealed ab == .ok [[vb.id, va.id]] && revealed ab.reverse == revealed ab
+
+/-! ## Revalidation -/
+
+/-- Transfers of the outputs of `va` and `vb`. -/
+def pa : Transition := onWitness [⟨va.id, osAsset, 0⟩] [(71, 500)]
+def pb : Transition := onWitness [⟨vb.id, osAsset, 0⟩] [(72, 500)]
+/-- `pa` and `pb` in one bundle, under a witness paying `to`. -/
+def fpTo (to : String) : Fascia :=
+  let tx := mkTx [⟨gva.witnessId, 1⟩, ⟨gvb.witnessId, 1⟩] [⟨0, .opReturn none⟩, ⟨546, .p2wpkh to⟩]
+  (commitBundles tx [(cid, TransitionBundle.ofTransitions [pa, pb])] 5).toOption.get!
+def fp : Fascia := fpTo "p"
+def fpRbf : Fascia := fpTo "p-rbf"
+/-- A resolver knowing the witnesses of `fs`, in the mempool. -/
+def knowing (fs : List Fascia) : Resolver :=
+  (chain.resolver .bitcoinRegtest).withConsignmentTxes (fs.map (·.sealWitness.tx))
+/-- The issuer's stash with `fs` consumed, their witnesses tentative. -/
+def withFascias (fs : List Fascia) : Stock :=
+  fs.foldl (fun s f => (s.consumeFascia f .tentative).toOption.get!) issuer0
+/-- The witness of `pa` and `pb` is gone. -/
+def p1 : Stock := ((withFascias [gv1, gva, gvb, fp]).updateWitnesses (knowing [gv1, gva, gvb])).1
+/-- A consignment of `pb`, from a stash holding the bundle under the replacement witness. -/
+def toPb : Consignment :=
+  ((withFascias [gv1, gva, gvb, fpRbf]).consign cid [] [] [pb.id] true).toOption.get!.1
+def rPb : Resolver := knowing [gv1, gva, gvb, fpRbf]
+def p2 : Stock :=
+  (p1.consumeConsignment (toPb.validate true niaRules rPb cfg).toOption.get! rPb).toOption.get!
+
+#guard [pa.id, pb.id].all p1.invalidOps.contains
+-- the acceptance revalidates the consignment's operations and the invalid children it reaches
+-- from them: `pb` is valid; `pa`, concealed there and spending the valid `va`, stays invalid
+#guard toPb.bundles.map (·.bundle.knownTransitions.map (·.opid)) == [[v1.id], [vb.id], [pb.id]]
+#guard !p2.invalidOps.contains pb.id && p2.invalidOps.contains pa.id
+#guard p2.allocationsAt cid [⟨fpRbf.witnessId, 1⟩]
+  == [(⟨fpRbf.witnessId, 1⟩, ⟨pb.id, osAsset, 0⟩, .amount 500)]
+-- an update that makes no witness valid leaves `pa` invalid; one making its witness valid does not
+#guard (p2.updateWitnesses rPb).1.invalidOps.contains pa.id
+#guard !((p2.updateWitnesses (knowing [gv1, gva, gvb, fp, fpRbf])).1.invalidOps.contains pa.id)
 
 /-! ## Fascia bundles out of order -/
 
