@@ -5,8 +5,10 @@ import Rgb.Core.Digest
 
 RGB data types are strict-encoded with confined collections: every vector, map
 and blob carries a minimum and a maximum length. The model keeps plain lists, so a
-value that breaks a bound is representable; the size-class maxima live in `Bound`,
-and the checks of each type use them.
+value that breaks a bound is representable; the size-class maxima live in `Bound`.
+The standard types and strict values check their bounds. The bounds of operations,
+bundles and MPC and SPV proofs are stated on their types and not checked: RGB decodes
+or builds no value outside them.
 -/
 
 namespace Rgb

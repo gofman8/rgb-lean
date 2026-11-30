@@ -160,9 +160,10 @@ def evicted : World := { bobRef.2.1 with chain := bobRef.2.1.chain.evict begunP.
 #guard ((refreshed bobRef.1 (evicted.setTime (opExp + 86400 + 10)) bobO).2.1.chain.findMempool?
   begunP.2.txid).isNone
 -- a day past the deadline, still unconfirmed, the receive fails
-#guard reported (refreshed bobRef.1 (bobRef.2.1.setTime (opExp + 2 * 86400 + 1)) bobO)
-  inv1.batchTransferIdx == some ⟨some .failed, none⟩
-#guard validPath true [.waitingCounterparty, .waitingConfirmations, .failed]
+def bobLate : Refreshed := refreshed bobRef.1 (bobRef.2.1.setTime (opExp + 2 * 86400 + 1)) bobO
+#guard reported bobLate inv1.batchTransferIdx == some ⟨some .failed, none⟩
+#guard follows inv1.batchTransferIdx [bobR, bobRef.1, bobLate.1]
+  [.waitingCounterparty, .waitingConfirmations, .failed]
 
 /-! ## The sender reads the ACK and completes -/
 
@@ -187,9 +188,11 @@ def aliceDoneP : Refreshed := refreshed aliceRef.1 bobDoneP.2.1 aliceO
 #guard statusOf bobDoneP.1 inv1.batchTransferIdx == some .settled &&
   statusOf aliceDoneP.1 sendIdx == some .settled
 -- the receiver's path is one of the status machine
-#guard validPath true [.waitingCounterparty, .waitingConfirmations, .settled]
+#guard follows inv1.batchTransferIdx [bobR, bobRef.1, bobDoneP.1]
+  [.waitingCounterparty, .waitingConfirmations, .settled]
 -- the sender's path is one of the status machine
-#guard validPath false [.initiated, .waitingCounterparty, .waitingConfirmations, .settled]
+#guard follows sendIdx [begunP.1, aliceP, aliceRef.1, aliceDoneP.1]
+  [.initiated, .waitingCounterparty, .waitingConfirmations, .settled]
 
 /-! ## A donation through the proxy -/
 
@@ -221,8 +224,11 @@ def bobB2 : Refreshed :=
 #guard reported bobB2 rb1.2.2.batchTransferIdx == some ⟨some .waitingConfirmations, none⟩
 -- and broadcasts it
 #guard (bobB2.2.1.chain.findMempool? begunB.2.txid).isSome
+/-- Bob after a block confirms the batch's transaction. -/
+def bobB3 : Refreshed := refreshed bobB2.1 (mined bobB2.2.1) bobO
 -- the first receive's path is one of the status machine
-#guard validPath true [.waitingCounterparty, .waitingBroadcast, .waitingConfirmations, .settled]
+#guard follows rb1.2.2.batchTransferIdx [rb1.1, bobB.1, bobB2.1, bobB3.1]
+  [.waitingCounterparty, .waitingBroadcast, .waitingConfirmations, .settled]
 def batchIdx : Nat := batchOf endedB.1 begunB.2.txid
 def aliceBatch : Refreshed := refreshed endedB.1 bobB.2.1 aliceO
 -- Alice reads and keeps both signed ACKs, then completes the batch
@@ -348,8 +354,9 @@ def tidN : String :=
 -- the send's inputs are free again
 #guard aliceN.1.db.reservedColored.isEmpty
 -- both paths are of the status machine
-#guard validPath true [.waitingCounterparty, .failed] &&
-  validPath false [.initiated, .waitingCounterparty, .failed]
+#guard follows rn.2.2.batchTransferIdx [rn.1, bobN.1] [.waitingCounterparty, .failed] &&
+  follows (batchOf endedN.1 begunN.2.txid) [begunN.1, endedN.1, aliceN.1]
+    [.initiated, .waitingCounterparty, .failed]
 
 /-! ## A sender proxy that keeps a released transaction for less than a day -/
 
@@ -502,8 +509,14 @@ def aliceQ : Refreshed := refreshed q2e.1 bobQ.2.1 aliceO
 def bobQDone : Wallet := (refreshed bobQ.1 (mined aliceQ.2.1) bobO).1
 -- Bob holds both payments
 #guard bobQDone.assetBalance usdt == .ok ⟨200, 200, 200⟩
+/-- Bob after discovering the transfers to the invoice, before refreshing them. -/
+def bobQFound : Wallet := ((rq.1.discoverInvoiceTransfers none).exec q2e.2.1).1.toOption.get!
+/-- The batch of the transfer the invoice's receive did not take. -/
+def foundIdx : Nat :=
+  ((bobQFound.db.batchTransfers.map (·.idx)).filter (· != rq.2.2.batchTransferIdx)).headD 0
 -- the discovered transfer's path is one of the status machine
-#guard validPath true [.waitingCounterparty, .waitingConfirmations, .settled]
+#guard follows foundIdx [bobQFound, bobQ.1, bobQDone]
+  [.waitingCounterparty, .waitingConfirmations, .settled]
 /-- A receive of Bob's with quota `q` through `eps`: its recipient id or its error. -/
 def quotaReceive (eps : List String) (q : Nat) : Result String :=
   (bob1.blindReceive wp none (.fungible 1) exp eps (online := some bobO) (quota := q)).map
@@ -566,10 +579,13 @@ def failWB : Wallet × World × Result Bool :=
 #guard failWB.2.2 == .error .cannotFailBatchTransfer &&
   statusOf failWB.1 inv1.batchTransferIdx == some .waitingBroadcast
 -- after it he can
-#guard (bobAfter.1.failTransfers (bobAfter.2.1.setTime (opExp + 2 * 86400 + 1)) bobO
-  (some inv1.batchTransferIdx)).2.2 == .ok true
+def failLate : Wallet × World × Result Bool :=
+  bobAfter.1.failTransfers (bobAfter.2.1.setTime (opExp + 2 * 86400 + 1)) bobO
+    (some inv1.batchTransferIdx)
+#guard failLate.2.2 == .ok true
 -- the receiver's path is one of the status machine
-#guard validPath true [.waitingCounterparty, .waitingBroadcast, .failed]
+#guard follows inv1.batchTransferIdx [bobR, bobAfter.1, failLate.1]
+  [.waitingCounterparty, .waitingBroadcast, .failed]
 -- a send not ended yet is unknown to its sender proxy: it fails
 #guard (begunP.1.failTransfers wR aliceO (some (batchOf begunP.1 begunP.2.txid))).2.2 == .ok true
 -- once Bob ACKed, the transaction is released: the fail refreshes the send instead
@@ -954,10 +970,11 @@ def bobCSafe : Refreshed := refreshed bobC.1 (mined bobC.2.1) bobO
 def carolShort : Wallet × PendingOp × World := carolEnds shortEndpoint
 def bobCS : Refreshed := refreshed rCarol.1 carolShort.2.2 bobO
 -- with a sender proxy keeping a released transaction an hour only, he NACKs once safe
+def bobCSFailed : Refreshed := refreshed bobCS.1 (mined bobCS.2.1) bobO
 #guard reported bobCS rCarol.2.2.batchTransferIdx == some ⟨some .waitingSafeHeight, none⟩ &&
-  reported (refreshed bobCS.1 (mined bobCS.2.1) bobO) rCarol.2.2.batchTransferIdx
-    == some ⟨some .failed, none⟩
-#guard validPath true [.waitingCounterparty, .waitingSafeHeight, .failed]
+  reported bobCSFailed rCarol.2.2.batchTransferIdx == some ⟨some .failed, none⟩
+#guard follows rCarol.2.2.batchTransferIdx [rCarol.1, bobCS.1, bobCSFailed.1]
+  [.waitingCounterparty, .waitingSafeHeight, .failed]
 
 /-! ## Legacy transfers -/
 

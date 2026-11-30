@@ -51,7 +51,10 @@ def committed : RgbPsbt := (ready.commit.toOption.get!).1
 #guard committed.opretHost == none && committed.mpcCommitments == [0]
 #guard committed.commit matches .error (.noHostOutput .opretFirst)
 #guard committed.setOpretHost.commit matches .error .finalized
--- the committed witness carries the bundle's commitment: a valid transfer
-#guard (ready.commit.map fun (_, f) => (f.witnessBundle? cid).isSome) == .ok true
+/-- The witness bundle of the committed fascia. -/
+def committedWb : Option WitnessBundle := ready.commit.toOption.bind (·.2.witnessBundle? cid)
+-- the committed witness carries the bundle's commitment: the transfer of `t1` in it is valid
+#guard committedWb.any fun wb => wb.bundle.knownTransitions.map (·.opid) == [t1.id] &&
+  (validateT [wb] ((chain.resolver .bitcoinRegtest).withConsignmentTxes [wb.tx])) matches .ok _
 
 end Rgb.Examples.PsbtScenario

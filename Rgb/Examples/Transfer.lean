@@ -47,6 +47,15 @@ def bob2 : Wallet := recv.1
 def invoice : ReceiveData := recv.2
 
 def statusOf (w : Wallet) (i : Nat) : Option TransferStatus := (w.db.batch? i).map (·.status)
+/-- The statuses batch `i` takes in the successive wallets `ws`, each change once. -/
+def pathOf (i : Nat) (ws : List Wallet) : List TransferStatus :=
+  (ws.filterMap (statusOf · i)).foldr
+    (fun s acc => if acc.head? == some s then acc else s :: acc) []
+/-- Batch `i` takes the statuses `expected` in the successive wallets `ws`, and they form a path
+of the status machine for its side. -/
+def follows (i : Nat) (ws : List Wallet) (expected : List TransferStatus) : Bool :=
+  let incoming := (ws.findSome? fun w => (w.db.batch? i).map (·.incoming)).getD false
+  pathOf i ws == expected && validPath incoming expected
 
 -- Bob does not know the asset yet: a receive naming it is refused
 #guard (bob1.blindReceive world2 (some usdt) (.fungible 600) (world2.now + 86400)).map
@@ -164,6 +173,12 @@ def donEnded : Wallet × World × List (String × Consignment) := (donBegun.1.se
 -- the receiver sees the witness already on chain: no ACK round
 #guard ((donRecv.1.provideOutOfBandConsignment donEnded.2.1 bobO (donEnded.2.2.headD default).2).map (·.2.2))
   == .ok [(donRecv.2.batchTransferIdx, ⟨some .waitingConfirmations, none⟩)]
+def donIdx : Nat := ((donEnded.1.db.batchByTxid? donBegun.2.txid false).map (·.idx)).getD 0
+/-- Alice after a block confirms the donation. -/
+def donDone : Wallet × World × List (Nat × RefreshedTransfer) :=
+  (donEnded.1.refresh { donEnded.2.1 with chain := donEnded.2.1.chain.mine } aliceO).toOption.get!
+-- one confirmation settles it
+#guard donDone.2.2.lookup donIdx == some ⟨some .settled, none⟩
 
 /-! ## Witness receive -/
 
@@ -387,6 +402,13 @@ def keepsSendAllOut (w : Wallet) : Bool := w.db.txos.any (·.outpoint.txid == se
 #guard sendAllFailed.2.2 == .ok true && keepsSendAllOut sendAllFailed.1 &&
   (sendAllFailed.1.deleteTransfers world2.now (some sendAllIdx)).map (keepsSendAllOut ·.1)
     == .ok false
+/-- The status of that send after `fail_transfers` without an index, `secs` after its expiration. -/
+def sendAllAfter (secs : Nat) : Option TransferStatus :=
+  statusOf (sendAll.1.failTransfers (world2.setTime (world2.now + 3600 + secs)) aliceO).1 sendAllIdx
+-- without an index it fails only once expired past the clock skew margin
+#guard (sendAll.1.failTransfers world2 aliceO).2.2 == .ok false &&
+  sendAllAfter proxyClockSkewMarginSecs == some .initiated &&
+  sendAllAfter (proxyClockSkewMarginSecs + 1) == some .failed
 -- its failed input colorings are not listed, the settled issuance allocations are; the change
 -- output, registered before broadcast, is listed as not existing
 #guard ((sendAllFailed.1.listUnspents world2.chain).flatMap (·.rgbAllocations)).map
@@ -397,14 +419,22 @@ def keepsSendAllOut (w : Wallet) : Bool := w.db.txos.any (·.outpoint.txid == se
 /-! ## The paths taken are allowed by the status machine -/
 
 -- Bob's blind receive: created, ACKed out of band, settled
-#guard validPath true [.waitingCounterparty, .waitingBroadcast, .settled]
+#guard follows invoice.batchTransferIdx [bob2, bob3, bobDone.1]
+  [.waitingCounterparty, .waitingBroadcast, .settled]
+def begunIdx : Nat := ((begun.1.db.batchByTxid? begun.2.txid false).map (·.idx)).getD 0
 -- Alice's send: initiated by begin, waiting for the ACK, broadcast, settled
-#guard validPath false [.initiated, .waitingCounterparty, .waitingConfirmations, .settled]
+#guard follows begunIdx [begun.1, alice6, alice7, aliceDone.1]
+  [.initiated, .waitingCounterparty, .waitingConfirmations, .settled]
 -- the donation and the witness receive
-#guard validPath false [.initiated, .waitingConfirmations, .settled]
-#guard validPath true [.waitingCounterparty, .waitingConfirmations, .settled]
+#guard follows donIdx [donBegun.1, donEnded.1, donDone.1]
+  [.initiated, .waitingConfirmations, .settled]
+#guard follows witRecv.2.batchTransferIdx [witRecv.1, bobWit.1, bobWitDone.1]
+  [.waitingCounterparty, .waitingConfirmations, .settled]
 -- the expired receive failed by `fail_transfers`
-#guard validPath true [.waitingCounterparty, .failed]
+#guard follows invoice.batchTransferIdx [bob2, bobFailed.1] [.waitingCounterparty, .failed]
+-- a path the wallets did not take fails the check, even one the table allows
+#guard !follows invoice.batchTransferIdx [bob2, bob3, bobDone.1]
+  [.waitingCounterparty, .waitingConfirmations, .settled]
 -- an out-of-band ACK never fails a send: when the batch cannot complete the call fails
 #guard !(outgoingEdges.any fun e => e.trigger == .outOfBand && e.dst == .failed)
 -- and paths rgb-lib never takes

@@ -16,7 +16,8 @@ namespace Rgb.Examples.Proxy
 
 open Rgb Rgb.Lib Rgb.Lib.ProxyCrypto Rgb.Lib.Proxy
 
-/-- The value of a step that must succeed (the default otherwise, which fails the checks after). -/
+/-- The value of a step that must succeed, or the default. A default server answers some calls
+as the step's result would, so a guard after each step checks what only its success gives. -/
 def ok! {ε α : Type} [Inhabited α] : Except ε α → α
   | .ok a => a
   | .error _ => default
@@ -424,7 +425,7 @@ def nA : Server × PostAckResponse :=
   == .error (.proxyCannotChange "Cannot change: ack")
 -- the other recipient's ACK releases nothing
 def nD : Server × PostAckResponse := ok! (nA.1.ackPost tidBD true (ackSignature dave tidBD true ch))
-#guard nD.2.signedTx == none
+#guard nD.2 == { result := true, expiresAt := some (toString opExp) }
 -- the sender can revoke the TX
 #guard cleanAckOutcome (errorOf? (nD.1.ackClean [tidBA, tidBD])) == .ok .revoked
 -- past the expiration the proxy refuses the ACK: the TX will never be released
@@ -451,6 +452,7 @@ def cA : Server × PostAckResponse := ok! (c1.ackPost tidA true (ackSignature al
 
 -- a donation or a mint posts its consignment but registers no operation: an ACK finds none
 def dn : Server := ok! (s1.consignmentPost postA)
+#guard dn.transferList iidA == .ok [(tidA, .pending)] && dn.operations.isEmpty
 #guard (dn.ackPost tidA true (ackSignature alice tidA true ch)).map (·.2)
   == .error .operationNotFound
 #guard (dn.ackPost tidA false (ackSignature alice tidA false ch)).map (·.2)
@@ -533,7 +535,9 @@ def m1one : Server := m1.configure fun c => { c with maxMedia := 1 }
 #guard m1one.mediaPost (MediaPost.make bob tidA (rep '1' 64) (Blob.plain media))
   == .error .proxyTooManyMedia
 -- retrieved data takes its media with it
-#guard (ok! (m1.transferRetrieved tidA)).mediaGet tidA mid == none
+def mRetrieved : Server := ok! (m1.transferRetrieved tidA)
+#guard mRetrieved.transferList iidA == .ok [(tidA, .retrieved)] &&
+  mRetrieved.mediaGet tidA mid == none
 
 /-! ## A draining proxy -/
 

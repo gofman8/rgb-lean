@@ -3,14 +3,17 @@ import Rgb.Lib.Enums
 /-!
 # Transfer status machine
 
-Every status change rgb-lib can make to a batch transfer, as data: the side
-(incoming = receiver, outgoing = sender), the status before (none: the transfer
-is created), what triggers it, its guard in words, and the status after.
+Every status change rgb-lib can make to a batch transfer, as data written from its
+code: the side (incoming = receiver, outgoing = sender), the status before (none: the
+transfer is created), what triggers it, its guard in words, and the status after.
 `refresh` drives most changes; API calls create transfers or move them.
 `fail_transfers` first refreshes the transfer it is asked to fail, so it also
 takes the `refresh` edges. An out-of-band ACK that does not complete the batch
 changes nothing: the call fails and its changes roll back. Settled and failed
 are final.
+
+The theorems below are properties of this table. The wallet functions do not read it:
+the scenarios check that the statuses their transfers take form a path of it (`validPath`).
 -/
 
 namespace Rgb.Lib
@@ -50,34 +53,48 @@ def incomingEdges : List Edge :=
   , ⟨true, some waitingCounterparty, outOfBand, "a refusal of the received consignment", failed⟩
   , ⟨true, some waitingCounterparty, refresh, "valid, with unsafe history", waitingSafeHeight⟩
   , ⟨true, some waitingCounterparty, outOfBand, "valid, with unsafe history", waitingSafeHeight⟩
-  , ⟨true, some waitingCounterparty, refresh, "sender proxy retention grace under a day (NACK)", failed⟩
+  , ⟨true, some waitingCounterparty, refresh, "sender proxy retention grace under a day (NACK)",
+      failed⟩
   , ⟨true, some waitingCounterparty, refresh, "proxy ACK refused: a NACK is recorded", failed⟩
-  , ⟨true, some waitingCounterparty, refresh, "mint received through a proxy: own ACK", waitingBroadcast⟩
+  , ⟨true, some waitingCounterparty, refresh, "mint received through a proxy: own ACK",
+      waitingBroadcast⟩
   , ⟨true, some waitingCounterparty, refresh, "a received mint whose bridge lock expired",
       failed⟩
-  , ⟨true, some waitingCounterparty, refresh, "ACK posted, transaction released or donation", waitingConfirmations⟩
-  , ⟨true, some waitingCounterparty, refresh, "ACK posted, no transaction yet", waitingBroadcast⟩
-  , ⟨true, some waitingCounterparty, outOfBand, "out of band, donation transaction", waitingConfirmations⟩
-  , ⟨true, some waitingCounterparty, outOfBand, "out of band, no donation transaction", waitingBroadcast⟩
-  , ⟨true, some waitingSafeHeight, refresh, "unsafe witnesses now safe, then as from waiting counterparty",
+  , ⟨true, some waitingCounterparty, refresh, "ACK posted, transaction released or donation",
       waitingConfirmations⟩
-  , ⟨true, some waitingSafeHeight, refresh, "unsafe witnesses now safe, no transaction yet", waitingBroadcast⟩
+  , ⟨true, some waitingCounterparty, refresh, "ACK posted, no transaction yet", waitingBroadcast⟩
+  , ⟨true, some waitingCounterparty, outOfBand, "out of band, donation transaction",
+      waitingConfirmations⟩
+  , ⟨true, some waitingCounterparty, outOfBand, "out of band, no donation transaction",
+      waitingBroadcast⟩
+  , ⟨true, some waitingSafeHeight, refresh,
+      "history within the safe height, then as from waiting counterparty", waitingConfirmations⟩
+  , ⟨true, some waitingSafeHeight, refresh, "history within the safe height, no transaction yet",
+      waitingBroadcast⟩
   , ⟨true, some waitingSafeHeight, refresh, "legacy transfer and its transaction unknown", failed⟩
   , ⟨true, some waitingSafeHeight, refresh, "sender proxy retention grace under a day (NACK)",
       failed⟩
   , ⟨true, some waitingSafeHeight, refresh, "proxy ACK refused: a NACK is recorded", failed⟩
-  , ⟨true, some waitingBroadcast, refresh, "transaction seen with too few confirmations", waitingConfirmations⟩
+  , ⟨true, some waitingBroadcast, refresh, "transaction seen with too few confirmations",
+      waitingConfirmations⟩
   , ⟨true, some waitingBroadcast, refresh, "enough confirmations", settled⟩
-  , ⟨true, some waitingBroadcast, refresh, "broadcast deadline + a day passed, or operation expired", failed⟩
-  , ⟨true, some waitingBroadcast, refresh, "released transaction received and broadcast", waitingConfirmations⟩
+  , ⟨true, some waitingBroadcast, refresh,
+      "broadcast deadline + a day passed, or operation expired", failed⟩
+  , ⟨true, some waitingBroadcast, refresh, "released transaction received and broadcast",
+      waitingConfirmations⟩
   , ⟨true, some waitingBroadcast, refresh, "legacy transfer past its expiration", failed⟩
   , ⟨true, some waitingBroadcast, refresh, "a checked mint whose inputs are spent elsewhere",
       failed⟩
   , ⟨true, some waitingConfirmations, refresh, "enough confirmations", settled⟩
-  , ⟨true, some waitingConfirmations, refresh, "broadcast deadline + a day passed while unconfirmed", failed⟩
-  , ⟨true, some waitingCounterparty, failTransfers, "expired and not downloadable any more", failed⟩
+  , ⟨true, some waitingConfirmations, refresh,
+      "broadcast deadline + a day passed while unconfirmed", failed⟩
+  , ⟨true, some waitingCounterparty, failTransfers, "with an index, before its expiration", failed⟩
+  , ⟨true, some waitingCounterparty, failTransfers,
+      "expired on the proxies' clocks too, and no transfer to it pending", failed⟩
+  , ⟨true, some waitingSafeHeight, failTransfers, "with an index, at any time", failed⟩
   , ⟨true, some waitingSafeHeight, failTransfers, "expired", failed⟩
-  , ⟨true, some waitingBroadcast, failTransfers, "the incoming deadline passed", failed⟩ ]
+  , ⟨true, some waitingBroadcast, failTransfers,
+      "past its confirmation deadline, or expired without one", failed⟩ ]
 
 open TransferStatus Trigger in
 /-- The sender's side. -/
@@ -94,29 +111,36 @@ def outgoingEdges : List Edge :=
   , ⟨false, some initiated, operationEnd, "inflate, burn or link: broadcast", waitingConfirmations⟩
   , ⟨false, some initiated, mintEnd, "the bridge lock is confirmed", waitingConfirmations⟩
   , ⟨false, some initiated, mintEnd, "the bridge lock can never be confirmed", failed⟩
-  , ⟨false, some initiated, failTransfers, "explicit index, signed transaction revoked", failed⟩
+  , ⟨false, some initiated, failTransfers, "with an index, at any time", failed⟩
+  , ⟨false, some initiated, failTransfers, "expired on the sender proxy's clock too", failed⟩
   , ⟨false, some initiated, failTransfers, "a sent mint whose bridge lock expired", failed⟩
   , ⟨false, some waitingCounterparty, sendEnd, "ending again before any ACK", waitingCounterparty⟩
-  , ⟨false, some waitingCounterparty, refresh, "legacy transfer", failed⟩
+  , ⟨false, some waitingCounterparty, refresh, "legacy transfer, or the hub failed it", failed⟩
   , ⟨false, some waitingCounterparty, refresh, "a recipient NACKed", failed⟩
   , ⟨false, some waitingCounterparty, refresh, "all ACKed, not released, operation expired", failed⟩
   , ⟨false, some waitingCounterparty, refresh, "all ACKed: broadcast", waitingConfirmations⟩
   , ⟨false, some waitingCounterparty, outOfBand, "all ACKed: broadcast", waitingConfirmations⟩
-  , ⟨false, some waitingCounterparty, refresh, "released, invoice expired, inputs spent elsewhere", failed⟩
+  , ⟨false, some waitingCounterparty, refresh, "released, invoice expired, inputs spent elsewhere",
+      failed⟩
   , ⟨false, some waitingCounterparty, refresh, "released, invoice expired, transaction on chain",
       waitingConfirmations⟩
-  , ⟨false, some waitingCounterparty, refresh, "proxy lost the operation or forged an ACK: transaction known",
-      waitingConfirmations⟩
-  , ⟨false, some waitingCounterparty, refresh, "proxy lost the operation or forged an ACK: deadline passed",
-      failed⟩
-  , ⟨false, some waitingCounterparty, failTransfers, "no ACK yet and the transaction revoked", failed⟩
+  , ⟨false, some waitingCounterparty, refresh,
+      "proxy lost the operation or forged an ACK: transaction known", waitingConfirmations⟩
+  , ⟨false, some waitingCounterparty, refresh,
+      "proxy lost the operation or forged an ACK: deadline passed", failed⟩
+  , ⟨false, some waitingCounterparty, failTransfers,
+      "not all ACKed, with an index: its transaction revoked on the sender proxy", failed⟩
+  , ⟨false, some waitingCounterparty, failTransfers,
+      "not all ACKed, with an index: unknown to the proxy, its broadcast deadline passed", failed⟩
+  , ⟨false, some waitingCounterparty, failTransfers,
+      "not all ACKed, expired on the sender proxy's clock too", failed⟩
   , ⟨false, some waitingCounterparty, failTransfers, "its transaction is on chain: broadcast",
       waitingConfirmations⟩
   , ⟨false, some waitingConfirmations, refresh, "enough confirmations", settled⟩ ]
 
 def edges : List Edge := incomingEdges ++ outgoingEdges
 
-/-- A status change rgb-lib can make. -/
+/-- A status change rgb-lib can make, whatever triggers it. -/
 def canStep (incoming : Bool) (src : Option TransferStatus) (dst : TransferStatus) : Bool :=
   edges.any fun e => e.incoming == incoming && e.src == src && e.dst == dst
 
@@ -130,11 +154,13 @@ def validPath (incoming : Bool) : List TransferStatus → Bool
     canStep incoming none s && go s rest
 
 /-- Final statuses have no way out. -/
-theorem final_no_exit : edges.all (fun e => e.src != some .settled && e.src != some .failed) = true := by
+theorem final_no_exit :
+    edges.all (fun e => e.src != some .settled && e.src != some .failed) = true := by
   decide
 
 /-- Only the sender's side has `initiated`. -/
-theorem initiated_outgoing_only : edges.all (fun e => e.dst == .initiated → !e.incoming) = true := by
+theorem initiated_outgoing_only :
+    edges.all (fun e => e.dst == .initiated → !e.incoming) = true := by
   decide
 
 /-- `initiated` is never refreshed: only an `_end` or `fail_transfers` moves it. -/
@@ -142,7 +168,8 @@ theorem initiated_not_refreshed :
     edges.all (fun e => e.src == some .initiated → e.trigger != .refresh) = true := by
   decide
 
-/-- Settlement happens only by `refresh`, from a status that saw the transaction. -/
+/-- A transfer that exists settles only by `refresh`, from waiting for the broadcast or for
+confirmations. -/
 theorem settled_by_refresh :
     edges.all (fun e => e.dst == .settled && e.src.isSome →
       e.trigger == .refresh &&
@@ -150,13 +177,13 @@ theorem settled_by_refresh :
   decide
 
 /-- `fail_transfers` never fails a transfer waiting for confirmations. -/
-theorem fail_not_waiting_confirmations :
-    edges.all (fun e => e.trigger == .failTransfers → e.src != some .waitingConfirmations) = true := by
+theorem fail_not_waiting_confirmations : edges.all (fun e =>
+    e.trigger == .failTransfers → e.src != some .waitingConfirmations) = true := by
   decide
 
 /-- The statuses `fail_transfers` acts on are exactly the fallible ones. -/
-theorem fail_only_fallible :
-    edges.all (fun e => e.trigger == .failTransfers → (e.src.map TransferStatus.isFallible).getD false) = true := by
-  decide
+theorem fail_only_fallible (s : TransferStatus) :
+    edges.any (fun e => e.trigger == .failTransfers && e.src == some s) = s.isFallible := by
+  cases s <;> decide
 
 end Rgb.Lib

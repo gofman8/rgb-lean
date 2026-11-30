@@ -278,8 +278,10 @@ def aliceDoneM : Refreshed := refreshed aliceE1 bobDoneM.2.1 aliceMO
 #guard ((bobDoneM.1.listAssets [.bfa]).map (·.knownCirculatingSupply)) == [500] &&
   ((aliceDoneM.1.listAssets [.bfa]).map (·.knownCirculatingSupply)) == [500]
 -- the sender's and the receiver's paths are of the status machine
-#guard validPath false [.initiated, .waitingConfirmations, .settled] &&
-  validPath true [.waitingCounterparty, .waitingBroadcast, .waitingConfirmations, .settled]
+#guard follows mintIdx [aliceB1, aliceE1, aliceDoneM.1]
+    [.initiated, .waitingConfirmations, .settled] &&
+  follows inv.batchTransferIdx [bobR1, bobC1.1, bobC2.1, bobC3.1, bobC4.1, bobDoneM.1]
+    [.waitingCounterparty, .waitingBroadcast, .waitingConfirmations, .settled]
 
 /-! ## A mint in the history of a transfer received out of band -/
 
@@ -331,7 +333,8 @@ def bobX2 : Refreshed := refreshed bobX1.1 wExp bobMO
 -- nothing is left to lock for it
 #guard bobX2.1.getReceivedMint rcv2.2.2.recipientId == []
 -- both paths are of the status machine
-#guard validPath false [.initiated, .failed] && validPath true [.waitingCounterparty, .failed]
+#guard follows mint2Idx [m2.1, end2.1] [.initiated, .failed] &&
+  follows rcv2.2.2.batchTransferIdx [rcv2.1, bobX1.1, bobX2.1] [.waitingCounterparty, .failed]
 
 /-! ## `fail_transfers` on a pending mint -/
 
@@ -439,10 +442,11 @@ def spentElsewhere : World :=
   { bobC3.2.1 with chain := ((bobC3.2.1.chain.broadcast tx).toOption.getD bobC3.2.1.chain).mine }
 
 -- the receiver waiting for the broadcast fails the mint: its transaction can never confirm
-#guard reported (refreshed bobC3.1 spentElsewhere bobMO) inv.batchTransferIdx
-  == some ⟨some .failed, none⟩
+def bobSpent : Refreshed := refreshed bobC3.1 spentElsewhere bobMO
+#guard reported bobSpent inv.batchTransferIdx == some ⟨some .failed, none⟩
 -- a path of the status machine
-#guard validPath true [.waitingCounterparty, .waitingBroadcast, .failed]
+#guard follows inv.batchTransferIdx [bobR1, bobC3.1, bobSpent.1]
+  [.waitingCounterparty, .waitingBroadcast, .failed]
 
 
 /-! ## Mint rights moved by a send -/

@@ -67,6 +67,7 @@ inductive Failure where
   | schemaInvalidOwnedValue (opid : OpId) (t : AssignmentType) (sem : SemId)
   | schemaInputOccurrences (opid : OpId) (t : AssignmentType) (m : OccurrencesMismatch)
   | schemaAssignmentOccurrences (opid : OpId) (t : AssignmentType) (m : OccurrencesMismatch)
+  /-- Never emitted: a spent input is never spendable again, so `noPrevState` comes first. -/
   | cyclicGraph (o : Opout)
   | contractMismatch (opid : OpId) (c : ContractId)
   | transitionIdMismatch (claimed actual : OpId)
@@ -357,8 +358,9 @@ def validateSealClosing (contractId : ContractId) (bundleId : BundleId) (tx : Tx
   match dbcOutput? tx with
   | none => throw (.noDbcOutput txid)
   | some (_, m) => if anchor.dbcProof.method != m then throw (.invalidProofType txid anchor.dbcProof.method)
-  for o in seals.mergeSort (fun a b => compare a b != .gt) do
-    if !tx.spends o then throw (.sealsInvalid bundleId txid (.witnessNotClosingSeal o))
+  -- the first seal, in outpoint order, that the witness does not spend
+  if let some o := (seals.mergeSort fun a b => compare a b != .gt).find? (!tx.spends ·) then
+    throw (.sealsInvalid bundleId txid (.witnessNotClosingSeal o))
   match anchor.dbcProof.verify commitment tx with
   | .error e => throw (.sealsInvalid bundleId txid (.dbc e))
   | .ok () => pure ()

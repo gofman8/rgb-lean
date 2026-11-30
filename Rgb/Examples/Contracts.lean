@@ -32,18 +32,25 @@ def mainnetWallet : Wallet :=
 -- a contract larger than 16 MiB is refused before reading it
 #guard (bob1.importContract world2.now exported (size := 16 * 1024 * 1024 + 1)) matches .error (.fileTooLarge _ _)
 
--- fee estimation: exact targets, interpolation, bounds
-def estimates : List (Nat × Rat) := [(1, 20), (6, 10), (144, 2)]
+-- fee estimation from Esplora's map: exact targets, interpolation, bounds
+def estimates : FeeEstimates := .esplora [(1, 20), (6, 10), (144, 2)]
 #guard Wallet.feeEstimation estimates 6 == .ok 10
 #guard Wallet.feeEstimation estimates 3 == .ok 16
 #guard Wallet.feeEstimation estimates 0 == .error .invalidEstimationBlocks
 #guard Wallet.feeEstimation estimates 1009 == .error .invalidEstimationBlocks
-#guard Wallet.feeEstimation [] 6 == .error .cannotEstimateFees
+#guard Wallet.feeEstimation (.esplora []) 6 == .error .cannotEstimateFees
 #guard Wallet.feeEstimation estimates 500 == .error (.internal "esplora map doesn't contain the expected keys")
 -- the interpolation is not rounded, either way; estimates are fractional sat/vB
-#guard Wallet.feeEstimation [(1, 20), (6, 11)] 3 == .ok 16.4
-#guard Wallet.feeEstimation [(1, 10), (6, 11)] 3 == .ok 10.4
-#guard Wallet.feeEstimation [(1, 1.5), (6, 2.5)] 6 == .ok 2.5
+#guard Wallet.feeEstimation (.esplora [(1, 20), (6, 11)]) 3 == .ok 16.4
+#guard Wallet.feeEstimation (.esplora [(1, 10), (6, 11)]) 3 == .ok 10.4
+#guard Wallet.feeEstimation (.esplora [(1, 1.5), (6, 2.5)]) 6 == .ok 2.5
+-- Electrum's BTC/kB and Bitcoin Core's sat/kvB in sat/vB; no estimate is an error
+#guard Wallet.feeEstimation (.electrum 0.00012345) 3 == .ok 12.345 &&
+  Wallet.feeEstimation (.electrum (-1)) 3 == .error .cannotEstimateFees
+#guard Wallet.feeEstimation (.bitcoind (some 1500)) 3 == .ok 1.5 &&
+  Wallet.feeEstimation (.bitcoind none) 3 == .error .cannotEstimateFees
+-- the target is checked first, whatever the indexer
+#guard Wallet.feeEstimation (.bitcoind none) 0 == .error .invalidEstimationBlocks
 -- it needs the wallet's session first
 #guard alice5.getFeeEstimation aliceO estimates 3 == .ok 16
 #guard bob0.getFeeEstimation aliceO estimates 0 == .error .offline

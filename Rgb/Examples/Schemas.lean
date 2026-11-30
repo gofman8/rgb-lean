@@ -168,8 +168,8 @@ def mintClaim : Claim := .lock (mint 500 500).id mintW.tx.txid 500 1000
 -- once the bridge lock is confirmed, the mint is valid
 #guard (bfaTransfer.validateWithClaims true bfaRules bfaResolver cfg (· == mintClaim)) matches .ok _
 -- an unconfirmed lock refuses it, naming the mint
-#guard (bfaTransfer.validateWithClaims true bfaRules bfaResolver cfg (fun _ => false))
-  matches .error (.inr _)
+#guard (bfaTransfer.validateWithClaims true bfaRules bfaResolver cfg (fun _ => false)).map
+    (·.status) == .error (.inr (mint 500 500).id)
 
 /-- A mint of 500 spending mint right `no`, in a witness of its own. -/
 def mintOf (no : UInt16) : Transition := { mint 500 500 with inputs := [⟨bg.id, osMint, no⟩] }

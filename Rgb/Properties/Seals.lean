@@ -1,5 +1,6 @@
 import Rgb.Consensus.Bundle
 import Rgb.Consensus.Occurrences
+import Rgb.Consensus.Validation
 
 /-!
 # Seals, ids and occurrences: expected behaviour
@@ -35,22 +36,31 @@ theorem BuilderSeal.reveal_toSecret {σ : Type} [SealKind σ] (b : BuilderSeal �
 theorem BuilderSeal.conceal_toSecret {σ : Type} [SealKind σ] (b : BuilderSeal σ) :
     b.conceal.toSecret = b.toSecret := rfl
 
-/-- A witness closes a seal only by spending the seal's outpoint. -/
-theorem closesSeal_spends (w : Tx) (s : GraphSeal) (h : closesSeal w s = .ok ()) :
-    ∃ o, s.outpoint? = some o ∧ w.spends o = true := by
-  unfold closesSeal at h
-  cases hs : s.outpoint? with
-  | none => simp [hs] at h
-  | some o =>
-    simp only [hs] at h
-    by_cases hw : w.spends o = true
-    · exact ⟨o, rfl, hw⟩
-    · simp [hw] at h
-
-/-- A seal pointing to the witness transaction can never be closed: it has no
-outpoint yet. -/
-theorem closesSeal_witnessTx (w : Tx) (vout : UInt32) (blinding : UInt64) :
-    closesSeal w (GraphSeal.witnessVout vout blinding) = .error .noWitnessTxid := rfl
+/-- Validation accepts the closing of a transition's input seals, given as outpoints, only when
+the witness spends every one of them and the anchor's proofs put the bundle's commitment in it. -/
+theorem validateSealClosing_ok (cid : ContractId) (bid : BundleId) (tx : Tx) (anchor : Anchor)
+    (seals : List Outpoint) (h : validateSealClosing cid bid tx anchor seals = .ok ()) :
+    (∀ o ∈ seals, tx.spends o = true) ∧
+      ∃ c, anchor.mpcProof.convolve cid bid = .ok c ∧ anchor.dbcProof.verify c tx = .ok () := by
+  unfold validateSealClosing at h
+  cases hc : anchor.mpcProof.convolve cid bid with
+  | error e => simp [hc] at h; contradiction
+  | ok c =>
+    simp only [hc, bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
+    split at h
+    · contradiction
+    · split at h
+      · contradiction
+      · cases hf : (seals.mergeSort fun a b => compare a b != .gt).find? (!tx.spends ·) with
+        | some o => simp [hf] at h
+        | none =>
+          simp only [hf] at h
+          refine ⟨fun o ho => ?_, c, rfl, ?_⟩
+          · have := List.find?_eq_none.mp hf o (List.mem_mergeSort.mpr ho)
+            simpa using this
+          · split at h
+            · contradiction
+            · assumption
 
 /-- Revealing a seal inside a bundle keeps the bundle id. -/
 theorem TransitionBundle.revealSeal_bundleId (b : TransitionBundle) (s : GraphSeal) :
@@ -71,16 +81,18 @@ private theorem leaves_eq {σ : Type} [SealKind σ] (ta : TypedAssigns σ) (ty :
         (fun q => encode ty ++ encode q.2 ++ encode q.1) := by
   simp
 
-/-- Concealing every seal of a transition keeps its id: the id commits to
-concealed seals only. -/
-theorem Transition.id_conceal (t : Transition) :
-    { t with assignments := t.assignments.mapValues (TypedAssigns.mapSeals BuilderSeal.conceal) }.id
-      = t.id := by
-  have key : ∀ (l : List (AssignmentType × TypedAssigns GraphSeal)),
-      (l.map (fun (k, v) => (k, TypedAssigns.mapSeals BuilderSeal.conceal v))).flatMap
-          (fun (ty, ta) => ta.items.map fun (s, st) => encode ty ++ encode st ++ encode s.toSecret)
+/-- Mapping seals without changing their concealed forms keeps the commitment leaves of
+assignments. -/
+theorem assignmentLeaves_mapSeals {σ : Type} [SealKind σ] (a : Assignments σ)
+    (f : BuilderSeal σ → BuilderSeal σ) (hf : ∀ b, (f b).toSecret = b.toSecret) :
+    assignmentLeaves (a.mapValues (TypedAssigns.mapSeals f)) = assignmentLeaves a := by
+  have key : ∀ (l : List (AssignmentType × TypedAssigns σ)),
+      (l.map (fun (k, v) => (k, TypedAssigns.mapSeals f v))).flatMap
+          (fun (ty, ta) => ta.items.map fun (s, st) =>
+            encode ty ++ encode st ++ encode s.toSecret)
         = l.flatMap
-          (fun (ty, ta) => ta.items.map fun (s, st) => encode ty ++ encode st ++ encode s.toSecret) := by
+          (fun (ty, ta) => ta.items.map fun (s, st) =>
+            encode ty ++ encode st ++ encode s.toSecret) := by
     intro l
     induction l with
     | nil => rfl
@@ -88,11 +100,58 @@ theorem Transition.id_conceal (t : Transition) :
       obtain ⟨ty, ta⟩ := hd
       simp only [List.map_cons, List.flatMap_cons, ih]
       congr 1
-      have h1 := leaves_eq (ta.mapSeals BuilderSeal.conceal) ty
+      have h1 := leaves_eq (ta.mapSeals f) ty
       have h2 := leaves_eq ta ty
-      have h3 := items_mapSeals_toSecret ta BuilderSeal.conceal (fun b => rfl)
+      have h3 := items_mapSeals_toSecret ta f hf
       rw [h1, h2, h3]
-  simp only [Transition.id, assignmentLeaves, OrdMap.mapValues]
+  simp only [assignmentLeaves, OrdMap.mapValues]
   rw [key]
+
+/-- A transition id commits to concealed seals only: mapping the seals without changing their
+concealed forms keeps it. -/
+theorem Transition.id_mapSeals (t : Transition) (f : BuilderSeal GraphSeal → BuilderSeal GraphSeal)
+    (hf : ∀ b, (f b).toSecret = b.toSecret) :
+    { t with assignments := t.assignments.mapValues (TypedAssigns.mapSeals f) }.id = t.id := by
+  simp only [Transition.id, assignmentLeaves_mapSeals _ f hf]
+
+/-- A genesis id commits to concealed seals only, as a transition id does. -/
+theorem Genesis.id_mapSeals (g : Genesis) (f : BuilderSeal GenesisSeal → BuilderSeal GenesisSeal)
+    (hf : ∀ b, (f b).toSecret = b.toSecret) :
+    { g with assignments := g.assignments.mapValues (TypedAssigns.mapSeals f) }.id = g.id := by
+  simp only [Genesis.id, assignmentLeaves_mapSeals _ f hf]
+
+/-- Concealing every seal of a transition keeps its id. -/
+theorem Transition.id_conceal (t : Transition) :
+    { t with assignments := t.assignments.mapValues (TypedAssigns.mapSeals BuilderSeal.conceal) }.id
+      = t.id :=
+  t.id_mapSeals _ BuilderSeal.conceal_toSecret
+
+/-- Revealing a seal wherever its concealed form appears in a transition keeps its id. -/
+theorem Transition.id_reveal (t : Transition) (s : GraphSeal) :
+    { t with assignments := t.assignments.mapValues (TypedAssigns.mapSeals (·.reveal s)) }.id
+      = t.id :=
+  t.id_mapSeals _ (BuilderSeal.reveal_toSecret · s)
+
+/-- Concealing every seal of a genesis keeps its id. -/
+theorem Genesis.id_conceal (g : Genesis) :
+    { g with assignments := g.assignments.mapValues (TypedAssigns.mapSeals BuilderSeal.conceal) }.id
+      = g.id :=
+  g.id_mapSeals _ BuilderSeal.conceal_toSecret
+
+/-- Revealing a seal wherever its concealed form appears in a genesis keeps its id. -/
+theorem Genesis.id_reveal (g : Genesis) (s : GenesisSeal) :
+    { g with assignments := g.assignments.mapValues (TypedAssigns.mapSeals (·.reveal s)) }.id
+      = g.id :=
+  g.id_mapSeals _ (BuilderSeal.reveal_toSecret · s)
+
+/-- Revealing a seal in a bundle keeps each known transition's opid and its transition's id, so
+a bundle whose known transitions carry their own ids still does after it. -/
+theorem TransitionBundle.revealSeal_ids (b : TransitionBundle) (s : GraphSeal) :
+    (b.revealSeal s).knownTransitions.map (fun kt => (kt.opid, kt.transition.id)) =
+      b.knownTransitions.map (fun kt => (kt.opid, kt.transition.id)) := by
+  simp only [TransitionBundle.revealSeal, List.map_map]
+  apply List.map_congr_left
+  intro kt _
+  simp only [Function.comp, Transition.id_reveal]
 
 end Rgb

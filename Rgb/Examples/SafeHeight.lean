@@ -56,9 +56,17 @@ def bobGot : Wallet × World × List (Nat × RefreshedTransfer) :=
 -- the consignment carries Alice's unconfirmed transfer to Carol: unsafe history
 #guard (toBobEnd.2.2.headD default).2.bundles.length == 2
 #guard bobGot.2.2 == [(bobRecv.2.batchTransferIdx, ⟨some .waitingSafeHeight, none⟩)]
--- refresh changes nothing while the history is unconfirmed
-#guard ((bobGot.1.refresh wC3 bobO).toOption.get!.2.2.find? (·.1 == bobRecv.2.batchTransferIdx)).map (·.2.updatedStatus)
-  == some none
+-- refresh changes nothing while the history is unconfirmed, and reports no failure
+#guard ((bobGot.1.refresh wC3 bobO).toOption.get!.2.2.lookup bobRecv.2.batchTransferIdx)
+  == some ⟨none, none⟩
+/-- The status of Bob's receive after `fail_transfers` at time `t`, with its index or without. -/
+def failedAt (t : Nat) (withIndex : Bool) : Option TransferStatus :=
+  let idx := bobRecv.2.batchTransferIdx
+  let r := bobGot.1.failTransfers (wC3.setTime t) bobO (if withIndex then some idx else none)
+  statusOf r.1 idx
+-- `fail_transfers` fails it at any time with its index, without one once it expired
+#guard failedAt wC3.now true == some .failed && failedAt wC3.now false == some .waitingSafeHeight &&
+  failedAt (wC2.now + 86400 + 1) false == some .failed
 -- one block confirms both transactions: the history is safe, the payment confirmed
 def wC4 : World := { wC3 with chain := wC3.chain.mine }
 def bobSafe : Wallet := (bobGot.1.refresh wC4 bobO).toOption.get!.1
@@ -67,7 +75,8 @@ def bobDone : Wallet := (bobSafe.refresh wC4 bobO).toOption.get!.1
 #guard (bobDone.db.batch? bobRecv.2.batchTransferIdx).map (·.status) == some .settled
 #guard bobDone.assetBalance usdt == .ok ⟨100, 100, 100⟩
 -- the path is one rgb-lib takes
-#guard validPath true [.waitingCounterparty, .waitingSafeHeight, .waitingConfirmations, .settled]
+#guard follows bobRecv.2.batchTransferIdx [bobRecv.1, bobGot.1, bobSafe, bobDone]
+  [.waitingCounterparty, .waitingSafeHeight, .waitingConfirmations, .settled]
 
 /-! ## Listings -/
 

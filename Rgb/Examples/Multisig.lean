@@ -1,4 +1,5 @@
 import Rgb.Lib.Multisig
+import Rgb.Lib.StateMachine
 
 /-!
 # Keys, backups and a multisig group
@@ -361,6 +362,13 @@ def bOnAVanilla : Cosigner :=
 def step (g : Group) (i : Nat) (f : Nat → WalletM α) : Group := (g.call i f).1
 /-- The result of a call as party `i`. -/
 def out (g : Group) (i : Nat) (f : Nat → WalletM α) : Result α := (g.call i f).2
+/-- Transfer `i` of party `n` takes the statuses `expected` in the successive groups `gs`, each
+change once, and they form a path of the status machine for its side. -/
+def partyFollows (n i : Nat) (gs : List Group) (expected : List TransferStatus) : Bool :=
+  let ts := gs.filterMap fun g => (g.party n).transfers.find? (·.idx == i)
+  let path := (ts.map (·.status)).foldr
+    (fun st acc => if acc.head? == some st then acc else st :: acc) []
+  path == expected && validPath ((ts.head?.map (·.incoming)).getD false) expected
 
 /-- Cosigners A, B, C (parties 0, 1, 2) and a watch-only user (party 3). -/
 def g0 : Group :=
@@ -602,6 +610,8 @@ def gT1 : Group := step g14 1 (refreshTransfer 2 true)
 -- A and the watch-only user follow the acceptance
 #guard out gT1 0 (refreshTransfer 2 true) == .ok .waitingConfirmations
 #guard out gT1 3 (refreshTransfer 2 true) == .ok .waitingConfirmations
+-- B's send: executed by its sync, then accepted, a path of the status machine
+#guard partyFollows 1 2 [g6, g7, gT1] [.waitingCounterparty, .waitingConfirmations]
 
 def req : ReceiveRequest :=
   { expirationTimestamp := 2000, transportEndpoints := ["rpcs://proxy"], seed := "0c0d" }
@@ -636,6 +646,10 @@ def payTo (i : Nat) : Rgb.Invoice.XChainNet Rgb.Invoice.Beneficiary :=
 #guard out gR3 3 (refreshTransfer 3 false) == .ok .failed
 -- a sync fails it as well, before reading the next operation
 #guard [0, 3].all fun i => (step gR3 i syncWithHub |>.party i).status? 3 == some .failed
+-- C's receive and A's copy of it: paths of the status machine
+#guard partyFollows 2 3 [g14, gR, gR3] [.waitingCounterparty, .failed] &&
+  partyFollows 0 3 [gR, gR2, gR3, step gR3 0 (refreshTransfer 3 true)]
+    [.waitingCounterparty, .failed]
 -- B's acceptance would now be a mismatch: it must fail the transfer
 #guard out gR3 1 (hubAcceptStatus 3) == .ok (some false)
 

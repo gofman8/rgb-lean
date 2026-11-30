@@ -14,6 +14,9 @@ Two seal forms exist:
   of the witness transaction itself (`BlindSeal<TxPtr>` with `TxPtr::WitnessTx`):
   the receiver of a *witness* transfer gets state on an output of the very
   transaction that moves it.
+
+Validation takes a witness-output seal's outpoint from the witness that created it
+(`outpointOr`) and checks that a later witness closes it (`validateSealClosing`).
 -/
 
 namespace Rgb
@@ -126,20 +129,5 @@ def toGraph : BuilderSeal σ → BuilderSeal GraphSeal
   | .concealed c => .concealed c
 
 end BuilderSeal
-
-/-- Why a witness does not close a seal (`seals::txout::VerifyError`, without DBC errors). -/
-inductive SealCloseError where
-  /-- The seal points to the witness transaction, so it has no outpoint to spend. -/
-  | noWitnessTxid
-  /-- The witness transaction does not spend the seal's outpoint. -/
-  | witnessNotClosingSeal (o : Outpoint)
-  deriving DecidableEq, Repr
-
-/-- A witness closes a seal exactly when one of its inputs spends the seal's
-outpoint (`Witness::verify_seal`, step 1). -/
-def closesSeal (witness : Tx) (s : GraphSeal) : Except SealCloseError Unit :=
-  match s.outpoint? with
-  | none => .error .noWitnessTxid
-  | some o => if witness.spends o then .ok () else .error (.witnessNotClosingSeal o)
 
 end Rgb

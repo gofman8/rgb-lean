@@ -47,7 +47,7 @@ layer keys assets by these texts.
 |---|---|---|
 | Core | `Core.Digest`, `Core.Collections`, `Core.Hex` | tagged commitments, ordered maps and sets, confinement bounds, hex text |
 | Bitcoin | `Bitcoin.Tx`, `Bitcoin.Chain`, `Bitcoin.Merkle` | transactions, outpoints, chain networks; a chain with mempool, blocks, confirmations, reorgs and the rules it relays by (double spends, duplicate inputs, fee rates); block merkle trees |
-| Seals | `Consensus.Seal` | genesis and graph seals, witness-output seals, concealment, seal closing |
+| Seals | `Consensus.Seal` | genesis and graph seals, witness-output seals, concealment |
 | Operations | `Consensus.Ids`, `Consensus.Operation`, `Consensus.Bundle` | genesis, transitions, assignments, global state, metadata, operation ids, transition bundles |
 | Schemas | `Consensus.Schema`, `Consensus.Occurrences`, `Schemas.Numbers`, `Schemas.Standard` | schema structure, occurrences; NIA, CFA, UDA, IFA, BFA and PFA with their AluVM scripts written out instruction by instruction |
 | VM | `Consensus.Vm` | an interpreter of the RGB opcodes (`svs`, `sas`, `sps`, `ldg`, `ldc`, `ldm`, `vts`, `plc`, ...) and the AluVM base instructions the scripts use; error codes from `a8[0]`; the jump counter that bounds a run; bridge lock claims |
@@ -56,7 +56,7 @@ layer keys assets by these texts.
 | Standard types | `Stl.Types`, `Stl.Value` | ticker, name, details, precision, terms, token data, EVM and bridge types, with their bounds, strict-encoded sizes and the errors of building them from text |
 | Containers and stash | `Ops.State`, `Ops.Consignment`, `Ops.Psbt`, `Ops.Witness`, `Ops.Stock` | consignments, fascia; RGB data in a PSBT (transitions, consumer maps, opret host) and its commit; the stash: import, acceptance with merge-revealed copies, composition with retrieved SPV proofs, visibility, reorg (in)validation |
 | Invoices | `Invoice.Amount`, `Invoice.Invoice` | amounts in fast32 text, coin amounts, allocations; the `rgb:` invoice URI with its parser (every error, in the library's order), printer and builder; rgb-lib's invoice layer: invoice data, the assignment each schema accepts, recipient ids, transport endpoints |
-| Wallet | `Lib.*` | rgb-lib: constants, enums, all 166 errors, objects, database, wallet state, balances, UTXO slots, vanilla operations, issuance of the five schemas, receive, send, refresh, out-of-band exchange, fail and delete, inflate, burn, link (begin, end, all in one), BFA mints (begin, end, received mints waiting for their bridge locks), reject lists, the transfer status machine |
+| Wallet | `Lib.*` | rgb-lib: constants, enums, all 166 errors, objects, database, wallet state, balances, UTXO slots, vanilla operations, issuance of the five schemas, receive, send, refresh, out-of-band exchange, fail and delete, inflate, burn, link (begin, end, all in one), BFA mints (begin, end, received mints waiting for their bridge locks), reject lists, the transfer status machine as a table; keys and mnemonics, backups and restore, multisig wallets coordinated through a hub (`Lib.Keys`, `Lib.Backup`, `Lib.Multisig`) |
 | Proxies | `Lib.ProxyCrypto`, `Lib.Proxy`, `Lib.ProxyClient` | proxy protocol 1.0, a proxy server, the wallet through proxies |
 | EVM | `Lib.Evm` | the JSON-RPC reads rgb-lib makes (bridge lock records, circulating supply, reject-list contracts in pages), retries, ABI decoding, mint lock statuses, the lock check of a sent mint, claim resolvers, the EVM chain checks of `go_online` |
 | No-wallet API | `Lib.NoWallet` | `validate_consignment` and `validate_consignment_with_resolver` in rgb-lib's check order (offchain witness, phase 1, claims, phase 2, reject lists), consignment and fascia inspection, `fill_spv_proofs` |
@@ -64,15 +64,16 @@ layer keys assets by these texts.
 ## Bounds at a glance
 
 The size-class maxima live in `Bound` (`Core.Collections`); this table points to
-the modules that state each bound.
+the modules that state each bound. Those marked *stated* are bounds of RGB's types
+that the model does not check (see Model simplifications).
 
 | Bound | Value | Where |
 |---|---|---|
-| inputs of a transition, assignments of a type, bundle input map, known transitions | 1 to 65 535 | `Consensus.Operation`, `Consensus.Bundle` |
-| global state types / metadata types of an operation | at most 255 | `Consensus.Operation` |
-| values of a global type in one operation | 1 to 65 535; the schema's occurrences and maximum may allow fewer | `Consensus.Operation`, `Consensus.Validation` |
+| inputs of a transition, assignments of a type, bundle input map, known transitions | 1 to 65 535 | `Consensus.Operation`, `Consensus.Bundle` (stated) |
+| global state types / metadata types of an operation | at most 255 | `Consensus.Operation` (stated) |
+| values of a global type in one operation | 1 to 65 535 (stated); the schema's occurrences and maximum may allow fewer | `Consensus.Operation`, `Consensus.Validation` |
 | a structured value, a metadata value | at most 65 535 bytes, strict-encoded | `Consensus.Operation`, `Stl.Value` |
-| issuer identity | 1 to 4 096 printable ASCII chars | `Consensus.Operation` |
+| issuer identity | 1 to 4 096 printable ASCII chars | `Consensus.Operation` (stated) |
 | fungible amounts | `u64`, every output at least 1 | `Consensus.Vm` |
 | jumps of a validation routine | at most 65 535 | `Consensus.Vm` |
 | MPC tree depth / cofactor attempts per depth | 0 to 31, built from 3 by default / 500 | `Commit.Mpc` |
@@ -102,7 +103,8 @@ the modules that state each bound.
   tapret (partners on either side), SPV proofs.
 - `Validation`: an NIA contract and transfer; refusals by its script, schema, contract,
   operation id, inputs, seals and commitments, consignment type, chain network and
-  resolver; unknown claims; safe height and SPV proofs; strict values that do not decode.
+  resolver; a witness-output seal closed by a later witness; unknown claims; safe
+  height and SPV proofs; strict values that do not decode.
 - `Schemas`: IFA inflation, burn and link; UDA fractions; BFA mints and their
   bridge claims, confirmed in `Claim` order; PFA signatures; script offsets as in
   rgb-schemas; schema ids; the VM's entries, jumps, jump counter and `extr`.
@@ -120,7 +122,9 @@ the modules that state each bound.
   of a send, change slots, inputs reserved by another operation; unspents,
   transfers and assets as the listings show them; vanilla transactions ended
   twice; fee rates a node refuses; drains BDK refuses; the operations that make
-  a backup required; the sync of going online.
+  a backup required; the sync of going online. Here and in `SafeHeight`,
+  `ProxyTransfer`, `Mint` and `Multisig`, the statuses a transfer takes in the
+  successive wallets are checked to be a path of the status machine.
 - `SafeHeight`: a payment settled with zero confirmations and forwarded at once;
   the next receiver waits for the history to be mined; listings; the
   consistency check of `go_online`.
@@ -145,8 +149,15 @@ the modules that state each bound.
   refuses; mints to invoices asking for no amount; a checked mint whose inputs
   are spent elsewhere; mint rights moved by a send; a blind receive and a
   received payment refusing a second mint right on a UTXO.
-- `Contracts`: contract import and export, fee estimation (exact, online); an IFA
-  asset imported or received and its known circulating supply.
+- `Multisig`: key derivation and mnemonics; backup encryption, `backup_info` and
+  restore; a 2-of-3 multisig group with a watch-only user through the hub: an
+  issuance every wallet processes in order, a send that needs two ACKs, operations
+  discarded by NACKs, the order rules, addresses, transfer decisions, the receive
+  data cosigners import, a send failed before a cosigner processes it, a restored
+  wallet; a threshold of 1.
+- `Contracts`: contract import and export, fee estimation from Esplora, Electrum or
+  Bitcoin Core (exact, online); an IFA asset imported or received and its known
+  circulating supply.
 - `Psbt`: double spends and copies that do not merge inside a PSBT, opret host,
   commit rules in rgb-psbt-utils' order, a host that is final.
 - `RejectList`: reject-list decisions; lines trimmed of Unicode white space.
@@ -162,12 +173,17 @@ the modules that state each bound.
 ## Theorems (`Rgb/Properties`, `Rgb/Lib/StateMachine`)
 
 - occurrences accept exactly the counts between their bounds;
-- revealing or concealing a seal never changes an operation id;
-- a witness closes a seal only by spending its outpoint;
+- revealing or concealing seals never changes a transition or genesis id;
+  revealing one in a bundle keeps the opids and ids of its known transitions;
+- validation accepts the closing of a transition's input seals only when the
+  witness spends each seal's outpoint and carries the bundle's commitment;
 - a passing `svs` means inputs and outputs sum to the same amount; `sas`/`sps`
   fix the output/input sums; outputs are never zero;
-- the transfer status machine: final statuses have no exit, `initiated` is never
-  refreshed, settlement only by refresh from a status that saw the transaction;
+- the transfer status machine, a table of the status changes rgb-lib makes (the
+  scenarios check their transfers' statuses against it): final statuses have no
+  exit, `initiated` is never refreshed, a transfer settles only by refresh from
+  waiting for the broadcast or for confirmations, `fail_transfers` acts on
+  exactly the fallible statuses;
 - the bundle id depends on the input map only; a passing opret verification puts
   the commitment in the first `OP_RETURN` output, a passing tapret one in the
   first taproot output (seal closing also requires that output to be the first
@@ -185,10 +201,13 @@ the modules that state each bound.
   conforms to a semantic type when it is of that type and within its bounds.
 - Fees use a fixed size formula; dust limits are those of the output type, and an
   external address gets the P2WPKH limit.
-- Bounds that RGB applies only when decoding are not checked: an MPC proof path
-  of at most 31 hashes, a `u16` cofactor and a `u32` position; an SPV proof path
-  of at most 32 hashes, a block height of at least 1 and a `u32` position; at least
-  one value of each global type an operation names.
+- Bounds that RGB's types hold, as RGB decodes or builds no value outside them, are
+  stated and not checked: a transition's inputs, a type's assignments, a bundle's
+  input map and known transitions (1 to 65 535 each: a witness bundle with no
+  transition validates), an operation's global state and metadata types (at most
+  255) and at least one value of each global type it names, the issuer identity; an
+  MPC proof path of at most 31 hashes, a `u16` cofactor and a `u32` position; an SPV
+  proof path of at most 32 hashes, a block height of at least 1 and a `u32` position.
 - The VM runs the instructions the standard scripts use (no `routine` or `call`); an
   entry or a jump into the middle of an instruction fails, where AluVM decodes from
   that byte.

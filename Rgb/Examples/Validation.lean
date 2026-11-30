@@ -153,6 +153,17 @@ def remapped : WitnessBundle :=
 -- the witness needs an output to carry the commitment
 def noDbc : WitnessBundle := { wb1 with tx := mkTx [utxoA] [⟨9000, .p2wpkh "issuer"⟩] }
 #guard validateT [noDbc] == .error (.invalidConsignment (.noDbcOutput noDbc.tx.txid))
+-- the anchor's MPC proof must place the bundle at the contract's position
+def badMpc : WitnessBundle := { wb1 with anchor.mpcProof.pos := wb1.anchor.mpcProof.pos + 1 }
+#guard match validateT [badMpc] with
+  | .error (.invalidConsignment (.mpcInvalid b t _)) => b == wb1.bundle.bundleId && t == wb1.tx.txid
+  | _ => false
+-- its DBC proof must be of the method of the witness's first commitment output
+def tapretAnchor : WitnessBundle := { wb1 with anchor.dbcProof := .tapret default }
+#guard validateT [tapretAnchor]
+  == .error (.invalidConsignment (.invalidProofType wb1.tx.txid .tapretFirst))
+-- a bundle given twice spends its inputs again, which are spent already
+#guard validateT [wb1, wb1] == .error (.invalidConsignment (.noPrevState t1.id spendGenesis))
 -- a witness the resolver cannot find makes the consignment invalid
 #guard validateT [wb1] (chain.resolver .bitcoinRegtest)
   == .error (.invalidConsignment (.sealNoPubWitness wb1.bundle.bundleId wb1.tx.txid))
@@ -172,6 +183,24 @@ def answering (tx : Tx) (ord : WitnessOrd) : Resolver :=
 -- a resolver on another network is refused
 #guard validateT [wb1] ((chain.resolver .bitcoinMainnet).withConsignmentTxes [wb1.tx])
   == .error (.resolverError .wrongChainNet)
+
+/-! ## A witness-output seal -/
+
+/-- A second transfer of the change, on output 1 of the transfer's witness, to the same seal. -/
+def t2 : Transition :=
+  { contractId := cid, transitionType := tsTransfer, inputs := [⟨t1.id, osAsset, 1⟩]
+    assignments := OrdMap.ofList [(osAsset, .fungible [(.revealed changeSeal, ⟨400⟩)])] }
+/-- `t2` in a witness spending output `vout` of the transfer's witness, then the validation of
+both transfers. -/
+def chained (vout : UInt32) : WitnessBundle × Except ValidationError ValidConsignment :=
+  let wb := wbOf t2 (witnessTx [⟨wb1.tx.txid, vout⟩])
+  (wb, validateT [wb1, wb] ((chain.resolver .bitcoinRegtest).withConsignmentTxes [wb1.tx, wb.tx]))
+-- the change seal is output 1 of the witness that created it: a witness spending it closes it
+#guard (chained 1).1.bundle.knownTransitions.map (·.opid) == [t2.id] &&
+  ((chained 1).2.map fun v => v.status.txOrdMap.length) == .ok 2
+-- a witness spending another output of that transaction does not
+#guard (chained 2).2.map (·.status) == .error (.invalidConsignment (.sealsInvalid
+  (chained 2).1.bundle.bundleId (chained 2).1.tx.txid (.witnessNotClosingSeal ⟨wb1.tx.txid, 1⟩)))
 
 /-! ## Confirmation and safe height -/
 
