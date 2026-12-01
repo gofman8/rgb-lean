@@ -400,17 +400,26 @@ inductive ClaimsStep where
   /-- Every claim is confirmed: the claims resolved, the paying mint, the bridge's supply. -/
   | confirmed (pv : PendingValidation) (mint : Option Evm.ReceivedMint) (supply : Option Nat)
 
+/-- The reject list check of `check_received_consignment`: the opouts of consignment `c` paying
+the receiver against the list of its asset (`check_reject_list`), with the DAG of phase 1. -/
+def checkReceivedRejectList (w : Wallet) (world : World) (schema : AssetSchema) (c : Consignment)
+    (dag : Option (List Rgb.DagNode)) (receiving : List Opout) : Result Unit :=
+  let known := c.genesis.id :: c.bundles.flatMap fun wb => wb.bundle.knownTransitions.map (·.opid)
+  NoWallet.checkRejectList schema c.genesis dag (w.rejectList world known) receiving
+
 /-- The claims (bridge mint locks) of a received consignment `file` for the receive `tr`,
 confirmed on the chain of the asset's `bridge` as of its latest finalized block
 (`process_received_consignment`).
 An expired lock refuses the consignment. While some are not confirmed the consignment waits, the
 locks saved with the digest of its file. The paying mint is checked once, after the other mints
 it relies on, assuming its lock: refused when its lock is not recorded and its block is too far,
-or when invalid; else saved, and from then on it is waited for until its lock is confirmed or
-expired. A missing or misconfigured EVM endpoint makes it wait. -/
+when invalid, or, its lock not recorded, when the asset's reject list rejects what it pays
+(`receiving`, of consignment `c`); else saved, and from then on it is waited for until its lock
+is confirmed or expired. A missing or misconfigured EVM endpoint makes it wait. -/
 def resolveReceivedClaims (w : Wallet) (tr : DbTransfer) (file : Payload) (bridge : EvmContract)
     (pv : PendingValidation) (claims : List Claim) (payingClaim : Option Claim) (checked : Bool)
-    (r : Resolver) : Net ClaimsStep := do
+    (r : Resolver) (schema : AssetSchema) (c : Consignment) (receiving : List Opout) :
+    Net ClaimsStep := do
   let world ← get
   let chainId := bridge.chainId.toNat
   let receivedMint : Option Evm.ReceivedMint := payingClaim.map fun cl =>
@@ -451,10 +460,15 @@ def resolveReceivedClaims (w : Wallet) (tr : DbTransfer) (file : Payload) (bridg
       let assume (p : PendingValidation) (cl : Claim) := p.resolveClaim cl
       let assumed ← Net.ofResult ((claims.foldlM assume pv).mapError fun e =>
         .internal s!"unexpected claim resolution error: {reprStr e}")
-      match assumed.resolveAll r with
-      | .ok _ => pure ()
-      | .error (.invalidConsignment _) => return .refuse true
-      | .error e => throw (.network (reprStr e))
+      let status ← match assumed.resolveAll r with
+        | .ok p => pure p.finalize
+        | .error (.invalidConsignment _) => return .refuse true
+        | .error e => throw (.network (reprStr e))
+      if !committed && schema.supportsRejectList then
+        match w.checkReceivedRejectList world schema c status.opsDag receiving with
+        | .ok () => pure ()
+        | .error (.consignmentRejected _) => return .refuse true
+        | .error e => throw e
       -- a backup older than the check misses it
       let info := { w.db.backupInfo with lastOperationTimestamp := world.now }
       w := { w with receivedMints := (w.receivedMints.filter (·.1 != tr.idx)) ++ [(tr.idx, rm)]
@@ -506,7 +520,9 @@ Through a proxy a witness payment must carry the derived blinding. A paying witn
 chain counts as a donation (the model's transactions carry no signatures). A mint paying the
 receiver is refused unless the wallet accepts mints, it came through a proxy, and the receiver
 gets the whole amount of its claim and the amount its invoice asks for; claims are then resolved
-(`resolveReceivedClaims`). Reject lists are not checked. -/
+(`resolveReceivedClaims`). After phase 2 the opouts paying the receiver pass the asset's reject
+list, unless the consignment is a mint paying the receiver: its lock may have been made, so the
+mint completes whatever the wallet does. A rejected one is refused. -/
 def processReceived (w : Wallet) (b : DbBatchTransfer) (file : Payload) (mode : ReceiveMode) :
     Net (Wallet × Option TransferStatus) := do
   let world ← get
@@ -535,7 +551,8 @@ def processReceived (w : Wallet) (b : DbBatchTransfer) (file : Payload) (mode : 
   let (_, beneficiary) ← Net.ofResult (Beneficiary.parse rid)
   let tip := world.chain.height
   let safeHeight := tip + 1 - min b.minConfirmations tip
-  let cfg : ValidationConfig := { chainNet := w.chainNet, safeHeight := some safeHeight }
+  let cfg : ValidationConfig := { chainNet := w.chainNet, safeHeight := some safeHeight
+                                  buildOpsDag := schema.supportsRejectList }
   let pv ← match c.validateDeterministic true schema.rules cfg with
     | .ok pv => pure pv
     | .error (.invalidConsignment _) => return ← refuse false
@@ -589,7 +606,8 @@ def processReceived (w : Wallet) (b : DbBatchTransfer) (file : Payload) (mode : 
   let mut receivedMint : Option Evm.ReceivedMint := none
   let mut supply : Option Nat := none
   if let some bridge := bridge then
-    match ← w.resolveReceivedClaims tr file bridge pv claims payingClaim checked r with
+    match ← w.resolveReceivedClaims tr file bridge pv claims payingClaim checked r schema c
+        (receiving.map (·.1)) with
     | .wait w' => return (w', none)
     | .refuse mint => return ← refuse mint
     | .confirmed pv' rm s =>
@@ -601,6 +619,13 @@ def processReceived (w : Wallet) (b : DbBatchTransfer) (file : Payload) (mode : 
     | .ok p => pure p.finalize
     | .error (.invalidConsignment _) => return ← refuse receivedMint.isSome
     | .error e => throw (.network (reprStr e))
+  -- a paying mint reaching phase 2 has its claim confirmed, its lock made
+  let committed := checked || payingClaim.isSome
+  if !committed && schema.supportsRejectList then
+    match w.checkReceivedRejectList world schema c status.opsDag (receiving.map (·.1)) with
+    | .ok () => pure ()
+    | .error (.consignmentRejected _) => return ← refuse receivedMint.isSome
+    | .error e => throw e
   -- record the payment
   let mut w := w
   if let some rm := receivedMint then

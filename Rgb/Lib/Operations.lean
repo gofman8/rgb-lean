@@ -27,23 +27,50 @@ namespace Wallet
 /-- Prepare an operation on one asset (`prepare_single_asset_psbt`): the witness transaction pays
 `outs` (the recipients' outputs) and is colored by `colorOperation`; unless a dry run, it is
 saved as initiated, its inputs reserved. Only a mint has a counterparty, hence a sender endpoint
-and an operation key; none has an expiration. -/
-def prepareOperation (w : Wallet) (now : Nat) (assetId : String) (spend : AssetSpend)
+and an operation key; none has an expiration. Inputs the asset's reject list rejects are left
+out, the inputs selected again for `need` and their state, until none is rejected. -/
+def prepareOperation (w : Wallet) (world : World) (assetId : String) (spend : AssetSpend)
     (need : AssignmentsCollection) (main : MainTransition) (recipients : List LocalRecipient)
     (outs : List TxOut) (feeRate minConfirmations : Nat) (senderEndpoint : Option String := none)
     (opKey : Option ProxyCrypto.SecretKey := none) (dryRun : Bool := false) :
     Result (Wallet × PendingOp) := do
+  let now := world.now
   let some cid := w.contractIdOf? assetId | throw (.assetNotFound assetId)
-  let (changeScript, w) := w.coloredOutputAddress
-  let (tx0, _) ←
-    w.buildColoredTx spend.inputs (⟨0, .opReturn none⟩ :: outs) changeScript feeRate (some now)
-  let changeVout :=
-    if tx0.outputs.length > 1 + outs.length then some (1 + outs.length) else none
-  let plan : AssetPlan :=
-    { assetId, cid, recipients, inputs := spend.inputs.map (·.outpoint), need }
-  let colored ← w.colorOperation now tx0 changeVout main [plan]
-  let committed := colored.bundles.map fun (c, ts) => (c, TransitionBundle.ofTransitions ts)
-  let fascia ← (commitBundles tx0 committed now.toUInt64).mapError fun e => .internal (reprStr e)
+  let mut spend := spend
+  let mut needed := need
+  let mut rejected : List Opout := []
+  let mut lists : RejectLists := []
+  let mut prepared : Option (Colored × Fascia × Option Nat) := none
+  let mut w := w
+  for _ in List.range w.rejectRetries do
+    let (changeScript, w') := w.coloredOutputAddress
+    w := w'
+    let (tx0, _) ←
+      w.buildColoredTx spend.inputs (⟨0, .opReturn none⟩ :: outs) changeScript feeRate
+        (some now)
+    let changeVout :=
+      if tx0.outputs.length > 1 + outs.length then some (1 + outs.length) else none
+    let plan : AssetPlan :=
+      { assetId, cid, recipients, inputs := spend.inputs.map (·.outpoint), need, needed }
+    let colored ← w.colorOperation now tx0 changeVout main [plan] rejected
+    let committed := colored.bundles.map fun (c, ts) => (c, TransitionBundle.ofTransitions ts)
+    let fascia ←
+      (commitBundles tx0 committed now.toUInt64).mapError fun e => .internal (reprStr e)
+    let (found, lists') ← w.rejectedInputs world main fascia [plan] colored lists
+    lists := lists'
+    match found with
+    | none =>
+      prepared := some (colored, fascia, changeVout)
+      break
+    | some (_, rs) =>
+      -- selected again from scratch, for the need increased by the rejected state
+      needed := rs.foldl (fun c (o, st) => c.addState o.ty st) needed
+      rejected := rejected ++ rs.map (·.1)
+      let (s', _) ← selectInputs assetId needed (w.inputUnspents (some now)) {}
+        (maxInputAllocations main.kind)
+      spend := s'
+  let some (colored, fascia, changeVout) := prepared
+    | throw (.internal "reject list retries exhausted")
   let tx := fascia.sealWitness.tx
   -- the sender endpoint is read as the transfer rows are saved
   if let some e := senderEndpoint then discard (TransportEndpoint.new e)
@@ -54,14 +81,15 @@ def prepareOperation (w : Wallet) (now : Nat) (assetId : String) (spend : AssetS
       recipients := [(assetId, recipients)], senderTransportEndpoint := senderEndpoint
       operationSecretKey := opKey.map (·.seed), createdAt := now, spent := colored.spent
       changes := colored.changes, extra := colored.extra, btcChange }
-  let w := { w with pending := (w.pending.filter (·.txid != tx.txid)) ++ [op] }
+  w := { w with pending := (w.pending.filter (·.txid != tx.txid)) ++ [op] }
   return (if dryRun then w else saveTransfers w op .initiated, op)
 
 /-- `inflate_begin` without the online check: the asset checks in rgb-lib's order, the inflation
 rights to spend, then a new colored output per amount, each with an even share of the inputs'
 sats (at least dust). -/
-def inflateBeginImpl (w : Wallet) (now : Nat) (assetId : String) (amounts : List Nat)
+def inflateBeginImpl (w : Wallet) (world : World) (assetId : String) (amounts : List Nat)
     (feeRate minConfirmations : Nat) (dryRun : Bool) : Result (Wallet × PendingOp) := do
+  let now := world.now
   let a ← w.asset? assetId
   w.checkSchemaSupport a.schema
   if !a.schema.supportsInflation then throw (.unsupportedInflation a.schema)
@@ -87,14 +115,15 @@ def inflateBeginImpl (w : Wallet) (now : Nat) (assetId : String) (amounts : List
                      beneficiary := .witnessVout s, assignment := .fungible amt.toUInt64
                      vout := some (i + 1), amountSat := sats, blinding := now.toUInt64 + i.toUInt64
                      encryption := .unsupported }]
-  w.prepareOperation now assetId spend need .inflate lrs outs feeRate minConfirmations
+  w.prepareOperation world assetId spend need .inflate lrs outs feeRate minConfirmations
     (dryRun := dryRun)
 
 /-- `burn_begin` without the online check: the asset checks and the reason, a 32-byte hex
 string, in rgb-lib's order, then the inputs holding the amount. -/
-def burnBeginImpl (w : Wallet) (now : Nat) (assetId : String) (amount : Nat)
+def burnBeginImpl (w : Wallet) (world : World) (assetId : String) (amount : Nat)
     (reason : Option String) (feeRate minConfirmations : Nat) (dryRun : Bool) :
     Result (Wallet × PendingOp) := do
+  let now := world.now
   let a ← w.asset? assetId
   w.checkSchemaSupport a.schema
   if !a.schema.supportsBurn then throw (.unsupportedBurn a.schema)
@@ -111,13 +140,14 @@ def burnBeginImpl (w : Wallet) (now : Nat) (assetId : String) (amount : Nat)
   let need : AssignmentsCollection := { fungible := amount }
   let (spend, _) ← selectInputs assetId need (w.inputUnspents (some now)) {}
     (maxInputAllocations .burn)
-  w.prepareOperation now assetId spend need (.burn amount r) [] [] feeRate minConfirmations
+  w.prepareOperation world assetId spend need (.burn amount r) [] [] feeRate minConfirmations
     (dryRun := dryRun)
 
 /-- `link_begin` without the online check: the asset and the contract to link to are checked in
 rgb-lib's order, then the input holding the link right. -/
-def linkBeginImpl (w : Wallet) (now : Nat) (assetId linkedTo : String) (skipContractChecks : Bool)
-    (feeRate minConfirmations : Nat) (dryRun : Bool) : Result (Wallet × PendingOp) := do
+def linkBeginImpl (w : Wallet) (world : World) (assetId linkedTo : String)
+    (skipContractChecks : Bool) (feeRate minConfirmations : Nat) (dryRun : Bool) : Result (Wallet × PendingOp) := do
+  let now := world.now
   let a ← w.asset? assetId
   w.checkSchemaSupport a.schema
   if !a.schema.supportsLink then throw (.unsupportedLink a.schema)
@@ -131,7 +161,7 @@ def linkBeginImpl (w : Wallet) (now : Nat) (assetId linkedTo : String) (skipCont
   let need : AssignmentsCollection := { link := true }
   let (spend, _) ← selectInputs assetId need (w.inputUnspents (some now)) {}
     (maxInputAllocations .link)
-  w.prepareOperation now assetId spend need (.link linkedTo) [] [] feeRate minConfirmations
+  w.prepareOperation world assetId spend need (.link linkedTo) [] [] feeRate minConfirmations
     (dryRun := dryRun)
 
 /-- A begin as an API call: online first; a backup misses an operation saved by a non-dry-run
@@ -147,21 +177,21 @@ def inflateBegin (w : Wallet) (world : World) (o : Online) (assetId : String) (a
     (feeRate : Nat := 1) (minConfirmations : Nat := 1) (dryRun : Bool := false) :
     Result (Wallet × PendingOp) :=
   w.operationBegin world o dryRun fun w =>
-    w.inflateBeginImpl world.now assetId amounts feeRate minConfirmations dryRun
+    w.inflateBeginImpl world assetId amounts feeRate minConfirmations dryRun
 
 /-- `burn_begin`: burn an amount of an IFA or BFA asset, with an optional reason (hex). -/
 def burnBegin (w : Wallet) (world : World) (o : Online) (assetId : String) (amount : Nat)
     (reason : Option String := none) (feeRate : Nat := 1) (minConfirmations : Nat := 1)
     (dryRun : Bool := false) : Result (Wallet × PendingOp) :=
   w.operationBegin world o dryRun fun w =>
-    w.burnBeginImpl world.now assetId amount reason feeRate minConfirmations dryRun
+    w.burnBeginImpl world assetId amount reason feeRate minConfirmations dryRun
 
 /-- `link_begin`: link an IFA or BFA asset to another contract, spending its link right. -/
 def linkBegin (w : Wallet) (world : World) (o : Online) (assetId linkedTo : String)
     (skipContractChecks : Bool := false) (feeRate : Nat := 1) (minConfirmations : Nat := 1)
     (dryRun : Bool := false) : Result (Wallet × PendingOp) :=
   w.operationBegin world o dryRun fun w =>
-    w.linkBeginImpl world.now assetId linkedTo skipContractChecks feeRate minConfirmations dryRun
+    w.linkBeginImpl world assetId linkedTo skipContractChecks feeRate minConfirmations dryRun
 
 /-- `inflate_end_impl` and `end_without_recipient_impl` as a step: rgb-lib's end checks in order,
 then the save, the broadcast and the asset row; only a burn or a link has a consignment. -/
@@ -242,21 +272,21 @@ def inflate (w : Wallet) (world : World) (o : Online) (assetId : String) (amount
     (feeRate : Nat := 1) (minConfirmations : Nat := 1) :
     Result (Wallet × World × OperationResult) :=
   w.runOperation world o .inflate fun w =>
-    w.inflateBeginImpl world.now assetId amounts feeRate minConfirmations true
+    w.inflateBeginImpl world assetId amounts feeRate minConfirmations true
 
 /-- `burn`: destroy an amount of an IFA or BFA asset, with an optional 32-byte reason (hex). -/
 def burn (w : Wallet) (world : World) (o : Online) (assetId : String) (amount : Nat)
     (reason : Option String := none) (feeRate : Nat := 1) (minConfirmations : Nat := 1) :
     Result (Wallet × World × OperationResult) :=
   w.runOperation world o .burn fun w =>
-    w.burnBeginImpl world.now assetId amount reason feeRate minConfirmations true
+    w.burnBeginImpl world assetId amount reason feeRate minConfirmations true
 
 /-- `link`: spend the link right of an IFA or BFA asset, recording the linked contract. -/
 def link (w : Wallet) (world : World) (o : Online) (assetId linkedTo : String)
     (skipContractChecks : Bool := false) (feeRate : Nat := 1) (minConfirmations : Nat := 1) :
     Result (Wallet × World × OperationResult) :=
   w.runOperation world o .link fun w =>
-    w.linkBeginImpl world.now assetId linkedTo skipContractChecks feeRate minConfirmations true
+    w.linkBeginImpl world assetId linkedTo skipContractChecks feeRate minConfirmations true
 
 end Wallet
 

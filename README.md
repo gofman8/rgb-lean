@@ -65,7 +65,7 @@ sealed with (`Lib.ProxyCrypto`, `Lib.Backup`); secrecy is assumed, not modelled.
 | Standard types | `Stl.Types`, `Stl.Value` | ticker, name, details, precision, terms, token data, EVM and bridge types, with their bounds, strict-encoded sizes and the errors of building them from text; what the strict-types check of consensus accepts and what rgb-lib's StrictDecode reads (ASCII control characters too) |
 | Containers and stash | `Ops.State`, `Ops.Consignment`, `Ops.Psbt`, `Ops.Witness`, `Ops.Stock` | consignments, fascia; RGB data in a PSBT (transitions, consumer maps, opret host) and its commit; the stash: import, acceptance with merge-revealed copies, composition with retrieved SPV proofs, visibility, reorg (in)validation |
 | Invoices | `Invoice.Amount`, `Invoice.Invoice`, `Lib.InvoiceCodec` | amounts in fast32 text, coin amounts, allocations; the `rgb:` invoice URI with its parser (every error, in the library's order), printer and builder; rgb-lib's invoice layer: invoice data, the assignment each schema accepts, recipient ids, transport endpoints; the wallets' codec, the invoice a receive builds, the recipient a payer makes from an invoice |
-| Wallet | `Lib.*` | rgb-lib: constants, enums, all 166 errors, objects, database, wallet state, balances, UTXO slots, vanilla operations, issuance of the five schemas, receive (its invoice built as rgb-lib builds it), send, refresh, out-of-band exchange, fail and delete, inflate, burn, link (begin, end, all in one), BFA mints (begin, end, received mints waiting for their bridge locks), reject lists, the transfer status machine as a table; keys and mnemonics, backups and restore, multisig wallets coordinated through a hub (`Lib.Keys`, `Lib.Backup`, `Lib.Multisig`) |
+| Wallet | `Lib.*` | rgb-lib: constants, enums, all 166 errors, objects, database, wallet state, balances, UTXO slots, vanilla operations, issuance of the five schemas, receive (its invoice built as rgb-lib builds it), send, refresh, out-of-band exchange, fail and delete, inflate, burn, link (begin, end, all in one), BFA mints (begin, end, received mints waiting for their bridge locks), reject lists (checked by a receive, and by every operation on the inputs it spends, selected again without the rejected ones), the transfer status machine as a table; keys and mnemonics, backups and restore, multisig wallets coordinated through a hub (`Lib.Keys`, `Lib.Backup`, `Lib.Multisig`) |
 | Proxies | `Lib.ProxyCrypto`, `Lib.Proxy`, `Lib.ProxyClient` | proxy protocol 1.0, a proxy server, the wallet through proxies |
 | EVM | `Lib.Evm` | the JSON-RPC reads rgb-lib makes (bridge lock records, circulating supply, reject-list contracts in pages), retries, ABI decoding, mint lock statuses, the lock check of a sent mint, claim resolvers, the EVM chain checks of `go_online` |
 | No-wallet API | `Lib.NoWallet` | `validate_consignment` and `validate_consignment_with_resolver` in rgb-lib's check order (offchain witness, phase 1, claims, phase 2, reject lists), consignment and fascia inspection, `fill_spv_proofs` |
@@ -177,6 +177,11 @@ that the model does not check (see Model simplifications).
   commit rules in rgb-psbt-utils' order, the first `OP_RETURN` output as the only
   host that takes the commitment, a host that is final.
 - `RejectList`: reject-list decisions; lines trimmed of Unicode white space.
+- `RejectListWallet`: a burn, an inflation and a send leaving out rejected inputs
+  and selecting again, or failing when the rest does not cover them; lists that
+  cannot be read; a receiver refusing a transfer whose history the list rejects
+  unless an allowed opout shields it; a BFA mint refused when checked, accepted
+  once checked or once its lock is recorded.
 - `Invoice`: amounts and allocations as text, the test invoices of
   rgb-invoicing read back unchanged, every parse error and which one wins,
   the builder, the assignment each schema accepts.
@@ -248,8 +253,7 @@ that the model does not check (see Model simplifications).
 - A received witness counts as a donation when it is already on chain.
 - A proxy answers every call at once; a call to a URL where no proxy answers
   fails with the transport error. Contracts carry no media files.
-- A receive does not check the asset's reject list. Whether a wallet accepts
-  received mints (a multisig wallet does not) is a field of the wallet.
+- Whether a wallet accepts received mints (a multisig wallet does not) is a field of the wallet.
 - A multisig sync applies the failures cosigners registered on the hub to the transfers waiting
   for their counterparty; the rest of a refresh needs the counterparty, whose readiness is an
   input of `refreshTransfer`. The `_begin` of a multisig `_init` is given, with the colored

@@ -75,7 +75,7 @@ def mintBegin (w : Wallet) (world : World) (o : Online) (assetId : String) (reci
   let witnessOuts : List TxOut := match lr.beneficiary with
     | .witnessVout s => [⟨lr.amountSat.toUInt64, s⟩]
     | .blindedSeal _ => []
-  let (w, op) ← w.prepareOperation now assetId spend { mint := 1 } (.mint beforeBlock) [lr]
+  let (w, op) ← w.prepareOperation world assetId spend { mint := 1 } (.mint beforeBlock) [lr]
     witnessOuts feeRate minConfirmations (some senderEndpoint) (some opKey)
   -- the consignment, posted to the recipient's proxy before the transaction is signed
   let some fascia := op.fascia | throw (.internal "missing fascia")

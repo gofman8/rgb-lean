@@ -366,6 +366,14 @@ def rejectCheckOrigins (c : Consignment) : List Opout :=
     else []
   opouts.eraseDups
 
+/-- `rejected_opouts`: the origins the list rejects; an origin it neither allows nor rejects
+whose operation is not in the DAG is an internal error. -/
+def rejectedOrigins (nodes : List Rgb.Lib.DagNode) (list : RejectList) (origins : List Opout) :
+    Except Error (List Opout) := do
+  if origins.any fun o => !list.allows o && !list.rejects o && !nodes.any (·.opid == o.op) then
+    throw (.internal "opout not found in DAG")
+  return rejectedOpouts nodes list origins
+
 /-- `check_reject_list`: an asset with a reject list fetches it even for a contract
 consignment, which has no origin to check. -/
 def checkRejectList (schema : AssetSchema) (g : Genesis) (dag : Option (List Rgb.DagNode))
@@ -377,9 +385,7 @@ def checkRejectList (schema : AssetSchema) (g : Genesis) (dag : Option (List Rgb
   let list ← getList src
   let some dag := dag | throw (.internal "no operations DAG to check against the reject list")
   let nodes : List Rgb.Lib.DagNode := dag.map fun n => ⟨n.opid, n.spent⟩
-  if origins.any fun o => !list.allows o && !list.rejects o && !nodes.any (·.opid == o.op) then
-    throw (.internal "opout not found in DAG")
-  let rejected := rejectedOpouts nodes list origins
+  let rejected ← rejectedOrigins nodes list origins
   if !rejected.isEmpty then throw (.consignmentRejected (sortStrings (rejected.map toString)))
 
 /-! ## Validation -/

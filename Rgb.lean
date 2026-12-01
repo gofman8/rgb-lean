@@ -78,3 +78,4 @@ import Rgb.Examples.ProxyTransfer
 import Rgb.Lib.Mint
 import Rgb.Examples.Mint
 import Rgb.Examples.ReceiveInvoice
+import Rgb.Examples.RejectListWallet

@@ -1,4 +1,5 @@
 import Rgb.Lib.Receive
+import Rgb.Lib.NoWallet
 
 /-!
 # Sending
@@ -11,8 +12,11 @@ by one transition per assignment type, paying the recipients with the change bac
 every other state on a spent output moves to change by a transition of its own. Each allocation
 of the change takes a slot of a change destination: the bitcoin change output, then UTXOs with
 room, one mint right of an asset at most on each. The bundles are committed in the `OP_RETURN`
-output. `send_end` takes the signed transaction, builds one consignment per asset for the
-recipients, and either broadcasts at once (donation) or waits for the recipients' ACK.
+output. An asset with a reject list then checks the inputs it spends against it: when the list
+rejects some, they are left out and the selection runs again with what the asset needs increased by
+their state; the list is read once per operation. `send_end` takes the signed transaction, builds
+one consignment per asset for the recipients, and either broadcasts at once (donation) or waits
+for the recipients' ACK.
 
 Each send gets a fresh operation key. A proxy recipient (one with transport
 endpoints) names its proxies, the public key of its own operation key and its
@@ -385,7 +389,10 @@ structure AssetPlan where
   cid : ContractId
   recipients : List LocalRecipient
   inputs : List Outpoint
+  /-- What the operation needs (`original_assignments_needed`). -/
   need : AssignmentsCollection
+  /-- `need` and the state of the inputs found rejected (`assignments_needed`). -/
+  needed : AssignmentsCollection := need
   deriving Repr, Inhabited
 
 /-- The transition moving one assignment type the main transition does not (`SideTransfer`);
@@ -416,17 +423,21 @@ structure Colored where
   spent : List (String × Outpoint × Assignment) := []
   changes : List (String × Assignment × Option Outpoint) := []
   extra : List (String × Outpoint × Assignment × Option Outpoint) := []
+  /-- The opouts each contract's transitions spend, with their states (`input_opouts`). -/
+  inputs : List (ContractId × Opout × AllocatedState) := []
   deriving Repr, Inhabited
 
 /-- Color an operation's witness transaction `tx` (`prepare_rgb_psbt`). Per asset, the states of
 its contract on the inputs selected for it, smaller amounts first, are spent while they count
-towards the need; the main transition spends and assigns the types it takes, a transition of each
-other type's default type the rest. Each allocation of the change takes a change slot; a burn's
-change first splits its inputs, the burn spending the split output, sealed on the first input.
+towards `needed` (with the mint rights of `need`), unless `rejected`; they must cover `need`. The
+main transition spends and assigns the types it takes, a transition of each other type's default
+type the rest. Each allocation of the change takes a change slot; a burn's change first splits its
+inputs, the burn spending the split output, sealed on the first input.
 The states left on the transaction's inputs, of an asset on inputs selected for another one or
 of any other contract, move to change by a transition each, which no consignment carries. -/
 def colorOperation (w : Wallet) (now : Nat) (tx : Tx) (btcChange : Option Nat)
-    (main : MainTransition) (plans : List AssetPlan) : Result Colored := do
+    (main : MainTransition) (plans : List AssetPlan) (rejected : List Opout := []) :
+    Result Colored := do
   let inputs := tx.inputs.map (·.prevout)
   let mut slots := ChangeSlots.new btcChange.isSome (w.changeUtxos inputs (some now))
     w.data.maxAllocationsPerUtxo maxUtxoAssetAllocations
@@ -453,12 +464,15 @@ def colorOperation (w : Wallet) (now : Nat) (tx : Tx) (btcChange : Option Nat)
     let mut udaState : Option AllocatedState := none
     let mut mainInputs : List (Opout × AllocatedState) := []
     let mut sides : List (AssignmentType × SideTransfer) := []
+    -- mint rights cannot be partly spent: only those the operation needs are inputs
+    let inputsNeed := { p.needed with mint := p.need.mint }
     for (o, op, st) in states do
-      if !added.contributes op.ty st p.need then
+      if rejected.contains op || !added.contributes op.ty st inputsNeed then
         extraState := addExtraState extraState p.cid (o, op, st)
         continue
       added := added.addState op.ty st
-      out := { out with spent := out.spent ++ [(p.assetId, o, assignmentOf op st)] }
+      out := { out with spent := out.spent ++ [(p.assetId, o, assignmentOf op st)]
+                        inputs := out.inputs ++ [(p.cid, op, st)] }
       udaState := some st
       if mainIns.contains op.ty then mainInputs := mainInputs ++ [(op, st)]
       else sides := updSide sides op.ty fun s => { s with inputs := s.inputs ++ [(op, st)] }
@@ -741,6 +755,65 @@ def buildColoredTx (w : Wallet) (selected : List DbTxo) (outs : List TxOut) (cha
     | .error e => return .error e
   return .error .insufficientAllocationSlots
 
+/-! ## Reject lists of the spent assets -/
+
+/-- The reject list published at `src` (`reject_list`), read as the standalone validation reads
+it, the chains of the wallet's EVM endpoints checked going online; `known` names operations. -/
+def rejectList (w : Wallet) (world : World) (known : List OpId) (src : RejectListSource) :
+    Result RejectList := do
+  let r := NoWallet.remoteRejectListResolver world.rejectListWeb world.evmNet w.evmRpcUrls true
+  return (← NoWallet.resolveRejectList r known src).1
+
+/-- Reject lists read during one operation, by source. -/
+abbrev RejectLists := List (RejectListSource × RejectList)
+
+/-- The reject list check of a colored operation (`prepare_rgb_psbt`), per asset in plan order:
+an asset with a reject list builds the transfer of the `fascia` with its operations DAG, reads
+the list unless `lists` holds it, and checks the inputs its transitions spend. Returns the first
+asset with rejected inputs, with their states, and the lists read. -/
+def rejectedInputs (w : Wallet) (world : World) (main : MainTransition) (fascia : Fascia)
+    (plans : List AssetPlan) (colored : Colored) (lists : RejectLists) :
+    Result (Option (String × List (Opout × AllocatedState)) × RejectLists) := do
+  let mut lists := lists
+  let tx := fascia.sealWitness.tx
+  for p in plans do
+    let a ← w.asset? p.assetId
+    let some g := w.stock.genesis? p.cid | throw (.assetNotFound p.assetId)
+    let source ← (NoWallet.genesisRejectListSource a.schema g).mapError fun e =>
+      .internal s!"invalid reject list in a validated genesis: {e}"
+    let some src := source | continue
+    let outs := p.recipients.filterMap fun lr => match lr.beneficiary, lr.vout with
+      | .witnessVout _, some v => some (tx.outpoint v)
+      | _, _ => none
+    let secrets := p.recipients.filterMap fun lr => match lr.beneficiary with
+      | .blindedSeal s => some s
+      | _ => none
+    -- `requested_opids`: the burn or link transitions of the asset's bundle
+    let requested := match main with
+      | .burn .. | .link _ => ((fascia.bundles.find? p.cid).map fun b =>
+          (b.knownTransitions.filter (·.transition.transitionType == main.kind.transitionType)).map
+            (·.opid)).getD []
+      | _ => []
+    let (c, _) ← (w.stock.transferFromFascia p.cid outs secrets requested fascia).mapError
+      fun e => .internal (reprStr e)
+    let dag : List Rgb.Lib.DagNode := ⟨c.genesis.id, []⟩ ::
+      (c.bundles.flatMap (·.bundle.knownTransitions)).map fun kt =>
+        ⟨kt.opid, kt.transition.inputs.toList.map fun i => (i, i.op)⟩
+    -- read once per operation, so that its retries decide on the same list
+    let list ← match lists.lookup src with
+      | some l => pure l
+      | none => w.rejectList world (dag.map (·.opid) ++ w.stock.opBundle.map (·.1)) src
+    if (lists.lookup src).isNone then lists := lists ++ [(src, list)]
+    let inputs := (colored.inputs.filter (·.1 == p.cid)).map (·.2)
+    let rejected ← NoWallet.rejectedOrigins dag list (inputs.map (·.1))
+    if !rejected.isEmpty then
+      return (some (p.assetId, inputs.filter (rejected.contains ·.1)), lists)
+  return (none, lists)
+
+/-- Retries of an operation's input selection: each one leaves out an input never left out
+before, so the wallet's allocations bound them. -/
+def rejectRetries (w : Wallet) : Nat := w.stock.allocs.length + 1
+
 /-- Prepare a send (`send_begin`): checks, selection, transaction and coloring.
 `recipientMap` maps asset ids to their recipients. The proxies it asks (`server.info`,
 `invoice.check`) do not change, so no world is returned. -/
@@ -780,40 +853,67 @@ def sendBegin (w : Wallet) (world : World) (o : Online) (recipientMap : List (St
   checkUsableEndpoints (locals.flatMap (·.2))
   let ids := (locals.flatMap (·.2)).map (·.recipientId)
   if ids.eraseDups.length != ids.length then throw .recipientIdDuplicated
-  -- input selection, per asset in ascending id order, from the same candidates: a UTXO
-  -- selected for an asset counts for the next ones too
   let cands := w.inputUnspents (some now)
   let sortedAssets := locals.mergeSort fun a b => a.1 ≤ b.1
-  let mut sel : SelectedInputs := {}
-  let mut plans : List AssetPlan := []
-  let mut selected : List DbTxo := []
-  for (assetId, ls) in sortedAssets do
-    let need0 := AssignmentsCollection.ofList (ls.map (·.assignment))
-    let need := { need0 with mint := min need0.mint 1 }
-    let (spend, sel') ← selectInputs assetId need cands sel (maxInputAllocations .transfer)
-    sel := sel'
-    let some cid := w.contractIdOf? assetId | throw (.assetNotFound assetId)
-    plans := plans ++
-      [{ assetId, cid, recipients := ls, inputs := spend.inputs.map (·.outpoint), need }]
-    selected := selected ++ spend.inputs.filter fun t => !(selected.any (·.outpoint == t.outpoint))
-  -- each proxy recipient's invoice must take a transfer on one of its usable proxies
-  for lr in locals.flatMap (·.2) do
-    if lr.endpoints.isEmpty then continue
-    let servers :=
-      (lr.endpoints.filter (·.usable)).filterMap fun e => world.proxies.lookup e.endpoint
-    Proxy.checkInvoiceAvailable servers (lr.proxyIds "").1
-  -- bitcoin side: OP_RETURN, witness outputs, colored change; add empty UTXOs to pay the fee
-  let witnessOuts := (locals.flatMap (·.2)).filterMap fun lr => match lr.beneficiary with
-    | .witnessVout s => some (⟨lr.amountSat.toUInt64, s⟩ : TxOut)
-    | _ => none
-  let (changeScript, w) := w.coloredOutputAddress
-  let (tx0, _) ←
-    w.buildColoredTx selected (⟨0, .opReturn none⟩ :: witnessOuts) changeScript feeRate (some now)
-  let changeVout? : Option Nat :=
-    if tx0.outputs.length > 1 + witnessOuts.length then some (1 + witnessOuts.length) else none
-  let colored ← w.colorOperation now tx0 changeVout? .transfer plans
-  let committed := colored.bundles.map fun (c, ts) => (c, TransitionBundle.ofTransitions ts)
-  let fascia ← (commitBundles tx0 committed now.toUInt64).mapError fun e => .internal (reprStr e)
+  -- what each asset needs, increased by the state of its inputs found rejected
+  let mut needed : List (String × AssignmentsCollection) := []
+  let mut rejected : List Opout := []
+  let mut lists : RejectLists := []
+  let mut prepared : Option (List AssetPlan × Colored × Fascia × Option Nat) := none
+  let mut w := w
+  for attempt in List.range w.rejectRetries do
+    -- input selection, per asset in ascending id order, from the same candidates: a UTXO
+    -- selected for an asset counts for the next ones too
+    let mut sel : SelectedInputs := {}
+    let mut plans : List AssetPlan := []
+    let mut selected : List DbTxo := []
+    for (assetId, ls) in sortedAssets do
+      let need0 := AssignmentsCollection.ofList (ls.map (·.assignment))
+      let need := { need0 with mint := min need0.mint 1 }
+      let more := (needed.lookup assetId).getD need
+      let (spend, sel') ← selectInputs assetId more cands sel (maxInputAllocations .transfer)
+      sel := sel'
+      let some cid := w.contractIdOf? assetId | throw (.assetNotFound assetId)
+      plans := plans ++ [{ assetId, cid, recipients := ls, inputs := spend.inputs.map (·.outpoint)
+                           need, needed := more }]
+      selected := selected ++
+        spend.inputs.filter fun t => !(selected.any (·.outpoint == t.outpoint))
+    -- each proxy recipient's invoice must take a transfer on one of its usable proxies
+    if attempt == 0 then
+      for lr in locals.flatMap (·.2) do
+        if lr.endpoints.isEmpty then continue
+        let servers :=
+          (lr.endpoints.filter (·.usable)).filterMap fun e => world.proxies.lookup e.endpoint
+        Proxy.checkInvoiceAvailable servers (lr.proxyIds "").1
+    -- bitcoin side: OP_RETURN, witness outputs, colored change; add empty UTXOs to pay the fee
+    let witnessOuts := (locals.flatMap (·.2)).filterMap fun lr => match lr.beneficiary with
+      | .witnessVout s => some (⟨lr.amountSat.toUInt64, s⟩ : TxOut)
+      | _ => none
+    let (changeScript, w') := w.coloredOutputAddress
+    w := w'
+    let (tx0, _) ←
+      w.buildColoredTx selected (⟨0, .opReturn none⟩ :: witnessOuts) changeScript feeRate
+        (some now)
+    let changeVout? : Option Nat :=
+      if tx0.outputs.length > 1 + witnessOuts.length then some (1 + witnessOuts.length) else none
+    let colored ← w.colorOperation now tx0 changeVout? .transfer plans rejected
+    let committed := colored.bundles.map fun (c, ts) => (c, TransitionBundle.ofTransitions ts)
+    let fascia ←
+      (commitBundles tx0 committed now.toUInt64).mapError fun e => .internal (reprStr e)
+    let (found, lists') ← w.rejectedInputs world .transfer fascia plans colored lists
+    lists := lists'
+    match found with
+    | none =>
+      prepared := some (plans, colored, fascia, changeVout?)
+      break
+    | some (assetId, rs) =>
+      let base := ((needed.lookup assetId).orElse fun _ =>
+        (plans.find? (·.assetId == assetId)).map (·.need)).getD {}
+      let more := rs.foldl (fun c (o, st) => c.addState o.ty st) base
+      needed := (needed.filter (·.1 != assetId)) ++ [(assetId, more)]
+      rejected := rejected ++ rs.map (·.1)
+  let some (_, colored, fascia, changeVout?) := prepared
+    | throw (.internal "reject list retries exhausted")
   let tx := fascia.sealWitness.tx
   let btcChange := changeVout?.map fun v =>
     (v, ((tx.outputAt? v.toUInt32).map (·.value.toNat)).getD 0)
@@ -824,7 +924,7 @@ def sendBegin (w : Wallet) (world : World) (o : Online) (recipientMap : List (St
                           spent := colored.spent, changes := colored.changes, extra := colored.extra
                           btcChange }
   -- database rows
-  let mut w := { w with pending := (w.pending.filter (·.txid != tx.txid)) ++ [op] }
+  w := { w with pending := (w.pending.filter (·.txid != tx.txid)) ++ [op] }
   if !dryRun then w := (saveTransfers w op .initiated).updateBackupInfo now
   return (w, op)
 

@@ -63,6 +63,8 @@ structure World where
   proxies : List (String × Proxy.Server) := []
   /-- The files of each wallet, by its data directory (its master fingerprint). -/
   files : List (String × WalletFiles) := []
+  /-- The HTTP status and body each reject list URL serves; any other URL gets no answer. -/
+  rejectListServers : List (String × Nat × String) := []
   deriving Repr, Inhabited
 
 /-- The node answering at each URL: the honest node of its ledger; nothing answers elsewhere. -/
@@ -74,6 +76,18 @@ def World.evmNet (w : World) : Evm.EvmNet := fun url =>
 /-- Add a proxy, answering at its URL. -/
 def World.withProxy (w : World) (s : Proxy.Server) : World :=
   { w with proxies := w.proxies ++ [(s.url, s)] }
+
+/-- Serve `body` with HTTP `status` at the reject list URL `url`, replacing what it served. -/
+def World.withRejectList (w : World) (url : String) (body : String) (status : Nat := 200) :
+    World :=
+  let others := w.rejectListServers.filter (·.1 != url)
+  { w with rejectListServers := others ++ [(url, status, body)] }
+
+/-- What each reject list URL answers: its status and body, or why the request failed. -/
+def World.rejectListWeb (w : World) (url : String) : Except String (Nat × String) :=
+  match w.rejectListServers.lookup url with
+  | some r => .ok r
+  | none => .error s!"error sending request for url ({url})"
 
 /-- The files of the wallet whose data directory is `dir`. -/
 def World.filesOf (w : World) (dir : String) : WalletFiles := (w.files.lookup dir).getD {}
