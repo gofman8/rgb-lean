@@ -452,8 +452,9 @@ def niaInspection := inspectConsignment "nia.rgb" niaFile .all
 -- outputs: the concealed one shows the recipient id, the witness-output one the witness TXID
 #guard niaInspection.map (fun i => i.witnesses.map fun w => w.operations.map fun o =>
     o.transitions.map (·.outputs))
-  == .ok [[[[⟨none, none, none, .fungible 600, true, some s!"bcrt:{bobSeal.conceal}", none,
-      some true⟩, ⟨some niaTxid, some 1, some 7, .fungible 400, false, none, none, some true⟩]]]]
+  == .ok [[[[⟨none, none, none, .fungible 600, true, some (Rgb.Invoice.XChainNet.showBeneficiary
+      walletCodec ⟨.bitcoinRegtest, .blindedSeal bobSeal.conceal⟩), none, some true⟩,
+    ⟨some niaTxid, some 1, some 7, .fungible 400, false, none, none, some true⟩]]]]
 #guard (inspectConsignment "nia.rgb" niaFile (.witness "zz")) == .error .invalidTxid
 #guard (inspectConsignment "nia.rgb" niaFile (.witness (toString utxoA.txid)))
   == .error (.rgbInspection s!"witness {utxoA.txid} not found in the consignment")

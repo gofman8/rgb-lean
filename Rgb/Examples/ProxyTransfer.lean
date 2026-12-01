@@ -660,11 +660,13 @@ def bobSpam : Refreshed := refreshed rq.1 wSpam bobO
 -- discovery refuses and deletes them: the invoice takes transfers again, the receive waits
 #guard (proxyOf bobSpam.2.1).invoiceCheck [iidQ] == [(iidQ, .available)] &&
   outcomes bobSpam == [⟨none, none⟩]
-/-- Alice's first transfer to the invoice, as Mallory reposts it with her own key. -/
+/-- Alice's first transfer to the invoice, as Trudy reposts it with her own key; her transfer
+id sorts after Alice's, so discovery takes Alice's transfer first (the proxy lists by id). -/
 def copyQ : Consignment := (q1e.2.2.headD default).2
+def trudy : SecretKey := ⟨"trudy"⟩
 def copied : World :=
-  let key := (deriveShared mallory rq.2.2.publicKey).symKey
-  let p := Proxy.ConsignmentPost.make mallory iidQ endpoint (Payload.consignment copyQ).hash false
+  let key := (deriveShared trudy rq.2.2.publicKey).symKey
+  let p := Proxy.ConsignmentPost.make trudy iidQ endpoint (Payload.consignment copyQ).hash false
     (Blob.encrypt (.consignment copyQ) key) q1e.2.1.now
   withServer q1e.2.1 ((proxyOf q1e.2.1).consignmentPost p).toOption.get!
 def bobCopy : Refreshed := refreshed rq.1 copied bobO

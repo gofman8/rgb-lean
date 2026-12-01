@@ -26,10 +26,13 @@ def ofSchemaId? (id : SchemaId) : Option AssetSchema := all.find? (·.schema.sch
 
 end AssetSchema
 
-/-- A linked contract as the wallet commits it: the model cannot read a digest back from an
-asset id's text, so the value holds that text in place of the contract id. -/
+/-- The contract id the model reads from an asset id's text: it cannot read a digest back from
+that text, so the id holds the text. -/
+def assetIdContract (assetId : String) : ContractId := ⟨Digest.of "asset-id" [assetId]⟩
+
+/-- A linked contract as the wallet commits it: the contract id of the asset id's text. -/
 def linkedContractValue (assetId : String) : StrictValue :=
-  .contractId (Digest.of "asset-id" [assetId])
+  .contractId (assetIdContract assetId).d
 
 /-- The asset id of a linked contract value: the text it holds, or a contract id's text. -/
 def linkedContractText (d : Digest) : String :=

@@ -1,5 +1,6 @@
 import Rgb.Lib.Evm
 import Rgb.Lib.SchemaMap
+import Rgb.Lib.InvoiceCodec
 import Rgb.Ops.Witness
 
 /-!
@@ -689,7 +690,8 @@ def outputsInfo (context : String) (schema : Option AssetSchema) (a : Assignment
             isTerminal }
         | .concealed secret =>
           { txid := none, vout := none, blinding := none, assignment := asg, isConcealed := true
-            recipientId := some s!"{chainNet.prefix_}:{secret}", isOurs := none, isTerminal }
+            recipientId := some (Rgb.Invoice.XChainNet.showBeneficiary walletCodec
+              ⟨chainNet, .blindedSeal secret⟩), isOurs := none, isTerminal }
       out := out ++ [info]
   return out
 

@@ -76,4 +76,16 @@ theorem schema_capabilities :
       (AssetSchema.all.filter (·.supportsAssignment .mintRight)) = [.bfa] ∧
       (AssetSchema.all.filter (!·.allowedOnMainnet)) = [.ifa, .bfa] := by decide
 
+/-- The invoice of a receive reads back the assignment the receive detected: the state comes
+from the requested assignment, the name from the detected one. -/
+theorem invoiceAssignment_of_receive (s : Option AssetSchema) (a d : Assignment)
+    (h : Wallet.narrowAssignment s a = .ok d) :
+    invoiceAssignment s (Wallet.requestedState a) d.stateName? = .ok d := by
+  rcases s with _ | s
+  · cases a <;> simp [Wallet.narrowAssignment] at h <;> subst h <;> rfl
+  · cases s <;> cases a <;>
+      simp [Wallet.narrowAssignment, AssetSchema.supportsAssignment,
+        AssetSchema.anyAssignment] at h <;>
+      subst h <;> rfl
+
 end Rgb.Lib

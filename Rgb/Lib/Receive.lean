@@ -18,9 +18,9 @@ operation key and is reserved on its RGB proxies (`invoice.prepare`), through
 which the consignment then comes; a reusable invoice (quota above 1) takes that
 many transfers.
 
-Recipient ids are in `Rgb.Lib.Recipient`. The invoice text here holds the data of
-an rgb-lib invoice in a model form; the real `rgb:` format, its parser and its
-builder are in `Rgb.Invoice`.
+The invoice is an `rgb:` invoice built as rgb-lib builds it (`create_receive_data`), written in
+the wallets' codec (`Rgb.Lib.InvoiceCodec`), so `Invoice.new` reads it back; recipient ids are in
+`Rgb.Lib.Recipient`.
 -/
 
 namespace Rgb.Lib
@@ -47,15 +47,34 @@ def checkTransportEndpoints (eps : List String) : Result Unit := do
 def proxyUrls (eps : List String) : Result (List String) :=
   eps.mapM fun e => (·.endpoint) <$> TransportEndpoint.new e
 
-/-- The invoice text: contract, schema, requested state, recipient and query. -/
-def invoiceString (assetId : Option String) (schema : Option AssetSchema) (a : Assignment)
-    (recipientId : String) (expiration : Nat) (pk : String) (eps : List String) : String :=
-  let state := match a with
-    | .fungible n | .inflationRight n => toString n
-    | .linkRight | .mintRight => ""
-    | _ => "~"
-  let q := s!"expiry={expiration}&pk={pk}" ++ (if eps.isEmpty then "" else "&endpoints=" ++ ",".intercalate eps)
-  s!"rgb:{assetId.getD "~"}/{(schema.map (reprStr ·)).getD "~"}/{state}/{recipientId}?{q}"
+/-- The state a receive's invoice asks for, from the requested assignment: an amount, void for a
+right, none for a non-fungible token or any assignment. -/
+def requestedState : Assignment → Option Rgb.Invoice.InvoiceState
+  | .fungible n | .inflationRight n => some (.amount ⟨n⟩)
+  | .linkRight | .mintRight => some .void
+  | .nonFungible | .any => none
+
+/-- The invoice of a receive (`create_receive_data`): the builder calls in rgb-lib's order; the
+state from the requested assignment, the assignment name from the detected one. `internal` where
+rgb-lib's `add_transports(..).unwrap()` panics (never after the endpoint checks). -/
+def receiveInvoice (b : Rgb.Invoice.XChainNet Rgb.Invoice.Beneficiary)
+    (contract : Option ContractId) (schema : Option AssetSchema) (endpoints : List String)
+    (requested detected : Assignment) (expiration : Nat) (pk : String) (encryption : Encryption) :
+    Result Rgb.Invoice.RgbInvoice := do
+  let mut bl := Rgb.Invoice.RgbInvoiceBuilder.new b
+  if let some s := schema then bl := bl.setSchema s.schema.schemaId
+  if let some c := contract then bl := bl.setContract c
+  if !endpoints.isEmpty then
+    match bl.addTransports endpoints with
+    | .ok x => bl := x
+    | .error (_, e) => throw (.internal ("cannot add transport endpoints: " ++ e.message))
+  bl := match requestedState requested with
+    | some (.amount a) => bl.setAmountRaw a
+    | some .void => bl.setVoid
+    | _ => bl
+  if let some n := detected.stateName? then bl := bl.setAssignmentName ⟨n⟩
+  bl := (bl.setExpiryTimestamp expiration).setPublicKey ((Hex.toBytes? pk).getD [])
+  return (bl.setEncryption encryption).finish
 
 /-- Reserve an invoice on the proxies at `urls` (`invoice.prepare`, signed with the wallet's
 authentication key for a proxy when it has one): the latest expiration plus retention grace
@@ -125,7 +144,10 @@ def receiveStep (w : Wallet) (witness : Bool) (assetId : Option String)
       pure (Beneficiary.blindedSeal g.conceal, RecipientTypeFull.blind t.outpoint,
         { w with stock := w.stock.storeSecretSeal g }) : Result _)
   w := w'
-  let recipientId := beneficiary.recipientId w.chainNet
+  -- `beneficiary_from_script_buf` panics for a script without an address payload
+  let some ib := beneficiary.toInvoice? | throw (.internal "script without an address payload")
+  let xb : Rgb.Invoice.XChainNet Rgb.Invoice.Beneficiary := ⟨w.chainNet, ib⟩
+  let recipientId := Rgb.Invoice.XChainNet.showBeneficiary walletCodec xb
   -- `earlier_witness_receives_to_share`: the earlier witness receives on a reused address must
   -- not use the out-of-band exchange; those not sharing their data yet are marked to share it
   let earlier := w.db.transfers.filter fun t => t.recipientId == some recipientId &&
@@ -134,9 +156,13 @@ def receiveStep (w : Wallet) (witness : Bool) (assetId : Option String)
   if address.isSome && earlier.any fun t => (w.db.endpointsOf t.idx).isEmpty then
     throw (.cannotReuseAddress "an earlier witness receive on it used the out-of-band exchange")
   let toShare := if address.isSome then (earlier.filter (·.receiveDir.isNone)).map (·.idx) else []
-  let schema ← Net.ofResult (match assetId with
-    | some id => (w.asset? id).map (some ·.schema)
-    | none => pure none)
+  let (schema, contract) ← Net.ofResult (match assetId with
+    | some id => do
+      let a ← w.asset? id
+      -- `ContractId::from_str(..).expect(..)`
+      let some c := walletCodec.contractId? id | throw (.internal "invalid contract ID")
+      pure (some a.schema, some c)
+    | none => pure (none, none))
   let urls ← Net.ofResult (if outOfBand then pure [] else do
     checkTransportEndpoints endpoints
     if endpoints.eraseDups.length != endpoints.length then
@@ -147,7 +173,9 @@ def receiveStep (w : Wallet) (witness : Bool) (assetId : Option String)
   let (sk, w1) := w.newOperationKey now
   w := w1
   let pk := sk.pk
-  let invoice := invoiceString assetId schema a recipientId expiration pk endpoints
+  let inv ← Net.ofResult
+    (receiveInvoice xb contract schema endpoints assignment a expiration pk encryption)
+  let invoice := inv.display walletCodec
   let deadline ← if outOfBand then pure none else
     some <$> w.reserveOnProxies urls (ProxyCrypto.invoiceId recipientId pk) expiration pk quota
   let invoiceDeadline := if quota > 1 then deadline.map (· + proxyClockSkewMarginSecs) else none

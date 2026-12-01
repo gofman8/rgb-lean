@@ -1,6 +1,7 @@
 import Rgb.Lib.Backup
 import Rgb.Lib.ProxyCrypto
 import Rgb.Invoice.Invoice
+import Rgb.Lib.InvoiceCodec
 
 /-!
 # rgb-lib multisig wallets
@@ -982,16 +983,6 @@ def failTransfers (batchIdx now : Nat) : WalletM Unit := do
   modifyParty (·.record now)
 
 /-! ### Invoices -/
-
-/-- A digest as the group's invoices write it (the model's ids are symbolic): hex of its text. -/
-def digestHex (d : Digest) : String := Hex.ofBytes (Bytes.ofString (d.tag ++ "|" ++ d.data))
-
-/-- The digest of `digestHex` text. -/
-def digestOfHex? (s : String) : Option Digest := do
-  let text ← (Hex.toBytes? s).bind fun b => String.fromUTF8? ⟨b.toArray⟩
-  match text.splitOn "|" with
-  | tag :: rest => if rest.isEmpty then none else some ⟨tag, "|".intercalate rest⟩
-  | [] => none
 
 /-- `pay2vout?` of `invoiceCodec`: `wvout:` and the hex of a 33-byte payload. -/
 def readVout (s : String) : Except String Rgb.Invoice.Pay2Vout :=

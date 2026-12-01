@@ -81,7 +81,9 @@ def inflateBeginImpl (w : Wallet) (now : Nat) (assetId : String) (amounts : List
     w := w'
     let sats := max (btcIn / amounts.length) (dustLimit s)
     outs := outs ++ [⟨sats.toUInt64, s⟩]
-    lrs := lrs ++ [{ recipientId := (Beneficiary.witnessVout s).recipientId w.chainNet
+    let some rid := (Beneficiary.witnessVout s).recipientId? w.chainNet
+      | throw (.internal "script without an address payload")
+    lrs := lrs ++ [{ recipientId := rid
                      beneficiary := .witnessVout s, assignment := .fungible amt.toUInt64
                      vout := some (i + 1), amountSat := sats, blinding := now.toUInt64 + i.toUInt64
                      encryption := .unsupported }]

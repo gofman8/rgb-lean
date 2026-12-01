@@ -996,15 +996,25 @@ structure InvoiceData where
   unknownQueryParams : List (String × String)
   deriving DecidableEq, Repr
 
+/-- The recipient a payer makes from an invoice (rgb-lib leaves the copy to its caller): its
+recipient id, endpoints, key, encryption and expiration; the assignment (by default the invoice's,
+which may be `any` or an amount of 0) and the witness data are the payer's. -/
+def InvoiceData.recipient (d : InvoiceData) (assignment : Assignment := d.assignment)
+    (witnessData : Option WitnessData := none) : Recipient :=
+  { recipientId := d.recipientId, witnessData, assignment,
+    transportEndpoints := d.transportEndpoints, publicKey := d.publicKey,
+    encryption := d.encryption, expirationTimestamp := d.expirationTimestamp }
+
 /-- An invoice text and what rgb-lib reads from it (`Invoice`). -/
 structure Invoice where
   invoiceString : String
   invoiceData : InvoiceData
   deriving DecidableEq, Repr
 
-/-- Read an invoice for the wallet (`Invoice::new`). Checks in order: the text
-(`invalidInvoice` with the parse error's text), the schema (`unknownRgbSchema`), the
-assignment (`invalidInvoice`), the layer 1 (`unsupportedLayer1`). -/
+/-- Read an invoice for the wallet (`Invoice::new`; the wallets' invoices read with
+`Lib.walletCodec`). Checks in order: the text (`invalidInvoice` with the parse error's text),
+the schema (`unknownRgbSchema`), the assignment (`invalidInvoice`), the layer 1
+(`unsupportedLayer1`). -/
 def Invoice.new (codec : IdCodec) (s : String) : Result Invoice := do
   let inv ← (RgbInvoice.parse codec s).mapError fun e => Error.invalidInvoice e.message
   let assetSchema ← match inv.schema with

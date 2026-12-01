@@ -1,4 +1,5 @@
 import Rgb.Lib.ProxyCrypto
+import Rgb.Lib.InvoiceCodec
 
 /-!
 # Recipients
@@ -6,10 +7,10 @@ import Rgb.Lib.ProxyCrypto
 What a recipient id names, and a recipient of a send as the sender keeps it from `send_begin` to
 `send_end` (`LocalRecipient`).
 
-Recipient ids are `<chain prefix>:utxob:<seal>` or `<chain prefix>:wvout:<script>`; the model
-writes the concealed seal or script so that it can be read back. A recipient with transport
-endpoints is a proxy recipient: its invoice carries the public key of its operation key and its
-expiration; one without exchanges the consignment out of band.
+A recipient id is the text of an invoice beneficiary with its chain prefix, in the wallets'
+codec (`walletCodec`): `<chain prefix>:utxob:<seal>` or `<chain prefix>:wvout:<output>`. A
+recipient with transport endpoints is a proxy recipient: its invoice carries the public key of its
+operation key and its expiration; one without exchanges the consignment out of band.
 -/
 
 namespace Rgb.Lib
@@ -22,44 +23,44 @@ inductive Beneficiary where
 
 namespace Beneficiary
 
-private def digestText (d : Digest) : String := d.tag ++ "|" ++ d.data
+/-- The invoice beneficiary (`beneficiary_from_script_buf`: no internal key); none for a script
+without an address payload. -/
+def toInvoice? : Beneficiary → Option Rgb.Invoice.Beneficiary
+  | .blindedSeal s => some (.blindedSeal s)
+  | .witnessVout s => s.pay2Vout?.map (.witnessVout · none)
 
-private def digestOf? (s : String) : Option Digest :=
-  match s.splitOn "|" with
-  | tag :: rest => if rest.isEmpty then none else some ⟨tag, "|".intercalate rest⟩
-  | [] => none
+/-- The wallet beneficiary of an invoice beneficiary: the seal, or the output's script (the
+internal key is not kept). -/
+def ofInvoice : Rgb.Invoice.Beneficiary → Beneficiary
+  | .blindedSeal s => .blindedSeal s
+  | .witnessVout p _ => .witnessVout p.script
 
-/-- Recipient id of a beneficiary on a chain network. -/
-def recipientId (b : Beneficiary) (net : ChainNet) : String :=
-  match b with
-  | .blindedSeal s => s!"{net.prefix_}:utxob:{digestText s.d}"
-  | .witnessVout (.p2tr k) => s!"{net.prefix_}:wvout:T{digestText k}"
-  | .witnessVout (.p2wpkh k) => s!"{net.prefix_}:wvout:W{k}"
-  | .witnessVout s => s!"{net.prefix_}:wvout:O{reprStr s}"
+/-- Recipient id (`XChainNet::<Beneficiary>::to_string`) in the wallets' codec; none for a
+script without an address payload. -/
+def recipientId? (b : Beneficiary) (net : ChainNet) : Option String :=
+  b.toInvoice?.map fun ib => Rgb.Invoice.XChainNet.showBeneficiary walletCodec ⟨net, ib⟩
 
-/-- Read a recipient id back (`XChainNet::<Beneficiary>::from_str`, in the model's text form);
-`invalidRecipientId` when it is not one. A Liquid prefix is read: a send refuses it as not the
-wallet's network (`parse_recipient`). `RecipientInfo.new` reads the library's text form. -/
-def parse (id : String) : Result (ChainNet × Beneficiary) := do
-  match id.splitOn ":" with
-  | pfx :: kind :: rest =>
-    let some net := ChainNet.ofPrefix? pfx | throw .invalidRecipientId
-    let body := ":".intercalate rest
-    if kind == "utxob" then
-      match digestOf? body with
-      | some d => return (net, .blindedSeal ⟨d⟩)
-      | none => throw .invalidRecipientId
-    else if kind == "wvout" then
-      if body.startsWith "T" then
-        match digestOf? (body.drop 1).toString with
-        | some d => return (net, .witnessVout (.p2tr d))
-        | none => throw .invalidRecipientId
-      else if body.startsWith "W" then return (net, .witnessVout (.p2wpkh (body.drop 1).toString))
-      else throw .invalidRecipientId
-    else throw .invalidRecipientId
-  | _ => throw .invalidRecipientId
+/-- Read a recipient id (`XChainNet::<Beneficiary>::from_str`); any error is
+`invalidRecipientId`. A Liquid prefix is read: a send refuses it as not the wallet's network
+(`parse_recipient`). -/
+def parse (id : String) : Result (ChainNet × Beneficiary) :=
+  match Rgb.Invoice.XChainNet.parseBeneficiary walletCodec id with
+  | .ok b => .ok (b.chainNet, ofInvoice b.inner)
+  | .error _ => .error .invalidRecipientId
 
 end Beneficiary
+
+/-- `script_buf_from_recipient_id`: the script of a witness output, none for a concealed seal. -/
+def scriptBufFromRecipientId (id : String) : Result (Option Script) := do
+  match (← Beneficiary.parse id).2 with
+  | .witnessVout s => return some s
+  | .blindedSeal _ => return none
+
+/-- `recipient_id_from_script_buf`; `internal` where rgb-lib panics (no address payload). -/
+def recipientIdFromScriptBuf (s : Script) (network : BitcoinNetwork) : Result String :=
+  match (Beneficiary.witnessVout s).recipientId? network.chainNet with
+  | some id => .ok id
+  | none => .error (.internal "script without an address payload")
 
 /-- A transport endpoint of a recipient (`LocalTransportEndpoint`). -/
 structure LocalTransportEndpoint where

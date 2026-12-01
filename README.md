@@ -39,7 +39,8 @@ which the public key holds whole. Hiding (a concealed seal does not reveal its
 outpoint) is assumed, not modelled. Where RGB reads a hash as a number (MPC leaf
 positions, the order of tap nodes), the model reads a 64-bit hash of the digest
 (built on `Digest.fingerprint`). The text of an id shows 32 bits of that hash; the
-wallet layer keys assets by these texts.
+wallet layer keys assets by these texts. Invoices and recipient ids write ids in a
+text the wallets read back (`Lib.InvoiceCodec`).
 
 The proxy layer uses a 32-byte stand-in for SHA-256 that the model assumes free of
 collisions (`Lib.ProxyCrypto`): a key is a seed, its public key the hash of it, a
@@ -63,8 +64,8 @@ sealed with (`Lib.ProxyCrypto`, `Lib.Backup`); secrecy is assumed, not modelled.
 | Validation | `Consensus.Validation`, `Consensus.Resolver` | both validation phases with every failure and warning (those that never arise are marked); witness resolvers |
 | Standard types | `Stl.Types`, `Stl.Value` | ticker, name, details, precision, terms, token data, EVM and bridge types, with their bounds, strict-encoded sizes and the errors of building them from text; what the strict-types check of consensus accepts and what rgb-lib's StrictDecode reads (ASCII control characters too) |
 | Containers and stash | `Ops.State`, `Ops.Consignment`, `Ops.Psbt`, `Ops.Witness`, `Ops.Stock` | consignments, fascia; RGB data in a PSBT (transitions, consumer maps, opret host) and its commit; the stash: import, acceptance with merge-revealed copies, composition with retrieved SPV proofs, visibility, reorg (in)validation |
-| Invoices | `Invoice.Amount`, `Invoice.Invoice` | amounts in fast32 text, coin amounts, allocations; the `rgb:` invoice URI with its parser (every error, in the library's order), printer and builder; rgb-lib's invoice layer: invoice data, the assignment each schema accepts, recipient ids, transport endpoints |
-| Wallet | `Lib.*` | rgb-lib: constants, enums, all 166 errors, objects, database, wallet state, balances, UTXO slots, vanilla operations, issuance of the five schemas, receive, send, refresh, out-of-band exchange, fail and delete, inflate, burn, link (begin, end, all in one), BFA mints (begin, end, received mints waiting for their bridge locks), reject lists, the transfer status machine as a table; keys and mnemonics, backups and restore, multisig wallets coordinated through a hub (`Lib.Keys`, `Lib.Backup`, `Lib.Multisig`) |
+| Invoices | `Invoice.Amount`, `Invoice.Invoice`, `Lib.InvoiceCodec` | amounts in fast32 text, coin amounts, allocations; the `rgb:` invoice URI with its parser (every error, in the library's order), printer and builder; rgb-lib's invoice layer: invoice data, the assignment each schema accepts, recipient ids, transport endpoints; the wallets' codec, the invoice a receive builds, the recipient a payer makes from an invoice |
+| Wallet | `Lib.*` | rgb-lib: constants, enums, all 166 errors, objects, database, wallet state, balances, UTXO slots, vanilla operations, issuance of the five schemas, receive (its invoice built as rgb-lib builds it), send, refresh, out-of-band exchange, fail and delete, inflate, burn, link (begin, end, all in one), BFA mints (begin, end, received mints waiting for their bridge locks), reject lists, the transfer status machine as a table; keys and mnemonics, backups and restore, multisig wallets coordinated through a hub (`Lib.Keys`, `Lib.Backup`, `Lib.Multisig`) |
 | Proxies | `Lib.ProxyCrypto`, `Lib.Proxy`, `Lib.ProxyClient` | proxy protocol 1.0, a proxy server, the wallet through proxies |
 | EVM | `Lib.Evm` | the JSON-RPC reads rgb-lib makes (bridge lock records, circulating supply, reject-list contracts in pages), retries, ABI decoding, mint lock statuses, the lock check of a sent mint, claim resolvers, the EVM chain checks of `go_online` |
 | No-wallet API | `Lib.NoWallet` | `validate_consignment` and `validate_consignment_with_resolver` in rgb-lib's check order (offchain witness, phase 1, claims, phase 2, reject lists), consignment and fascia inspection, `fill_spv_proofs` |
@@ -159,6 +160,10 @@ that the model does not check (see Model simplifications).
   refuses; mints to invoices asking for no amount; a checked mint whose inputs
   are spent elsewhere; mint rights moved by a send; a blind receive and a
   received payment refusing a second mint right on a UTXO.
+- `ReceiveInvoice`: the wallets' codec; the invoice of every schema and requested
+  assignment read back; endpoint order, encryption, rights, Liquid; payers making
+  recipients from invoices, open invoices, mints, an expiry read as `i64`;
+  recipient ids and scripts.
 - `Multisig`: key derivation and mnemonics; backup encryption, `backup_info` and
   restore; a 2-of-3 multisig group with a watch-only user through the hub: an
   issuance every wallet processes in order, a send that needs two ACKs, operations
@@ -203,7 +208,8 @@ that the model does not check (see Model simplifications).
   first taproot output (in seal closing, the first output of either kind);
 - the two parties of a proxy transfer derive the same shared secret and keys,
   whichever side computes them;
-- fee-rate bounds, wallet creation rules, allocation predicates;
+- fee-rate bounds, wallet creation rules, allocation predicates; the invoice of a
+  receive reads back the assignment the receive detected;
 - mint lock statuses, and the blocks a mint begin accepts for its lock.
 
 ## Model simplifications
@@ -211,6 +217,12 @@ that the model does not check (see Model simplifications).
 - Ids, keys and signatures are symbolic (see above); transactions carry no
   witnesses: signing returns the unsigned transaction, and finalizing never
   refuses one, where BDK refuses an input it cannot satisfy.
+- Ids in invoices and recipient ids use the wallets' symbolic text: a contract id
+  as its asset id text, a concealed seal or witness output as hex of its symbolic
+  data with a required `utxob:`/`wvout:` prefix, rgb-lib's schemas by their Baid64
+  ids. A schema id rgb-lib does not know is refused as no schema id (`invalidSchemaId`),
+  where rgb-lib refuses it as unknown (`unknownRgbSchema`). External scripts have no
+  address payload, so their recipient id is an `internal` error.
 - Fee estimates are exact rationals, where rgb-lib computes an `f64`.
 - Strict types are represented by the standard types themselves; a value
   conforms to a semantic type when it is of that type and within its bounds.

@@ -35,6 +35,11 @@ def checkOperationExpiration (now e : Nat) : Result Unit :=
   if e < now + proxyClockSkewMarginSecs || e > now + maxExpirationSecs then .error .invalidExpiration
   else .ok ()
 
+/-- `u64 as i64`: the value modulo 2^64 in two's complement. -/
+def u64AsI64 (n : Nat) : Int :=
+  let m : Nat := n % 2 ^ 64
+  if m < 2 ^ 63 then (m : Int) else (m : Int) - 2 ^ 64
+
 /-- Recipient checks (`parse_recipient`), in order. A proxy recipient's witness seal is blinded
 with the blinding the operation key and the recipient's key derive; an out-of-band one takes the
 given blinding or a fresh one. A mint recipient has no expiration: a mint expires by its lock. -/
@@ -59,9 +64,10 @@ def parseRecipient (w : Wallet) (now : Nat) (schema : AssetSchema) (r : Recipien
       return (eps, some (Hex.ofBytes pk), none)
     let some e := r.expirationTimestamp
       | throw (.invalidRecipientData "missing invoice expiration")
+    let e := u64AsI64 e
     if e ≤ now then throw .invoiceExpired
     if e > now + maxExpirationSecs then throw .invalidExpiration
-    pure (eps, some (Hex.ofBytes pk), some e) :
+    pure (eps, some (Hex.ofBytes pk), some e.toNat) :
     Result (List LocalTransportEndpoint × Option String × Option Nat))
   let lr : LocalRecipient := { recipientId := r.recipientId, beneficiary := b
                                assignment := r.assignment, endpoints, publicKey

@@ -62,6 +62,7 @@ import Rgb.Lib.NoWallet
 import Rgb.Examples.NoWallet
 import Rgb.Invoice.Amount
 import Rgb.Invoice.Invoice
+import Rgb.Lib.InvoiceCodec
 import Rgb.Examples.Invoice
 import Rgb.Properties.Evm
 import Rgb.Lib.Keys
@@ -76,3 +77,4 @@ import Rgb.Lib.ProxyClient
 import Rgb.Examples.ProxyTransfer
 import Rgb.Lib.Mint
 import Rgb.Examples.Mint
+import Rgb.Examples.ReceiveInvoice
