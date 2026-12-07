@@ -157,7 +157,8 @@ def transfer : Built Transition := do
   let t ← t.addFungibleState "assetOwner" (.revealed changeSeal) 400
   t.completeTransition
 -- the revealed change seal goes before the concealed one; the rest is the hand-built transfer
-#guard transfer.map (fun t => (t.assignments.find? osAsset).map (·.amounts)) == .ok (some [400, 600])
+#guard transfer.map (fun t => (t.assignments.find? osAsset).map (·.amounts))
+  == .ok (some [400, 600])
 #guard transfer.map (fun t => { t with assignments := t1.assignments }) == .ok t1
 
 /-! ## The stock entry points -/

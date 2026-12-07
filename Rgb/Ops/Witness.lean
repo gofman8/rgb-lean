@@ -13,15 +13,17 @@ consumes and the witness bundles consignments carry.
 
 namespace Rgb
 
-/-- Commit the transitions of the bundles into `tx` the way rgb-lib colors a
-PSBT: push the transitions, flag the opret host, set the entropy and the opret
-method, then commit (`rgb_commit`). -/
+/-- Commit the transitions of the bundles into `tx` the way rgb-lib colors a PSBT: flag the
+opret host, set its entropy, push the transitions, set the opret method, then commit
+(`rgb_commit`). -/
 def commitBundles (tx : Tx) (bundles : List (ContractId × TransitionBundle)) (entropy : UInt64) :
-    Except PsbtError Fascia := do
-  let p : RgbPsbt := { tx }
-  let (p, _) ← p.pushTransitions (bundles.flatMap fun (_, b) => b.knownTransitions.map (·.transition))
-  let p := { p.setOpretHost with mpcEntropy := some entropy, closeMethod := some .opretFirst }
-  let (_, f) ← p.commit
+    Except CommitError Fascia := do
+  let (p, _) := ({ tx } : RgbPsbt).setOpretHost
+  let host := (p.tx.outputs.findIdx? (·.script.isOpReturn)).getD 0
+  let (p, _) ← (p.setMpcEntropy host entropy).mapError (.rgb ∘ .mpc)
+  let (p, _) ← (p.pushTransitions (bundles.flatMap fun (_, b) =>
+    b.knownTransitions.map (·.transition))).mapError .rgb
+  let (_, f) ← (p.setRgbCloseMethod .opretFirst).commit
   return f
 
 /-- The witness bundle of one contract of a fascia. -/

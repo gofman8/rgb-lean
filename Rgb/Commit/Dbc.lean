@@ -196,6 +196,15 @@ def Tx.withOpretCommitment (tx : Tx) (commitment : Digest) : Tx :=
   | some i => { tx with outputs := tx.outputs.set i ⟨(tx.outputs[i]?.map (·.value)).getD 0, .opReturn (some commitment)⟩ }
   | none => { tx with outputs := ⟨0, .opReturn (some commitment)⟩ :: tx.outputs }
 
+/-- A tapret commitment: the MPC commitment and the nonce of its leaf (`TapretCommitment`). -/
+structure TapretCommitment where
+  mpc : Digest
+  nonce : UInt8 := 0
+  deriving DecidableEq, Repr, Inhabited
+
+/-- Its leaf script (`TapretCommitment::commit`). -/
+def TapretCommitment.script (c : TapretCommitment) : TapScript := .tapret c.mpc c.nonce
+
 /-- A tapret output script committing to `commitment` with no other scripts. -/
 def tapretScript (internalKey : String) (commitment : Digest) (nonce : UInt8 := 0) : Script :=
   .p2tr (tapTweak internalKey (some (TapScript.tapret commitment nonce).leafHash))

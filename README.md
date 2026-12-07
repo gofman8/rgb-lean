@@ -68,7 +68,7 @@ sealed with (`Lib.ProxyCrypto`, `Lib.Backup`); secrecy is assumed, not modelled.
 | Builders | `Ops.Builder` | contract and transition builders: state named by its schema field, the strict-types check of global and metadata values, the state kind of each owned type, full inputs, values and types refused, assignments sorted by seal, the genesis validated on issue, the panics of a name or type the schema lacks |
 | Validation | `Consensus.Validation`, `Consensus.Resolver` | both validation phases with every failure and warning (those that never arise are marked); witness resolvers |
 | Standard types | `Stl.Types`, `Stl.Value` | ticker, name, details, precision, terms, token data, EVM and bridge types, with their bounds, strict-encoded sizes and the errors of building them from text; what the strict-types check of consensus accepts and what rgb-lib's StrictDecode reads (ASCII control characters too) |
-| Containers and stash | `Ops.State`, `Ops.Consignment`, `Ops.Psbt`, `Ops.Witness`, `Ops.Stock` | consignments, fascia; RGB data in a PSBT (transitions, consumer maps, opret host) and its commit; the stash: import, acceptance with merge-revealed copies, composition with retrieved SPV proofs, under a named witness and with the DAG of its operations, visibility, reorg (in)validation, the unsafe history of an outpoint, single SPV proofs, the schemata listing |
+| Containers and stash | `Ops.State`, `Ops.Consignment`, `Ops.Psbt`, `Ops.Witness`, `Ops.Stock` | consignments, fascia; RGB data in a PSBT (transitions, consumer maps, close method, batches; per output MPC entropy, messages and minimum depth, opret and tapret hosts; bytes another tool wrote) and its opret or tapret commit, with what a failed commit leaves; terminal derivations; the stash: import, acceptance with merge-revealed copies, composition with retrieved SPV proofs, under a named witness and with the DAG of its operations, visibility, reorg (in)validation, the unsafe history of an outpoint, single SPV proofs, the schemata listing |
 | Invoices | `Invoice.Amount`, `Invoice.Invoice`, `Lib.InvoiceCodec` | amounts in fast32 text, coin amounts, allocations; the `rgb:` invoice URI with its parser (every error, in the library's order), printer and builder; rgb-lib's invoice layer: invoice data, the assignment each schema accepts, recipient ids, transport endpoints; the wallets' codec, the invoice a receive builds, the recipient a payer makes from an invoice |
 | Wallet | `Lib.*` | rgb-lib: constants, enums, all 170 errors, objects, database, wallet state, balances, UTXO slots, vanilla operations (create UTXOs, send bitcoin, drain: begin, end, all in one) with BDK's coin selection and the inputs they reserve, issuance of the five schemas, receive (its invoice built as rgb-lib builds it; the type and amount a receiver accepts, by its receive amount policy), send, refresh, out-of-band exchange, fail and delete, inflate, burn, link (begin, end, all in one), BFA mints (begin, end, received mints waiting for their bridge locks), reject lists (checked by a receive, and by every operation on the inputs it spends, selected again without the rejected ones), the transfer status machine as a table; keys and mnemonics, backups and restore, multisig wallets coordinated through a hub (`Lib.Keys`, `Lib.Backup`, `Lib.Multisig`); the wallet lifecycle in the directories of a file system: the lock an open wallet holds, `new` on an existing directory, `load` and the manifest, closing, backups of a wallet restored and opened (`Lib.Lifecycle`) |
 | Proxies | `Lib.ProxyCrypto`, `Lib.Proxy`, `Lib.ProxyClient` | proxy protocol 1.0, a proxy server, the wallet through proxies |
@@ -202,9 +202,13 @@ that the model does not check (see Model simplifications).
 - `Contracts`: contract import and export, fee estimation from Esplora, Electrum or
   Bitcoin Core (exact, online); an IFA asset imported or received and its known
   circulating supply.
-- `Psbt`: double spends and copies that do not merge inside a PSBT, opret host,
-  commit rules in rgb-psbt-utils' order, the first `OP_RETURN` output as the only
-  host that takes the commitment, a host that is final.
+- `Psbt`: double spends and copies that do not merge inside a PSBT, consumers set one
+  by one, batches and their priority, data another tool wrote (close methods, consumers,
+  transitions, a cycle among stored transitions); entropy and messages that cannot change,
+  a minimum MPC depth; opret host, commit rules in rgb-psbt-utils' order, the first
+  `OP_RETURN` output as the only host that takes the commitment, a host that is final, what a
+  refused commit leaves; tapret commits (their witness valid, each refusal, an `OP_RETURN`
+  output before the taproot one failing validation); terminal derivations as text.
 - `RejectList`: reject-list decisions; lines trimmed of Unicode white space.
 - `ReceiveChecks`: the requested assignment type and the receive amount policy a
   receiver checks, out of band and through a proxy; donations accepted whatever
@@ -292,10 +296,11 @@ that the model does not check (see Model simplifications).
   with its error code, where rgb-lib's process aborts.
 - An issuance whose name or reject list URL holds an ASCII control character returns an
   `internal` error where rgb-lib's contract builder panics.
-- A PSBT flags at most one opret host and no tapret host; a commit that fails leaves
-  the PSBT as it was, where rgb-psbt-utils keeps the MPC messages it set on the host and,
-  after an `OpretProhibited` refusal, the MPC entropy, commitment and proof it put on the
-  first `OP_RETURN` output, so a later commit of that PSBT is refused as finalized.
+- PSBT keys are typed, so `InvalidContractId` never arises; bytes another tool wrote never
+  decode as a transition, transitions are not sized (no `TransitionTooBig`), and stored
+  transition data past 16 MiB is not pinned by a scenario. A commit draws no entropy: the
+  caller passes the one it takes (`fresh`). A minimum MPC depth over 31, on which
+  rgb-psbt-utils panics, returns `CommitError.panic`.
 - A builder call that panics (a name or type number the schema lacks, a transition completed
   without inputs) returns `BuilderFailure.panic` with the panic message.
 - A consignment is composed from the requested operations in the order given, where
