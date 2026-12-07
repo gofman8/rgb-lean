@@ -104,6 +104,9 @@ def aliceListed (settledOnly : Bool) : List (List (Assignment × Bool)) :=
   == [[(.fungible 600, true)], [(.fungible 400, true)], [], [], [], [(.fungible 400, false)]]
 -- `settledOnly` hides the 400 change still to settle, not its UTXO
 #guard aliceListed true == [[(.fungible 600, true)], [(.fungible 400, true)], [], [], [], []]
+-- the send's spent inputs are listed while it waits for confirmations
+#guard ((alice7.listUnspents world3.chain).filter (·.utxo.colorable)).map
+  (begun.2.tx.spends ·.utxo.outpoint) == [true, true, false, false, false, false]
 
 /-- Both refresh: one confirmation is enough. -/
 def bobDone : Wallet × World × List (Nat × RefreshedTransfer) := (bob3.refresh world3 bobO).toOption.get!
@@ -112,6 +115,10 @@ def aliceDone : Wallet × World × List (Nat × RefreshedTransfer) := (alice7.re
 #guard bobDone.1.transferStatuses usdt == [(invoice.batchTransferIdx, .settled, .receiveBlind)]
 #guard bobDone.1.assetBalance usdt == .ok ⟨600, 600, 600⟩
 #guard aliceDone.1.assetBalance usdt == .ok ⟨400, 400, 400⟩
+-- once settled, the send's spent inputs leave the listing: only its change keeps an allocation
+#guard ((aliceDone.1.listUnspents world3.chain).filter (·.utxo.colorable)).map
+  (fun u => (u.utxo.outpoint.txid == begun.2.txid, u.rgbAllocations.map (·.assignment)))
+  == [(false, []), (false, []), (false, []), (true, [.fungible 400])]
 -- settling changes only the sender's status: its stash keeps the witness as the broadcast left
 -- it, while the receiver's stash accepted it mined
 #guard aliceDone.1.stock.ord? begun.2.txid == some .tentative &&
@@ -490,7 +497,7 @@ def sendAllAfter (secs : Nat) : Option TransferStatus :=
 #guard ((sendAllFailed.1.listUnspents world2.chain).flatMap (·.rgbAllocations)).map
   (fun a => (a.assignment, a.settled)) == [(.fungible 600, true), (.fungible 400, true)]
 #guard ((sendAllFailed.1.listUnspents world2.chain).filter fun u =>
-  u.utxo.colorable && !u.utxo.exists_).length == 1
+  u.utxo.colorable && !u.utxo.exists_).map (·.utxo.derivationIndex) == [none]
 
 /-! ## The paths taken are allowed by the status machine -/
 

@@ -71,6 +71,11 @@ def world1 : World := { created.2.1 with chain := created.2.1.chain.mine }
 -- the five colored UTXOs, then the vanilla change, which cannot be colored
 #guard (alice3.listUnspents world1.chain).map (·.utxo.colorable)
   == [true, true, true, true, true, false]
+-- each with the derivation index of its script on its keychain: colored #0 to #4, vanilla #1
+-- (the change) after vanilla #0 (the funding output) is spent
+#guard (alice2.listUnspents world0.chain).map (·.utxo.derivationIndex) == [some 0]
+#guard (alice3.listUnspents world1.chain).map (·.utxo.derivationIndex)
+  == [some 0, some 1, some 2, some 3, some 4, some 1]
 -- with up_to, enough free UTXOs means nothing to do
 #guard (alice3.createUtxosBegin world1 onl true (feeRate := 1)).map (·.2.txid)
   == .error .allocationsAlreadyAvailable

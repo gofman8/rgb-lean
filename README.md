@@ -156,7 +156,7 @@ that the model does not check (see Model simplifications).
   settlement, balances, inflate, burn, link, their begin and end and their
   listing, failing and deleting transfers; input selection shared by the assets
   of a send, the state it moves along, change slots, UTXOs reserved by another
-  operation; unspents, transfers and assets as the listings show them; vanilla
+  operation; unspents (with their derivation indexes), transfers and assets as the listings show them; vanilla
   transactions ended twice; fee rates a node refuses; drains BDK refuses; an immature
   coinbase output in the balances and out of the coin selection; a donated
   witness output `send_btc` does not spend before its receive is refreshed; the

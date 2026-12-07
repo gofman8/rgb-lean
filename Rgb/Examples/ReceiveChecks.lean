@@ -272,14 +272,14 @@ def daveO : Online := daveOn.2.1
 /-- The UTXOs a wallet lists on world `w`. -/
 def utxosOf (w : Wallet) (world : World) : List Utxo := (w.listUnspents world.chain).map (·.utxo)
 -- Dave sees the payer's unconfirmed transaction
-#guard daveOn.2.2 == .ok () && utxosOf daveOn.1 wPaid == [⟨daveUtxo, 5000, true, true⟩]
+#guard daveOn.2.2 == .ok () && utxosOf daveOn.1 wPaid == [⟨daveUtxo, 5000, true, true, some 0⟩]
 /-- The payer's transaction replaced by one paying elsewhere, and by one paying Dave again. -/
 def wElse : World := replacedTo wPaid (bob1.coloredScript 0)
 def wSame : World := replacedTo wPaid daveAddr.1
 -- a sync drops the output of the replaced transaction, and registers the replacement's
 #guard (daveOn.1.syncKeychain wElse daveO).map (utxosOf · wElse) == .ok []
 #guard (daveOn.1.syncKeychain wSame daveO).map (utxosOf · wSame)
-  == .ok [⟨(payerTx daveAddr.1 1).outpoint 0, 5000, true, true⟩]
+  == .ok [⟨(payerTx daveAddr.1 1).outpoint 0, 5000, true, true, some 0⟩]
 -- going online again passes the consistency check
 #guard (daveOn.1.goOnline wElse).2.2 == .ok () && (daveOn.1.goOnline wSame).2.2 == .ok ()
 
@@ -311,7 +311,7 @@ def aliceQ1 : Refreshed := refreshed dq1.1 daveQ1.2.1 aliceO
 def wQR : World := replacedTo aliceQ1.2.1 (bob1.coloredScript 0)
 def daveQS : Wallet := (daveQ1.1.syncKeychain wQR daveO).toOption.get!
 -- once replaced, the UTXO the payment refers to stays, not existing
-#guard utxosOf daveQS wQR == [⟨daveUtxo, 5000, true, false⟩]
+#guard utxosOf daveQS wQR == [⟨daveUtxo, 5000, true, false, none⟩]
 def dq2b : Wallet × PendingOp := (aliceBegin aliceQ1.1 wQR [toProxy daveQ.2.2 66]).toOption.get!
 def dq2 : Wallet × World × List (String × Consignment) := aliceEnd dq2b wQR
 def daveQ2 : Refreshed := refreshed daveQS dq2.2.1 daveO

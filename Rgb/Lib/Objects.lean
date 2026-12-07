@@ -188,6 +188,8 @@ structure Utxo where
   colorable : Bool
   /-- Its transaction is known (false for own outputs registered before broadcast). -/
   exists_ : Bool
+  /-- Derivation index of its script; none while BDK does not know its transaction. -/
+  derivationIndex : Option Nat
   deriving DecidableEq, Repr, Inhabited
 
 /-- An allocation as `list_unspents` shows it (`RgbAllocation`). -/

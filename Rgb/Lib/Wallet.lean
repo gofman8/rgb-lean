@@ -222,6 +222,14 @@ def isColored (w : Wallet) (s : Script) : Bool :=
 def isVanilla (w : Wallet) (s : Script) : Bool :=
   (List.range (w.vanillaNext + indexerStopGap)).any fun i => w.vanillaScript i == s
 
+/-- Derivation index of a colored script of the wallet. -/
+def coloredIndex? (w : Wallet) (s : Script) : Option Nat :=
+  (List.range (w.coloredNext + indexerStopGap)).find? (w.coloredScript · == s)
+
+/-- Derivation index of a vanilla script of the wallet. -/
+def vanillaIndex? (w : Wallet) (s : Script) : Option Nat :=
+  (List.range (w.vanillaNext + indexerStopGap)).find? (w.vanillaScript · == s)
+
 /-- A new colored address, or colored #0 when colored reuse is on (`get_output_address`). -/
 def coloredOutputAddress (w : Wallet) : Script × Wallet :=
   if w.data.addressReuseColoredAuto then (w.coloredScript 0, { w with coloredNext := max w.coloredNext 1 })
@@ -457,8 +465,10 @@ def assetBalance (w : Wallet) (assetId : String) (now : Option Nat := none) : Re
   let _ ← w.asset? assetId
   return w.balanceOf assetId now
 
-/-- `list_unspents`: colored TXOs with their settled or future allocations (only the settled ones
-with `settledOnly`), then the vanilla UTXOs; `now` tells which reusable invoices are live. -/
+/-- `list_unspents`: the colored TXOs not spent, or spent by a transfer waiting for confirmations,
+with their settled or future allocations (only the settled ones with `settledOnly`), a spent one
+only with some; then the vanilla UTXOs. A derivation index is given when the chain knows the
+output's transaction; `now` tells which reusable invoices are live. -/
 def listUnspents (w : Wallet) (c : Chain) (settledOnly : Bool := false)
     (now : Option Nat := none) : List Unspent :=
   let waiting := (w.db.assetTransfers.filter fun a =>
@@ -467,12 +477,16 @@ def listUnspents (w : Wallet) (c : Chain) (settledOnly : Bool := false)
   let colored := (w.db.txos.filter fun t => !t.spent || almostSpent.contains t.idx).filterMap
     fun t =>
       let allocs := (w.db.allocationsOn t).filter fun a => a.settled || a.future
+      let index := (c.output? t.outpoint).bind (w.coloredIndex? ·.script)
       if allocs.isEmpty && t.spent then none
-      else some ⟨⟨t.outpoint, t.btcAmount, true, t.exists_⟩,
+      else some ⟨{ outpoint := t.outpoint, btcAmount := t.btcAmount, colorable := true
+                   exists_ := t.exists_, derivationIndex := index },
         (allocs.filter fun a => !settledOnly || a.settled).map
           fun a => ⟨a.assetId, a.assignment, a.settled⟩,
         w.db.pendingBlinded t now⟩
-  colored ++ (w.vanillaUtxos c).map fun (op, v) => ⟨⟨op, v, false, true⟩, [], 0⟩
+  colored ++ (w.vanillaUtxos c).map fun (op, v) =>
+    ⟨{ outpoint := op, btcAmount := v, colorable := false, exists_ := true
+       derivationIndex := (c.output? op).bind (w.vanillaIndex? ·.script) }, [], 0⟩
 
 /-- `list_transactions`: the chain's transactions paying or spending the wallet's scripts, newest
 first: the mempool's from the last, then each block's from the highest block, a block's
