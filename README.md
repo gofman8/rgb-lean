@@ -242,7 +242,9 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
   for its changes to be saved, discovering its transfer again.
 - `RejectListWallet`: a burn, an inflation, a link, a send and a mint leaving out
   rejected inputs and selecting again (a new change address each time), or failing
-  when the rest does not cover them; lists that cannot be read; a receiver refusing
+  when the rest does not cover them; lists that cannot be read; the consignments of
+  a full and a partial burn refused by the standalone validation once the list
+  rejects their history, not the change of the split; a receiver refusing
   a transfer whose history the list rejects unless an allowed opout shields it, out
   of band and through a proxy, where the sender reads the NACK; a list the receiver
   cannot read (a URL not served, a chain without an RPC URL, no contract at its

@@ -6,8 +6,9 @@ import Rgb.Examples.Mint
 Alice issues an IFA asset of 30 and 100 with an inflation right of 50, its reject list at
 `rlUrl`. A burn, an inflation and a send leave out the inputs the list rejects and select inputs
 again for what they need and the rejected state, failing when the rest does not cover it; each
-attempt takes a change address of its own. rgb-lib's burn, inflation and link scenarios run on
-assets of their own. Bob refuses a transfer paying him state whose history the list rejects,
+attempt takes a change address of its own. The consignment of a burn passes the standalone
+validation until the list rejects its history. rgb-lib's burn, inflation and link scenarios run
+on assets of their own. Bob refuses a transfer paying him state whose history the list rejects,
 unless an allowed opout shields it; through a proxy he NACKs it and Alice's send fails. A list he
 cannot read fails his refresh of the transfer, which waits. Once he holds a transfer, his sends
 follow the list on its history. Then a BFA mint: a receiver checking a mint refuses it when the
@@ -100,6 +101,42 @@ def moves (r : Result (Wallet × PendingOp)) :
 #guard moves (aliceRk.burnBegin wk aliceO rk 30) == .ok ([.fungible 40], [], [.fungible 10])
 #guard moves (aliceRk.inflateBegin wk aliceO rk [30])
   == .ok ([.inflationRight 40], [], [.inflationRight 10])
+
+/-! ## Validating a burn's consignment -/
+
+/-- A burn of `n` by Alice, the list serving `body`, then mined: the world and the consignment
+the burn keeps. -/
+def burnMined (n : Nat) (body : String) : World × Consignment :=
+  let r := (aliceRl.burn (wr body) aliceO rj n).toOption.get!
+  let kept := ((r.1.pending.find? (·.txid == r.2.2.txid)).map (·.consignments)).getD []
+  (mined r.2.1, (kept.headD default).2)
+/-- The 30 burned in full. -/
+def burnFull : World × Consignment := burnMined 30 ""
+/-- 20 burned out of the 100, the 30 rejected at the time: a split of the 100, then the burn. -/
+def burnPart : World × Consignment := burnMined 20 (toString o30)
+/-- The inputs of the burn transition of a consignment. -/
+def burnInputs (c : Consignment) : List Opout :=
+  ((c.bundles.flatMap (·.bundle.knownTransitions)).filter
+    (·.transition.transitionType == Schemas.tsBurn)).flatMap (·.transition.inputs.toList)
+def burnedPart : Opout := (burnInputs burnPart.2).headD default
+/-- The standalone validation of a burn's consignment, the list serving `body`. -/
+def validateBurn (b : World × Consignment) (body : String) : Result Unit :=
+  (NoWallet.validateConsignmentWithResolver "burn.rgb" (.transfer b.2)
+    (b.1.chain.resolver .bitcoinRegtest) none
+    (some (NoWallet.remoteRejectListResolver (b.1.withRejectList rlUrl body).rejectListWeb
+      b.1.evmNet [] false)) none { bitcoinNetwork := .regtest }).map fun _ => ()
+
+-- the full burn spends the 30; the other one burns an output of a split of the 100
+#guard burnInputs burnFull.2 == [o30] && (burnInputs burnPart.2).map (·.op != o100.op) == [true]
+-- with nothing rejected both validate
+#guard validateBurn burnFull "" == .ok () && validateBurn burnPart "" == .ok ()
+-- the 30 rejected after its burn refuses it; the other burn moved the 30 along, which its
+-- consignment does not carry
+#guard validateBurn burnFull (toString o30) == .error (.consignmentRejected [toString o30]) &&
+  validateBurn burnPart (toString o30) == .ok ()
+-- the 100 rejected taints the burned part of its split, not the change beside it
+#guard validateBurn burnPart (toString o100) == .error (.consignmentRejected [toString burnedPart])
+  && validateBurn burnFull (toString o100) == .ok ()
 
 /-! ## Link -/
 
