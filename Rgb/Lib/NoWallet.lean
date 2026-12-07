@@ -206,38 +206,43 @@ inductive ClaimResolution where
 def customResolver (r : ClaimResolver) : ClaimResolver :=
   { r with isConfirmed := fun ex loc c => (r.isConfirmed ex loc c).map fun (ok, _) => (ok, ex) }
 
-/-- `resolve_claims`: confirm each claim in order. A mint the resolver found expired stops at
-once with `mintLockExpired`; the opids of the other unconfirmed claims are returned. A resolver's
-own `unconfirmed` error counts as an unconfirmed claim of the opid it names; any other error
-stops at once. -/
-def resolveClaims (pv : PendingValidation) (r : CheckedClaimResolver) (claims : List Claim) :
-    Except Error (PendingValidation × List OpId) := do
-  let mut pv := pv
+/-- `PendingConsignment::resolve_claim`: the checked resolver must confirm the claim, else it is
+unconfirmed with its operation; a confirmed claim is then marked resolved, one not pending being
+a validation error. The expired mints the resolver knows come back whatever the result. -/
+def _root_.Rgb.PendingConsignment.resolveClaim (p : PendingConsignment) (r : CheckedClaimResolver)
+    (expired : List OpId) (c : Claim) : List OpId × Except ClaimResolverError PendingConsignment :=
+  match r.isConfirmed expired c with
+  | .error e => (expired, .error e)
+  | .ok (false, ex) => (ex, .error (.unconfirmed c.opid))
+  | .ok (true, ex) =>
+    (ex, ((p.pending.resolveClaim c).map ({ p with pending := · })).mapError .validation)
+
+/-- `resolve_claims`: confirm each claim in order (`PendingConsignment.resolveClaim`). A mint the
+resolver found expired stops at once with `mintLockExpired`; the opids of the other unconfirmed
+claims are returned. Any other error stops at once. -/
+def resolveClaims (p : PendingConsignment) (r : CheckedClaimResolver) (claims : List Claim) :
+    Except Error (PendingConsignment × List OpId) := do
+  let mut p := p
   let mut unconfirmed : List OpId := []
   let mut expired : List OpId := []
   for c in claims do
-    let (ok, ex, opid) ← match r.isConfirmed expired c with
-      | .ok (ok, ex) => pure (ok, ex, c.opid)
-      | .error (.unconfirmed o) => pure (false, expired, o)
-      | .error e => throw e.toError
+    let (ex, res) := p.resolveClaim r expired c
     expired := ex
-    if ok then
-      match pv.resolveClaim c with
-      | .ok pv' => pv := pv'
-      | .error e => throw (ClaimResolverError.validation e).toError
-    else if expired.contains opid then
-      throw (.mintLockExpired (toString opid) c.beforeBlock.toNat)
-    else
+    match res with
+    | .ok p' => p := p'
+    | .error (.unconfirmed opid) =>
+      if expired.contains opid then throw (.mintLockExpired (toString opid) c.beforeBlock.toNat)
       unconfirmed := unconfirmed ++ [opid]
-  return (pv, unconfirmed)
+    | .error e => throw e.toError
+  return (p, unconfirmed)
 
 /-- Phase 1, then the claims (`validate_with_claims`): the first claim left unconfirmed fails
 with `mintLockNotFound`. -/
 def validateWithClaims (c : Consignment) (expectTransfer : Bool) (schema : AssetSchema)
-    (claims : ClaimResolution) (cfg : ValidationConfig) : Except Error PendingValidation := do
-  let pv ← (c.validateDeterministic expectTransfer schema.rules cfg).mapError validationError
-  let pending := pv.unresolvedClaims
-  if pending.isEmpty then return pv
+    (claims : ClaimResolution) (cfg : ValidationConfig) : Except Error PendingConsignment := do
+  let p ← (c.validatePending expectTransfer schema.rules cfg).mapError validationError
+  let pending := p.pending.unresolvedClaims
+  if pending.isEmpty then return p
   if !schema.supportsMint then
     throw (.consignmentValidationFailed s!"{schema.name} schema does not support claims")
   let location ← (bridgeLocation c.genesis).mapError fun e =>
@@ -251,9 +256,9 @@ def validateWithClaims (c : Consignment) (expectTransfer : Bool) (schema : Asset
       | some url => pure (mintClaimResolver (net url))
   let checked ← (CheckedClaimResolver.check resolver location).mapError
     ClaimResolverError.toError
-  let (pv, unconfirmed) ← resolveClaims pv checked pending
+  let (p, unconfirmed) ← resolveClaims p checked pending
   if let some opid := unconfirmed.head? then throw (.mintLockNotFound (toString opid))
-  return pv
+  return p
 
 /-! ## Phase 2 -/
 
@@ -267,10 +272,11 @@ def offchainResolver (c : Consignment) (offchain : Option Txid) (fallback : Reso
         | some wb => .ok (.resolved wb.tx .tentative)
         | none => fallback.resolveWitness t }
 
-/-- Phase 2 (`resolve_witnesses`): resolve every witness, then finalize. -/
-def resolveWitnesses (pv : PendingValidation) (r : Resolver) : Except Error Status := do
-  let pv ← (pv.resolveAll r).mapError validationError
-  return pv.finalize
+/-- Phase 2 (`resolve_witnesses`): resolve every witness (`resolve_all`, a `WitnessTask` each),
+then finalize. -/
+def resolveWitnesses (p : PendingConsignment) (r : Resolver) : Except Error ValidConsignment := do
+  let pv ← (p.pending.resolveAll r).mapError validationError
+  return { p with pending := pv }.finalize
 
 /-! ## Reject lists -/
 
@@ -427,8 +433,8 @@ def validateLoaded (c : Consignment) (expectTransfer : Bool) (resolver : Resolve
     | throw (.unknownRgbSchema (toString c.schemaId))
   let cfg : ValidationConfig := { chainNet := opts.bitcoinNetwork.chainNet, safeHeight
                                   buildOpsDag := schema.supportsRejectList }
-  let pv ← validateWithClaims c expectTransfer schema claims cfg
-  let st ← resolveWitnesses pv (offchainResolver c offchain resolver)
+  let p ← validateWithClaims c expectTransfer schema claims cfg
+  let st := (← resolveWitnesses p (offchainResolver c offchain resolver)).status
   let known := c.genesis.id :: c.bundles.flatMap fun wb => wb.bundle.knownTransitions.map (·.opid)
   let getList (src : RejectListSource) : Except Error RejectList := do
     let some r := rl | throw .noRejectListResolver

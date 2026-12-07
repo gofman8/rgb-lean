@@ -303,6 +303,29 @@ def validateTwo (r : ClaimResolver) :=
 #guard validateTwo (answering (.error (.unconfirmed firstClaim.opid)) (.ok false))
   == .error (.mintLockNotFound (toString firstClaim.opid))
 
+/-- The mint after phase 1, its claim pending. -/
+def mintPending : PendingConsignment :=
+  match m.file with
+  | .transfer c =>
+    (c.validatePending true AssetSchema.bfa.rules { chainNet := .bitcoinRegtest }).toOption.getD
+      default
+  | _ => default
+/-- A resolver on the bridge's chain confirming the claims `confirmed` holds. -/
+def checkedWith (confirmed : Claim → Bool) : CheckedClaimResolver :=
+  ⟨.custom 1 confirmed, .evm bridge⟩
+-- a confirmed claim is resolved, an unconfirmed one names its mint, one not pending is refused,
+-- and a resolver's own error passes as it is
+#guard mintPending.pending.unresolvedClaims == [m.claim]
+#guard (mintPending.resolveClaim (checkedWith (· == m.claim)) [] m.claim).2.map
+    (·.pending.unresolvedClaims) == .ok []
+#guard (mintPending.resolveClaim (checkedWith fun _ => false) [] m.claim).2.map (fun _ => ())
+  == .error (.unconfirmed m.mint.id)
+#guard (mintPending.resolveClaim (checkedWith fun _ => true) [] firstClaim).2.map (fun _ => ())
+  == .error (.validation .unknownClaim)
+#guard (mintPending.resolveClaim
+    ⟨answering (.error (.resolverIssue "down")) (.ok true), .evm bridge⟩ [] firstClaim).2.map
+    (fun _ => ()) == .error (.resolverIssue "down")
+
 /-! ## Reject lists -/
 
 def listUrl : String := "https://issuer.example/list"

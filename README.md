@@ -77,7 +77,7 @@ sealed with (`Lib.ProxyCrypto`, `Lib.Backup`); secrecy is assumed, not modelled.
 | Indexers | `Lib.Indexer` | indexer configs (Electrum, Esplora, Bitcoin Core with its credentials), the servers of the world, `check_indexer_url`, connecting (a server answering its protocol, a node's credentials and indexes, the network), sessions per indexer; fee estimates and broadcasts per protocol through the session's indexer |
 | Proxies | `Lib.ProxyCrypto`, `Lib.Proxy`, `Lib.ProxyClient` | proxy protocol 1.0, a proxy server, the wallet through proxies |
 | EVM | `Lib.Evm` | the JSON-RPC reads rgb-lib makes (bridge lock records, circulating supply, reject-list contracts in pages), retries, ABI decoding, mint lock statuses, the lock check of a sent mint, claim resolvers, the EVM chain checks of `go_online` |
-| No-wallet API | `Lib.NoWallet` | `validate_consignment` and `validate_consignment_with_resolver` in rgb-lib's check order (expected asset, offchain witness, phase 1, claims, phase 2, reject lists), consignment and fascia inspection, `fill_spv_proofs` |
+| No-wallet API | `Lib.NoWallet` | `validate_consignment` and `validate_consignment_with_resolver` in rgb-lib's check order (expected asset, offchain witness, phase 1, claims confirmed on the pending consignment by the claim resolvers of `Lib.Evm`, phase 2, reject lists), consignment and fascia inspection, `fill_spv_proofs` |
 
 ## Bounds at a glance
 
@@ -305,7 +305,7 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
   rgb-invoicing read back unchanged, every parse error and which one wins,
   the builder, the assignment each schema accepts.
 - `NoWallet`: an offchain witness and an expected asset id in rgb-lib's check order,
-  mint lock statuses, claims on the wrong chain, claims a custom resolver leaves unconfirmed, safe heights, reject-listed outputs from URL and
+  mint lock statuses, claims on the wrong chain, claims a custom resolver leaves unconfirmed, a pending consignment's claim confirmed, unconfirmed, unknown or failing, safe heights, reject-listed outputs from URL and
   EVM lists, BFA mints with a confirmed, pending or expired lock, inspection (a
   PSBT that does not parse, a fascia without its entropy, type numbers, linked
   contracts, media digests, control characters in names and reject list URLs, a
