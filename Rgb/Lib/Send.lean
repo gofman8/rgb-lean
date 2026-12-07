@@ -1,5 +1,6 @@
 import Rgb.Lib.Receive
 import Rgb.Lib.NoWallet
+import Rgb.Ops.Builder
 
 /-!
 # Sending
@@ -236,15 +237,6 @@ def stashState (w : Wallet) (cid : ContractId) (o : Outpoint) : List (Opout × A
 def contractIdOf? (w : Wallet) (assetId : String) : Option ContractId :=
   (w.stock.geneses.find? fun g => toString g.contractId == assetId).map (·.contractId)
 
-/-- Typed assignments of one type from a list of seals and states. -/
-def typedAssigns (states : List (BuilderSeal GraphSeal × AllocatedState)) : TypedAssigns GraphSeal :=
-  match states.head? with
-  | some (_, .void) => .declarative (states.map (·.1))
-  | some (_, .data _) => .structured (states.filterMap fun (s, st) => match st with
-      | .data d => some (s, d) | _ => none)
-  | _ => .fungible (states.filterMap fun (s, st) => match st with
-      | .amount v => some (s, ⟨v⟩) | _ => none)
-
 /-- The wallet assignment of a stash state. -/
 def assignmentOf (o : Opout) (st : AllocatedState) : Assignment :=
   match st with
@@ -427,6 +419,29 @@ structure Colored where
   inputs : List (ContractId × Opout × AllocatedState) := []
   deriving Repr, Inhabited
 
+/-- A stash error as rgb-lib reports it (`From<StockError>`): a witness the resolver does not
+resolve is an indexer error, anything else is internal. -/
+def stockError : StockError → Error
+  | .witnessUnresolved t e => .indexer s!"cannot resolve witness {t}: {reprStr e}"
+  | e => .internal s!"Stock err: {reprStr e}"
+
+/-- A builder call as rgb-lib reports its failure: a stash error by `stockError`, a builder error
+as `internal` (`From<BuilderError>`), a panic as `internal` with its message. -/
+def built {α : Type} : Built α → Result α
+  | .ok a => .ok a
+  | .error (.stock e) => .error (stockError e)
+  | .error (.error e) => .error (.internal (reprStr e))
+  | .error (.panic msg) => .error (.internal msg)
+
+/-- `add_or_side_output`: the main transition's builder `b` assigns `st` of type `ty` to `s` when
+it can assign the type (the flag tells it did), else the side transfer of the type takes it. -/
+def addOrSide (b : TransitionBuilder) (mainOuts : List AssignmentType)
+    (sides : List (AssignmentType × SideTransfer)) (ty : AssignmentType)
+    (s : BuilderSeal GraphSeal) (st : AllocatedState) :
+    Result (TransitionBuilder × Bool × List (AssignmentType × SideTransfer)) := do
+  if mainOuts.contains ty then return (← built (b.addOwnedStateRaw ty s st), true, sides)
+  return (b, false, updSide sides ty fun x => { x with outputs := x.outputs ++ [(s, st)] })
+
 /-- Color an operation's witness transaction `tx` (`prepare_rgb_psbt`). Per asset, the states of
 its contract on the inputs selected for it, smaller amounts first, are spent while they count
 towards `needed` (with the mint rights of `need`), unless `rejected`; they must cover `need`. The
@@ -434,7 +449,9 @@ main transition spends and assigns the types it takes, a transition of each othe
 type the rest. Each allocation of the change takes a change slot; a burn's change first splits its
 inputs, the burn spending the split output, sealed on the first input.
 The states left on the transaction's inputs, of an asset on inputs selected for another one or
-of any other contract, move to change by a transition each, which no consignment carries. -/
+of any other contract, move to change by a transition each, which no consignment carries.
+Transition builders (`Ops.Builder`) make every transition, each type's assignments sorted by
+seal. -/
 def colorOperation (w : Wallet) (now : Nat) (tx : Tx) (btcChange : Option Nat)
     (main : MainTransition) (plans : List AssetPlan) (rejected : List Opout := []) :
     Result Colored := do
@@ -449,17 +466,16 @@ def colorOperation (w : Wallet) (now : Nat) (tx : Tx) (btcChange : Option Nat)
   let mut k := 0
   let mut out : Colored := {}
   let mut extraState : List (ContractId × List (Outpoint × Opout × AllocatedState)) := []
-  let mainTt := main.kind.transitionType
   for p in plans do
-    let some g := w.stock.genesis? p.cid | throw (.assetNotFound p.assetId)
-    let some rules := w.stock.rules? g.schemaId | throw (.assetNotFound p.assetId)
-    let schema := rules.schema
-    let mainSchema := ((schema.transitions.find? mainTt).map (·.transitionSchema)).getD {}
-    let mainIns := mainSchema.inputs.keys
-    let mainOuts := mainSchema.assignments.keys
     let states := List.mergeSort
       (p.inputs.flatMap fun o => (w.stashState p.cid o).map fun (op, st) => (o, op, st))
       (fun a b => stateAmount a.2.2 ≤ stateAmount b.2.2)
+    let mut mainB ← built (w.stock.transitionBuilder p.cid main.kind.typeName)
+    let schema ← built (w.stock.contractSchema p.cid)
+    let some mainDef := schema.transitions.find? mainB.transitionType
+      | throw (.internal "main transition missing from the schema")
+    let mainIns := mainDef.transitionSchema.inputs.keys
+    let mainOuts := mainDef.transitionSchema.assignments.keys
     let mut added : AssignmentsCollection := {}
     let mut udaState : Option AllocatedState := none
     let mut mainInputs : List (Opout × AllocatedState) := []
@@ -478,24 +494,23 @@ def colorOperation (w : Wallet) (now : Nat) (tx : Tx) (btcChange : Option Nat)
       else sides := updSide sides op.ty fun s => { s with inputs := s.inputs ++ [(op, st)] }
     if !added.enough p.need then throw (.insufficientAssignments p.assetId added)
     -- the recipients, then the change, each by the main transition when it assigns the type
-    let mut assigned : List (AssignmentType × BuilderSeal GraphSeal × AllocatedState) := []
     let mut mainUsed := false
     for lr in p.recipients do
+      if let (.nonFungible, some (.data d)) := (lr.assignment, udaState) then
+        mainUsed := true
+        mainB ← built (mainB.addData "assetOwner" lr.builderSeal d.v)
+        continue
       let paid : Option (AssignmentType × AllocatedState) := match lr.assignment with
         | .fungible n => if n == 0 then none else some (Schemas.osAsset, .amount n)
-        | .nonFungible => match udaState with
-          | some (.data d) => some (Schemas.osAsset, .data d)
-          | _ => none
         | .inflationRight n => if n == 0 then none else some (Schemas.osInflation, .amount n)
         | .linkRight => some (Schemas.osLink, .void)
         | .mintRight => some (Schemas.osMint, .void)
-        | .any => none
+        | _ => none
       if let some (ty, st) := paid then
-        if mainOuts.contains ty then
-          mainUsed := true
-          assigned := assigned ++ [(ty, lr.builderSeal, st)]
-        else sides := updSide sides ty fun s =>
-          { s with outputs := s.outputs ++ [(lr.builderSeal, st)] }
+        let (b, used, s') ← addOrSide mainB mainOuts sides ty lr.builderSeal st
+        mainB := b
+        mainUsed := mainUsed || used
+        sides := s'
     let change := added.change p.need
     let changeOuts : List (AssignmentType × AllocatedState × Assignment) :=
       (if change.fungible > 0 then
@@ -525,68 +540,67 @@ def colorOperation (w : Wallet) (now : Nat) (tx : Tx) (btcChange : Option Nat)
         sides := updSide sides ty fun s =>
           { s with inputs := s.inputs ++ splitIns, split := some (splitSeal, needed)
                    outputs := s.outputs ++ [(.revealed splitSeal, .amount needed.toUInt64)] }
-      if mainOuts.contains ty then
-        mainUsed := true
-        assigned := assigned ++ [(ty, .revealed changeSeal, st)]
-      else sides := updSide sides ty fun s =>
-        { s with outputs := s.outputs ++ [(.revealed changeSeal, st)] }
-    -- the transitions of the other types, by type, chunked by the inputs they take
+      let (b, used, s') ← addOrSide mainB mainOuts sides ty (.revealed changeSeal) st
+      mainB := b
+      mainUsed := mainUsed || used
+      sides := s'
+    -- the transitions of the other types, by type, chunked by the inputs they take, each built
+    -- from one builder of the type's default transition
     let mut ts : List Transition := []
     for (ty, side) in sides.mergeSort (fun a b => a.1.v ≤ b.1.v) do
-      let some tt := schema.defaultTransitionFor? ty
+      let some tt := schema.defaultTransitionFor? ty | throw (.internal "invalid schema")
+      let some sideDef := schema.transitions.find? tt
         | throw (.internal "default transition missing from the schema")
-      let occ := (schema.transitions.find? tt).bind fun d => d.transitionSchema.inputs.find? ty
-      let maxIn := (occ.map (·.maxValue)).getD Bound.u64
+      let maxIn := ((sideDef.transitionSchema.inputs.find? ty).map (·.maxValue)).getD Bound.u64
       let chunks := Nat.max 1 ((side.inputs.length + maxIn - 1) / maxIn)
       if side.outputs.length < chunks then
         throw (.internal s!"not enough outputs to move assignments of type {ty}")
+      let builder ← built (w.stock.transitionBuilderRaw p.cid tt)
       let mut ins := side.inputs
       let mut outs := side.outputs
       for c in List.range chunks do
-        let n := if c + 1 == chunks then outs.length else 1
-        let these := outs.take n
-        let t : Transition := { contractId := p.cid, transitionType := tt
-                                inputs := OrdSet.ofList ((ins.take maxIn).map (·.1))
-                                assignments := OrdMap.ofList [(ty, typedAssigns these)] }
+        let mut sb := builder
+        for (op, st) in ins.take maxIn do
+          sb ← built (sb.addInput op st)
         ins := ins.drop maxIn
+        let n := if c + 1 == chunks then outs.length else 1
+        for (s, st) in outs.take n do
+          sb ← built (sb.addOwnedStateRaw ty s st)
         outs := outs.drop n
+        let t ← built sb.completeTransition
+        -- the main transition spends the split output, wherever completion sorted it
         if let some (s, needed) := side.split then
-          if let some no := these.findIdx? (·.1.revealed? == some s) then
+          let seals : List (BuilderSeal GraphSeal) := match t.assignments.find? ty with
+            | some (.fungible l) => l.map (·.1)
+            | _ => []
+          if let some no := seals.findIdx? (·.revealed? == some s) then
             mainInputs := mainInputs ++ [(⟨t.id, ty, no.toUInt16⟩, .amount needed.toUInt64)]
         ts := ts ++ [t]
-    -- the main transition, with what its operation records; left out when it spends nothing
-    let types := (assigned.map (·.1)).eraseDups
-    let base : Transition :=
-      { contractId := p.cid, transitionType := mainTt
-        inputs := OrdSet.ofList (mainInputs.map (·.1))
-        assignments := OrdMap.ofList (types.map fun ty =>
-          (ty, typedAssigns ((assigned.filter (·.1 == ty)).map (·.2)))) }
-    let paidTotal := (p.recipients.map (·.assignment.mainAmount)).sum
-    let amountOf (n : Nat) : List RevealedData := [⟨.amount n.toUInt64⟩]
-    let burnGlobals (reason : Option Bytes) : GlobalState := OrdMap.ofList
-      ([(Schemas.gsBurnedAsset, amountOf p.need.fungible)] ++
-        (reason.map fun r => (Schemas.gsBurnReason, [⟨.burnReason ⟨r⟩⟩])).toList)
-    let mainT : Transition := match main with
-      | .transfer => base
-      | .inflate =>
-        { base with
-          globals := OrdMap.ofList [(Schemas.gsIssuedSupply, amountOf p.need.inflation)]
-          metadata := OrdMap.ofList
-            [(Schemas.msAllowedInflation, ⟨.amount change.inflation.toUInt64⟩)] }
-      | .burn _ reason => { base with globals := burnGlobals reason }
-      | .link linkedTo =>
-        { base with
-          globals := OrdMap.ofList
-            [(Schemas.gsLinkedToContract, [⟨linkedContractValue linkedTo w.knownContracts⟩])] }
-      | .mint beforeBlock =>
-        { base with
-          globals := OrdMap.ofList [(Schemas.gsIssuedSupply, amountOf paidTotal)]
-          metadata := OrdMap.ofList
-            [(Schemas.msBeforeBlock, ⟨.blockNumber ⟨beforeBlock.toUInt64⟩⟩)] }
-    -- an inflation, a burn or a link records state whatever it assigns
-    let records := main != .transfer && !(main matches .mint _)
-    if !mainInputs.isEmpty then ts := ts ++ [mainT]
-    else if mainUsed || records then
+    for (op, st) in mainInputs do
+      mainB ← built (mainB.addInput op st)
+    -- the globals and metadata of the main transition
+    match main with
+    | .transfer => pure ()
+    | .inflate =>
+      mainUsed := true
+      mainB ← built (mainB.addGlobalState "issuedSupply" (.amount p.need.inflation.toUInt64))
+      mainB ← built (mainB.addMetadata "allowedInflation" (.amount change.inflation.toUInt64))
+    | .burn _ reason =>
+      mainUsed := true
+      mainB ← built (mainB.addGlobalState "burnedAsset" (.amount p.need.fungible.toUInt64))
+      if let some r := reason then
+        mainB ← built (mainB.addGlobalState "burnReason" (.burnReason ⟨r⟩))
+    | .link linkedTo =>
+      mainUsed := true
+      mainB ← built
+        (mainB.addGlobalState "linkedToContract" (linkedContractValue linkedTo w.knownContracts))
+    | .mint beforeBlock =>
+      let paidTotal := (p.recipients.map (·.assignment.mainAmount)).sum
+      mainB ← built (mainB.addGlobalState "issuedSupply" (.amount paidTotal.toUInt64))
+      mainB ← built (mainB.addMetadata "beforeBlock" (.blockNumber ⟨beforeBlock.toUInt64⟩))
+    -- left out when it spends nothing; one assigning or recording state must spend something
+    if mainB.hasInputs then ts := ts ++ [← built mainB.completeTransition]
+    else if mainUsed then
       throw (.internal "main transition assigning or recording state without inputs")
     out := { out with bundles := out.bundles ++ [(p.cid, ts)] }
   -- the states on the inputs that no asset's transitions move: those of an asset on inputs
@@ -597,18 +611,19 @@ def colorOperation (w : Wallet) (now : Nat) (tx : Tx) (btcChange : Option Nat)
       if own.any (·.contains o) then continue
       for (op, st) in w.stashState g.contractId o do
         extraState := addExtraState extraState g.contractId (o, op, st)
-  -- each moves to change by a transition of its own
+  -- each moves to change by a transition of its own, of its type's default transition
   for (cid, states) in extraState do
-    let rules := (w.stock.genesis? cid).bind fun g => w.stock.rules? g.schemaId
+    let schema ← built (w.stock.contractSchema cid)
     let mut ts : List Transition := []
     for (o, op, st) in states do
+      let some tt := schema.defaultTransitionFor? op.ty | throw (.internal "invalid schema")
+      let builder ← built (w.stock.transitionBuilderRaw cid tt)
       let a := assignmentOf op st
       let (d, s') ← w.takeChangeSlot slots (toString cid) a.mainAmount (op.ty == Schemas.osMint)
       slots := s'
-      let tt := (rules.bind fun r => r.schema.defaultTransitionFor? op.ty).getD Schemas.tsTransfer
-      let moved := OrdMap.ofList [(op.ty, typedAssigns [(.revealed (sealAt d k), st)])]
-      ts := ts ++ [{ contractId := cid, transitionType := tt, inputs := OrdSet.ofList [op]
-                     assignments := moved }]
+      let eb ← built (builder.addInput op st)
+      let eb ← built (eb.addOwnedStateRaw op.ty (.revealed (sealAt d k)) st)
+      ts := ts ++ [← built eb.completeTransition]
       k := k + 1
       out := { out with extra := out.extra ++ [(toString cid, o, a, d)] }
     let bundles := if out.bundles.any (·.1 == cid) then

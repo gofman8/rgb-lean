@@ -182,9 +182,10 @@ def rlBegun : Wallet × PendingOp := (sendWith (toString o30) 20).toOption.get!
 def rlEnded : Wallet × World × List (String × Consignment) :=
   (rlBegun.1.sendEnd (wr (toString o30)) aliceO rlBegun.2.txid).toOption.get!
 def rlCons : Consignment := (rlEnded.2.2.headD default).2
-/-- The opout paying Bob: the first output of the transition spending the 100. -/
+/-- The opout paying Bob: the second output of the transition spending the 100, as Alice's
+change, a revealed seal, sorts before his concealed one. -/
 def paid : Opout := ((rlCons.bundles.flatMap (·.bundle.knownTransitions)).find?
-  (·.transition.inputs.toList.contains o100)).map (⟨·.opid, Schemas.osAsset, 0⟩)
+  (·.transition.inputs.toList.contains o100)).map (⟨·.opid, Schemas.osAsset, 1⟩)
   |>.getD default
 /-- Bob's out-of-band receive with the list serving `body`: the status of his receive. -/
 def bobGets (body : String) : Result (List (Option TransferStatus)) :=
@@ -235,12 +236,13 @@ def begunRp : Wallet × PendingOp :=
 def endedRp : Wallet × World × List (String × Consignment) :=
   (begunRp.1.sendEnd rpRl.2.1 aliceO begunRp.2.txid).toOption.get!
 def sendRpIdx : Nat := batchOf endedRp.1 begunRp.2.txid
-/-- The opout paying Bob, of the transition spending the 30, and Alice's change beside it. -/
+/-- The opout paying Bob, of the transition spending the 30, and Alice's change beside it,
+which sorts first by its revealed seal. -/
 def paidP : Opout :=
   (((endedRp.2.2.headD default).2.bundles.flatMap (·.bundle.knownTransitions)).find?
-    (·.transition.inputs.toList.contains o30)).map (⟨·.opid, Schemas.osAsset, 0⟩)
+    (·.transition.inputs.toList.contains o30)).map (⟨·.opid, Schemas.osAsset, 1⟩)
     |>.getD default
-def changeP : Opout := { paidP with no := 1 }
+def changeP : Opout := { paidP with no := 0 }
 /-- Bob's refresh with the list serving `body`. -/
 def bobP (body : String) : Refreshed :=
   refreshed rpRl.1 (endedRp.2.1.withRejectList rlUrl body) bobO

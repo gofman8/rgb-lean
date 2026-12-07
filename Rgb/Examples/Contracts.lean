@@ -110,14 +110,15 @@ def seen (r : Result NoWallet.RgbInspection) :=
   r.map fun i => i.operations.map fun o => o.transitions.map fun t =>
     (t.inputs.map fun x => (x.opout.index, x.vin, x.assignment),
      t.outputs.map fun x => (x.isConcealed, x.isOurs))
--- the stash resolves both inputs; Alice owns the change, not Bob's concealed seal
+-- the stash resolves both inputs; Alice owns the change, sorted first by its revealed seal, not
+-- Bob's concealed seal
 #guard seen (inspectAs alice5 world2.chain begun.2.tx)
   == .ok [[([(0, some 1, some (.fungible 600)), (1, some 0, some (.fungible 400))],
-      [(true, some false), (false, some true)])]]
+      [(false, some true), (true, some false)])]]
 -- without a wallet the same fascia resolves no input and tells no owner
 #guard seen (NoWallet.inspectFascia (.ok begun.2.tx) "op.fascia" (fasciaFile sendFascia) none
     4096 4 .regtest)
-  == .ok [[([(0, none, none), (1, none, none)], [(true, none), (false, none)])]]
+  == .ok [[([(0, none, none), (1, none, none)], [(false, none), (true, none)])]]
 -- every input must carry the output it spends, and be the wallet's
 #guard (inspectAs alice5 world2.chain begun.2.tx (psbt := some { Psbt.ofTx world2.chain begun.2.tx
     with inputs := [{}, {}] })).map (·.txid)

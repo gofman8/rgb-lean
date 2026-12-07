@@ -80,6 +80,10 @@ def twoChanges : Wallet :=
 #guard (sendChange alice6).map (·.length) == some 1 && sendChange twoChanges == sendChange alice6
 -- the consignment carries genesis and the transfer bundle
 #guard consignment.bundles.length == 1 && consignment.genesis.contractId.d.data != ""
+-- the builder sorts the assignments by seal: Alice's revealed change before Bob's concealed seal
+#guard (consignment.bundles.flatMap (·.bundle.knownTransitions)).map (fun kt =>
+    ((kt.transition.assignments.find? Schemas.osAsset).map (·.seals.map (·.isRevealed))).getD [])
+  == [[true, false]]
 
 /-- Bob checks the consignment and ACKs (out of band). -/
 def bobGot : Wallet × World × List (Nat × RefreshedTransfer) :=

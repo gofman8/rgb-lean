@@ -193,6 +193,12 @@ def TypeOfTransition.transitionType : TypeOfTransition → TransitionType
   | .transferInflation => tsTransferInflation | .transferLink => tsTransferLink
   | .mint => tsMint | .propagate => tsPropagate
 
+/-- The schema name of the transition (`type_name`). -/
+def TypeOfTransition.typeName : TypeOfTransition → String
+  | .inflate => "inflate" | .transfer => "transfer" | .burn => "burn" | .link => "link"
+  | .mint => "mint" | .transferInflation => "transferInflation" | .transferLink => "transferLink"
+  | .propagate => "propagate"
+
 /-- Status of a transfer (`TransferStatus`; DB values in comments). -/
 inductive TransferStatus where
   /-- Outgoing operation saved by a non-dry-run `_begin` (5). -/
