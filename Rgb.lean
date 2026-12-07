@@ -37,6 +37,8 @@ import Rgb.Examples.Validation
 import Rgb.Examples.Schemas
 import Rgb.Ops.Stock
 import Rgb.Examples.Stock
+import Rgb.Ops.Builder
+import Rgb.Examples.Builder
 import Rgb.Lib.SchemaMap
 import Rgb.Lib.Db
 import Rgb.Lib.Wallet

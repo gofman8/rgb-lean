@@ -65,6 +65,7 @@ sealed with (`Lib.ProxyCrypto`, `Lib.Backup`); secrecy is assumed, not modelled.
 | Schemas | `Consensus.Schema`, `Consensus.Occurrences`, `Schemas.Numbers`, `Schemas.Standard` | schema structure, occurrences; NIA, CFA, UDA, IFA, BFA and PFA with their AluVM scripts written out instruction by instruction |
 | VM | `Consensus.Vm` | an interpreter of the RGB opcodes (`svs`, `sas`, `sps`, `ldg`, `ldc`, `ldm`, `vts`, `plc`, ...) and the AluVM base instructions the scripts use; error codes from `a8[0]`; the jump counter that bounds a run; bridge lock claims |
 | Commitments | `Commit.Mpc`, `Commit.Dbc` | multi-protocol commitment trees, proofs and the merkle blocks witnesses keep; opret and tapret commitments, each in the first `OP_RETURN` or taproot output when that output is of its kind; anchors; SPV proofs, refused through a node that is a transaction |
+| Builders | `Ops.Builder` | contract and transition builders: state named by its schema field, the strict-types check of global and metadata values, the state kind of each owned type, full inputs, values and types refused, assignments sorted by seal, the genesis validated on issue, the panics of a name or type the schema lacks |
 | Validation | `Consensus.Validation`, `Consensus.Resolver` | both validation phases with every failure and warning (those that never arise are marked); witness resolvers |
 | Standard types | `Stl.Types`, `Stl.Value` | ticker, name, details, precision, terms, token data, EVM and bridge types, with their bounds, strict-encoded sizes and the errors of building them from text; what the strict-types check of consensus accepts and what rgb-lib's StrictDecode reads (ASCII control characters too) |
 | Containers and stash | `Ops.State`, `Ops.Consignment`, `Ops.Psbt`, `Ops.Witness`, `Ops.Stock` | consignments, fascia; RGB data in a PSBT (transitions, consumer maps, opret host) and its commit; the stash: import, acceptance with merge-revealed copies, composition with retrieved SPV proofs, visibility, reorg (in)validation |
@@ -82,10 +83,10 @@ that the model does not check (see Model simplifications).
 
 | Bound | Value | Where |
 |---|---|---|
-| inputs of a transition, assignments of a type, bundle input map, known transitions | 1 to 65 535 | `Consensus.Operation`, `Consensus.Bundle` (stated) |
-| global state types / metadata types of an operation | at most 255 | `Consensus.Operation` (stated) |
+| inputs of a transition, assignments of a type, bundle input map, known transitions | 1 to 65 535 | `Consensus.Operation`, `Consensus.Bundle` (stated); the builders refuse more (`Ops.Builder`) |
+| global state types / metadata types of an operation | at most 255 | `Consensus.Operation` (stated); the builders refuse more (`Ops.Builder`) |
 | values of a global type in one operation | 1 to 65 535 (stated); the schema's occurrences and maximum may allow fewer | `Consensus.Operation`, `Consensus.Validation` |
-| a structured value, a metadata value | at most 65 535 bytes, strict-encoded | `Consensus.Operation`, `Stl.Value` |
+| a structured value, a metadata value | at most 65 535 bytes, strict-encoded | `Consensus.Operation`, `Stl.Value`, `Ops.Builder` |
 | issuer identity | 1 to 4 096 printable ASCII chars | `Consensus.Operation` (stated) |
 | fungible amounts | `u64`, every output at least 1 | `Consensus.Vm` |
 | jumps of a validation routine | at most 65 535 | `Consensus.Vm` |
@@ -132,6 +133,8 @@ that the model does not check (see Model simplifications).
   composition retrieves; bundles of one height and the order a composition reveals
   the transitions of one bundle in; revalidation from an accepted consignment's
   operations and from a witness valid again; fascia bundles out of order; contract state.
+- `Builder`: the crate's tests (65 535 inputs, repeated seals); the NIA genesis and transfer of
+  `Validation` built by name; every refusal in the builders' order, the panics, the stock entry points.
 - `Wallet`, `Transfer`, `Operations2`: two rgb-lib wallets: setup, issuance,
   blind and witness receives, sends, donations, out-of-band exchange, refresh,
   settlement, balances, inflate, burn, link, their begin and end and their
@@ -275,6 +278,8 @@ that the model does not check (see Model simplifications).
   the PSBT as it was, where rgb-psbt-utils keeps the MPC messages it set on the host and,
   after an `OpretProhibited` refusal, the MPC entropy, commitment and proof it put on the
   first `OP_RETURN` output, so a later commit of that PSBT is refused as finalized.
+- A builder call that panics (a name or type number the schema lacks, a transition completed
+  without inputs) returns `BuilderFailure.panic` with the panic message.
 - A consignment is composed from the requested operations in the order given, where
   rgb-ops takes them from a hash set.
 - A received witness counts as a donation when it is already on chain.
