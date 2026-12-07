@@ -84,6 +84,12 @@ def failBatch (w : Wallet) (now bi : Nat) : Wallet :=
       reserved := db.reserved.filter (·.forColored != some bi)
       txos := db.txos.map unflag } }
 
+/-- `fail_batch_transfer` as a step: a multisig cosigner registers the failure on its hub first
+(`set_hub_fail_status`), then `failBatch`. -/
+def failBatchN (w : Wallet) (bi : Nat) : Net Wallet := do
+  w.setHubFailStatus bi
+  return w.failBatch (← Net.now) bi
+
 /-- Set a batch's status. -/
 def setStatus (w : Wallet) (bi : Nat) (st : TransferStatus) (now : Nat) : Wallet :=
   { w with db := w.db.updateBatch bi fun b => { b with status := st, updatedAt := now } }
@@ -270,7 +276,7 @@ def failExpiredMint (w : Wallet) (b : DbBatchTransfer) : Net (Wallet × Bool) :=
   let some op := w.pending.find? (·.txid == t) | throw (.unknownTransfer (toString t))
   let m ← Net.ofResult (w.sentMint op)
   match Evm.checkMintLock world.evmNet w.evmRpcUrls m with
-  | .error (.mintLockExpired ..) => return (w.failBatch world.now b.idx, true)
+  | .error (.mintLockExpired ..) => return (← w.failBatchN b.idx, true)
   | .ok _ | .error (.mintLockNotFound _) => return (w, false)
   | .error e => throw e
 
@@ -346,12 +352,14 @@ def releaseOnCommit (w : Wallet) (url tid : String) (recipient : SecretKey) (del
 
 /-- `release_handled_transfer`: once a downloaded transfer is ACKed or refused, its recipient
 proxy may drop its data, once the changes are saved; a refused transfer to a reusable invoice is
-deleted, freeing its slot. -/
+deleted, freeing its slot. A multisig wallet leaves the data to the other cosigners. -/
 def releaseHandled (w : Wallet) (tr : DbTransfer) (d : ProxyReceiveData) (recipient : SecretKey)
     (st : Option TransferStatus) : Wallet :=
   match st with
   | none => w
-  | some s => w.releaseOnCommit d.proxyUrl d.transferId recipient (tr.invoiceIdx.isSome && s == .failed)
+  | some s =>
+    if !w.releasesReceivedData then w
+    else w.releaseOnCommit d.proxyUrl d.transferId recipient (tr.invoiceIdx.isSome && s == .failed)
 
 /-- The commit of an operation's changes: the releases it queued run (`on_commit`). -/
 def runReleases (w : Wallet) : Net Wallet := do
@@ -411,6 +419,11 @@ def ackConsignment (w : Wallet) (b : DbBatchTransfer) (tr : DbTransfer) (mode : 
       let g ← ProxyClient.senderRetentionGrace d.senderProxy
       if g < minSenderRetentionGraceSecs then return ← w.refuseConsignment b tr mode
       grace := some g
+  -- a multisig wallet's acceptance, registered on its hub or the registered decision
+  match ← w.hubAcceptStatus b.idx with
+  | some true => pure ()
+  | some false => return (← w.failBatchN b.idx, some .failed)
+  | none => return (w, none)
   -- `record_own_ack`, once the ACK is accepted or not needed
   let acked := { w with db := w.db.updateTransfer tr.idx fun t => { t with ack := some true } }
   match mode with
@@ -427,7 +440,7 @@ def ackConsignment (w : Wallet) (b : DbBatchTransfer) (tr : DbTransfer) (mode : 
       let some tx := donation | throw .operationNotFound
       broadcastTx w tx
       return (acked.setStatus b.idx .waitingConfirmations now, some .waitingConfirmations)
-    | .error (.proxyCannotChange _) => return (w.failBatch now b.idx, some .failed)
+    | .error (.proxyCannotChange _) => return (← w.failBatchN b.idx, some .failed)
     | .error e => throw e
     | .ok res =>
       let mut w := acked
@@ -898,7 +911,7 @@ def waitSafeHeight (w : Wallet) (b : DbBatchTransfer) : Net (Wallet × Option Tr
   if b.isLegacy then
     if ((← Net.ofResult (w.indexerView world)).txConfirmations txid).isSome then
       return (w.setStatus b.idx .waitingConfirmations world.now, some .waitingConfirmations)
-    return (w.failBatch world.now b.idx, some .failed)
+    return (← w.failBatchN b.idx, some .failed)
   let some rc := w.inbox.find? (·.batchIdx == b.idx) | return (w, none)
   let unsafeTxids := (rc.status.warnings.flatMap fun wn => match wn with
     | .unsafeHistory l => l.flatMap (·.2)
@@ -941,7 +954,7 @@ def waitConfirmations (w : Wallet) (b : DbBatchTransfer) (skipSync : Bool := fal
   let now := world.now
   let conf := (← Net.ofResult (w.indexerView world)).txConfirmations txid
   if b.incoming && b.broadcastDeadline.isSome && conf.getD 0 == 0 then
-    if b.confirmationDeadlinePassed now then return (w.failBatch now b.idx, some .failed)
+    if b.confirmationDeadlinePassed now then return (← w.failBatchN b.idx, some .failed)
     if conf.isNone && b.broadcastDeadline.any (now ≤ ·) then
       if let some (_, tr) := w.db.incomingTransfer? b.idx then
         if let some tx := (← w.files).releasedTxs.lookup tr.idx then
@@ -989,21 +1002,23 @@ def waitBroadcast (w : Wallet) (b : DbBatchTransfer) : Net (Wallet × Option Tra
   let now ← Net.now
   let some (_, tr) := w.db.incomingTransfer? b.idx | throw (.internal "missing transfer")
   if b.isLegacy then
-    return if b.isExpired now then (w.failBatch now b.idx, some .failed) else (w, none)
+    if b.isExpired now then return (← w.failBatchN b.idx, some .failed)
+    return (w, none)
   if w.isMint b then
     if ← Net.ofResult (w.receivedMintTxInputsSpentElsewhere b (w.indexerView (← get))) then
-      return (w.failBatch now b.idx, some .failed)
+      return (← w.failBatchN b.idx, some .failed)
     return (w, none)
   let some url := w.db.senderProxyOf? tr.idx | return (w, none)
   let some ch := tr.consignmentHash | throw (.internal "missing consignment hash")
   let recipient : SecretKey := ⟨b.operationSecretKey.getD ""⟩
   let some tid := tr.proxyTransferId | throw (.internal "missing transfer ID")
-  let failIfPast : Wallet × Option TransferStatus :=
-    if b.confirmationDeadlinePassed now then (w.failBatch now b.idx, some .failed) else (w, none)
+  let failIfPast : Net (Wallet × Option TransferStatus) :=
+    if b.confirmationDeadlinePassed now then do return (← w.failBatchN b.idx, some .failed)
+    else pure (w, none)
   match ← Net.attempt (ProxyClient.signAndPostAck url tid true ch recipient) with
-  | .error .operationExpired => return (w.failBatch now b.idx, some .failed)
-  | .error .operationNotFound => return failIfPast
-  | .error e => if failIfPast.2.isSome then return failIfPast else throw e
+  | .error .operationExpired => return (← w.failBatchN b.idx, some .failed)
+  | .error .operationNotFound => failIfPast
+  | .error e => if b.confirmationDeadlinePassed now then failIfPast else throw e
   | .ok res =>
     let mut w := w
     let mut deadlineChanged := false
@@ -1016,7 +1031,7 @@ def waitBroadcast (w : Wallet) (b : DbBatchTransfer) : Net (Wallet × Option Tra
     | some blob, some hash, some senderPk =>
       let w2 ← w.broadcastReceivedTx tr blob hash senderPk recipient
       return (w2.setStatus b.idx .waitingConfirmations now, some .waitingConfirmations)
-    | _, _, _ => return if deadlineChanged then (w, none) else failIfPast
+    | _, _, _ => if deadlineChanged then return (w, none) else failIfPast
 
 /-! ## Sending -/
 
@@ -1044,24 +1059,34 @@ def settleUntrustedBatch (w : Wallet) (b : DbBatchTransfer) (waiting : Error) :
   if let some (w', st) ← w.completeBatchIfTxOnChain b then return (w', some st)
   let now ← Net.now
   if !b.broadcastDeadlinePassed now then throw waiting
-  return (w.failBatch now b.idx, some .failed)
+  return (← w.failBatchN b.idx, some .failed)
 
 /-- Complete an outgoing batch once every recipient ACKed (`try_complete_batch`):
 a NACK fails it; an expired unreleased batch fails. A batch whose transaction was released to the
 recipients is broadcast while no invoice has expired; past that it completes only if its
-transaction is on chain, and fails once one of its inputs is spent elsewhere. -/
+transaction is on chain, and fails once one of its inputs is spent elsewhere. A multisig wallet
+broadcasts once its hub holds its acceptance (`hubAcceptStatus`). -/
 def tryCompleteBatch (w : Wallet) (b : DbBatchTransfer) : Net (Wallet × Option TransferStatus) := do
   let now ← Net.now
   let trs := (w.db.transfersOfBatch b.idx).filter (·.recipientId.isSome)
-  if trs.any (·.ack == some false) then return (w.failBatch now b.idx, some .failed)
+  if trs.any (·.ack == some false) then
+    -- a cosigner's failure refused by the hub: another cosigner registered an acceptance
+    match ← Net.attempt (w.failBatchN b.idx) with
+    | .ok w' => return (w', some .failed)
+    | .error .multisigTransferStatusMismatch => throw (.multisigUnexpectedData
+      "hub reports accepted=true but recipient sent a NACK")
+    | .error e => throw e
   if !trs.all (·.ack == some true) then return (w, none)
   let released := trs.all (·.ackSignature.isSome)
-  if !released && b.isExpired now then return (w.failBatch now b.idx, some .failed)
+  if !released && b.isExpired now then return (← w.failBatchN b.idx, some .failed)
   if released && trs.any (·.invoiceExpiration.any (· ≤ now + proxyClockSkewMarginSecs)) then
     if let some (w', st) ← w.completeBatchIfTxOnChain b then return (w', some st)
-    if w.txInputsSpentElsewhere b then return (w.failBatch now b.idx, some .failed)
+    if w.txInputsSpentElsewhere b then return (← w.failBatchN b.idx, some .failed)
     return (w, none)
-  return (← w.broadcastOp b.idx, some .waitingConfirmations)
+  match ← w.hubAcceptStatus b.idx with
+  | some true => return (← w.broadcastOp b.idx, some .waitingConfirmations)
+  | some false => return (← w.failBatchN b.idx, some .failed)
+  | none => return (w, none)
 
 /-- `wait_ack`: read the answers of the proxy recipients on the sender proxy (`ack.get`), keep
 each ACK or NACK whose signature the recipient's key verifies, then try to complete the batch. A
@@ -1137,7 +1162,9 @@ def refreshTransfer (w : Wallet) (b : DbBatchTransfer) (filter : List RefreshFil
     if !(requested.any filter.contains) then return (w, none)
   match b.status with
   | .waitingCounterparty =>
-    if b.isLegacy then return (w.failBatch (← Net.now) b.idx, some .failed)
+    if b.isLegacy then return (← w.failBatchN b.idx, some .failed)
+    -- a failure another cosigner registered on the hub
+    if ← w.hubFailStatus b.idx then return (← w.failBatchN b.idx, some .failed)
     if b.incoming then w.waitConsignment b else w.waitAck b
   | .waitingSafeHeight => w.waitSafeHeight b
   | .waitingBroadcast =>
@@ -1154,7 +1181,7 @@ def refreshTransfer (w : Wallet) (b : DbBatchTransfer) (filter : List RefreshFil
 its own, a copy of the first one with the transfer id, using the proxy it was found on. -/
 def addInvoiceTransfer (w : Wallet) (first : DbTransfer) (firstBatch : DbBatchTransfer)
     (inv : DbInvoice) (url tid : String) (now : Nat) : Wallet × DbTransfer := Id.run do
-  let (bi, db) := w.db.fresh
+  let (bi, db) := w.db.freshBatch
   let (ati, db) := db.fresh
   let (ti, db) := db.fresh
   let batch : DbBatchTransfer :=
@@ -1367,7 +1394,7 @@ def tryFailBatchTransfer (w : Wallet) (b : DbBatchTransfer) (revokeReleased : Bo
         return (w, .denied)
   if b.incoming && b.status == .waitingCounterparty && !(← w.blindReceiveMayBeFailed b) then
     return (w, .denied)
-  return (w.failBatch now b.idx, .failed)
+  return (← w.failBatchN b.idx, .failed)
 
 /-- `fail_transfers_impl`: the wallet after it, whether a transfer changed, and whether the
 requested transfer could not be failed. A mint expires by its lock, not by a timestamp: a sent

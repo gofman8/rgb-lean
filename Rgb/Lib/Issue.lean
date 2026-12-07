@@ -158,7 +158,7 @@ transfer. -/
 def finalizeIssuance (w : Wallet) (now : Nat) (g : Genesis)
     (allocs : List (DbTxo × Assignment)) (data : AssetData) : Result (Wallet × DbAsset) := do
   let (asset, db) := w.db.addAsset data
-  let (bi, db) := db.fresh
+  let (bi, db) := db.freshBatch
   let (ati, db) := db.fresh
   let (ti, db) := db.fresh
   let batch : DbBatchTransfer :=

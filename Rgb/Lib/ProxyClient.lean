@@ -19,36 +19,6 @@ namespace Rgb.Lib
 
 open ProxyCrypto Proxy
 
-/-- A wallet step that talks to the proxies and the chain of the world. -/
-abbrev Net := ExceptT Error (StateM World)
-
-namespace Net
-
-/-- A wallet result as a step. -/
-def ofResult {α : Type} : Result α → Net α
-  | .ok a => pure a
-  | .error e => throw e
-
-/-- The step's result, as a value. -/
-def attempt {α : Type} (x : Net α) : Net (Result α) :=
-  tryCatch (Except.ok <$> x) fun e => pure (.error e)
-
-/-- Run a step on a world: its result and the world after it. -/
-def exec {α : Type} (x : Net α) (world : World) : Result α × World :=
-  Id.run (StateT.run (ExceptT.run x) world)
-
-/-- The wallet's clock. -/
-def now : Net Nat := do return (← get).now
-
-/-- A step on the world's file system: what it writes stays when it fails. -/
-def ofFs {α : Type} (x : Backup.FsM α) : Net α := do
-  let world ← get
-  let (r, fs) := x.exec world.fs
-  set { world with fs := fs }
-  Net.ofResult r
-
-end Net
-
 namespace ProxyClient
 
 /-- The transport error of a call to a URL nothing answers at (`Error::Proxy` with the HTTP

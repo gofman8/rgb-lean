@@ -245,7 +245,10 @@ def migrationNames : List String :=
    "m20261125_130000_transfer_recipient_id_index", "m20261126_120000_add_receive_amount_policy"]
 
 structure Db where
+  /-- The index of the next row of a table that numbers its rows with the others. -/
   next : Nat := 1
+  /-- The index of the next batch transfer: the table numbers its own rows (`pk_auto`). -/
+  nextBatch : Nat := 1
   txos : List DbTxo := []
   batchTransfers : List DbBatchTransfer := []
   assetTransfers : List DbAssetTransfer := []
@@ -272,6 +275,9 @@ namespace Db
 
 /-- A fresh row index. -/
 def fresh (d : Db) : Nat × Db := (d.next, { d with next := d.next + 1 })
+
+/-- A fresh batch transfer index. -/
+def freshBatch (d : Db) : Nat × Db := (d.nextBatch, { d with nextBatch := d.nextBatch + 1 })
 
 def txo? (d : Db) (o : Outpoint) : Option DbTxo := d.txos.find? (·.outpoint == o)
 def txoByIdx? (d : Db) (i : Nat) : Option DbTxo := d.txos.find? (·.idx == i)

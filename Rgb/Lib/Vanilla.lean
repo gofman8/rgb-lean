@@ -164,13 +164,14 @@ def buildTx (inputs : List (Outpoint × Nat)) (outputs : List TxOut) (change : S
 /-- Vanilla change address: #0 with vanilla reuse, else the next one. -/
 def vanillaChange (w : Wallet) : Script × Wallet := w.vanillaAddress
 
-/-- `create_utxos_begin`: online and the fee rate, then a vanilla fast sync unless skipped, how many
-colored outputs to make and the PSBT of the unsigned transaction spending BDK's selectable vanilla
+/-- `create_utxos_begin_impl`: the fee rate, then a vanilla fast sync unless skipped, how many
+colored outputs to make (each address taken, from the hub for a multisig wallet, before the
+transaction is built) and the PSBT of the unsigned transaction spending BDK's selectable vanilla
 outputs; unless a dry run, its inputs are reserved and a backup becomes required. -/
-def createUtxosBegin (w : Wallet) (world : World) (o : Online) (upTo : Bool)
-    (num : Option Nat := none) (size : Option Nat := none) (feeRate : Nat)
-    (dryRun : Bool := false) (skipSync : Bool := false) : Result (Wallet × Psbt) := do
-  w.checkOnline o
+def createUtxosBeginImpl (w : Wallet) (upTo : Bool) (num : Option Nat := none)
+    (size : Option Nat := none) (feeRate : Nat) (dryRun : Bool := false)
+    (skipSync : Bool := false) : Net (Wallet × Psbt) := do
+  let world ← get
   checkFeeRate feeRate
   let w ← if skipSync then pure w else w.fastSyncVanilla world
   let mut n := num.getD utxoNum
@@ -186,7 +187,7 @@ def createUtxosBegin (w : Wallet) (world : World) (o : Online) (upTo : Bool)
   let mut w := w
   let mut addrs : List Script := []
   for _ in List.range k do
-    let (a, w') := w.coloredOutputAddress
+    let (a, w') ← w.coloredOutputAddressN
     addrs := addrs ++ [a]
     w := w'
   let (chg, w1) := w.vanillaChange
@@ -205,6 +206,13 @@ def createUtxosBegin (w : Wallet) (world : World) (o : Online) (upTo : Bool)
     w := { w with db := ← w.db.reserveVanilla tx .createUtxos }
     w := w.updateBackupInfo world.now
   return (w, w.psbtOf tx)
+
+/-- `create_utxos_begin`: online, then `createUtxosBeginImpl`. -/
+def createUtxosBegin (w : Wallet) (world : World) (o : Online) (upTo : Bool)
+    (num : Option Nat := none) (size : Option Nat := none) (feeRate : Nat)
+    (dryRun : Bool := false) (skipSync : Bool := false) : Result (Wallet × Psbt) := do
+  w.checkOnline o
+  ((w.createUtxosBeginImpl upTo num size feeRate dryRun skipSync).exec world).1
 
 /-- `check_vanilla_end`: the transaction of an RGB operation (it has a transfer directory) or of a
 vanilla row of another type is refused. -/

@@ -47,7 +47,8 @@ def u64AsI64 (n : Nat) : Int :=
 
 /-- Recipient checks (`parse_recipient`), in order. A proxy recipient's witness seal is blinded
 with the blinding the operation key and the recipient's key derive; an out-of-band one takes the
-given blinding or a fresh one. A mint recipient has no expiration: a mint expires by its lock. -/
+given blinding or a fresh one; a multisig wallet refuses one. A mint recipient has no expiration:
+a mint expires by its lock. -/
 def parseRecipient (w : Wallet) (now : Nat) (schema : AssetSchema) (r : Recipient) (vout i : Nat)
     (opKey : ProxyCrypto.SecretKey) (mint : Bool := false) : Result LocalRecipient := do
   if !schema.supportsAssignment r.assignment then throw .invalidAssignment
@@ -55,7 +56,10 @@ def parseRecipient (w : Wallet) (now : Nat) (schema : AssetSchema) (r : Recipien
   let (net, b) ← Beneficiary.parse r.recipientId
   if net != w.chainNet then throw .invalidRecipientNetwork
   let (endpoints, publicKey, invoiceExpiration) ← (do
-    if r.transportEndpoints.isEmpty then pure ([], none, none) else
+    if r.transportEndpoints.isEmpty then
+      -- a multisig wallet exchanges no consignment out of band
+      if !w.supportsOutOfBand then throw .unsupportedTransportType
+      pure ([], none, none) else
     checkTransportEndpoints w.maxTransportEndpoints r.transportEndpoints
     let urls ← proxyUrls r.transportEndpoints
     let some pkHex := r.publicKey | throw (.invalidPubkey "missing recipient public key")
@@ -650,7 +654,7 @@ once the consignments exist. -/
 def saveTransfers (w : Wallet) (op : PendingOp) (status : TransferStatus)
     (hashes : List (String × String) := []) : Wallet := Id.run do
   let tx := op.tx
-  let (bi, db) := w.db.fresh
+  let (bi, db) := w.db.freshBatch
   let batch : DbBatchTransfer :=
     { idx := bi, txid := some tx.txid, status, createdAt := op.createdAt
       updatedAt := op.createdAt, expiration := op.expiration
@@ -837,11 +841,13 @@ def rejectRetries (w : Wallet) : Nat := w.stock.allocs.length + 1
 
 /-- Prepare a send (`send_begin_impl`): checks, selection, transaction and coloring; the rows
 are saved unless a dry run. `recipientMap` maps asset ids to their recipients. The proxies it asks
-(`server.info`, `invoice.check`) do not change, so no world is returned. -/
-def sendBeginImpl (w : Wallet) (world : World) (recipientMap : List (String × List Recipient))
+(`server.info`, `invoice.check`) do not change; a multisig wallet's change addresses come from its
+hub, one per transaction tried. -/
+def sendBeginImpl (w : Wallet) (recipientMap : List (String × List Recipient))
     (donation : Bool) (feeRate : Nat) (minConfirmations : Nat) (expiration : Nat)
     (senderEndpoint : Option String := none) (dryRun : Bool := false) :
-    Result (Wallet × PendingOp) := do
+    Net (Wallet × PendingOp) := do
+  let world ← get
   let now := world.now
   if recipientMap.isEmpty || recipientMap.any (·.2.isEmpty) then throw .invalidRecipientMap
   checkOperationExpiration now expiration
@@ -910,7 +916,7 @@ def sendBeginImpl (w : Wallet) (world : World) (recipientMap : List (String × L
     let witnessOuts := (locals.flatMap (·.2)).filterMap fun lr => match lr.beneficiary with
       | .witnessVout s => some (⟨lr.amountSat.toUInt64, s⟩ : TxOut)
       | _ => none
-    let (changeScript, w') := w.coloredOutputAddress
+    let (changeScript, w') ← w.coloredOutputAddressN
     w := w'
     let (tx0, _) ←
       w.buildColoredTx selected (⟨0, .opReturn none⟩ :: witnessOuts) changeScript feeRate
@@ -919,8 +925,8 @@ def sendBeginImpl (w : Wallet) (world : World) (recipientMap : List (String × L
       if tx0.outputs.length > 1 + witnessOuts.length then some (1 + witnessOuts.length) else none
     let colored ← w.colorOperation now tx0 changeVout? .transfer plans rejected
     let committed := colored.bundles.map fun (c, ts) => (c, TransitionBundle.ofTransitions ts)
-    let fascia ←
-      (commitBundles tx0 committed now.toUInt64).mapError fun e => .internal (reprStr e)
+    let fascia ← Net.ofResult
+      ((commitBundles tx0 committed now.toUInt64).mapError fun e => .internal (reprStr e))
     let (found, lists') ← w.rejectedInputs world .transfer fascia plans colored lists
     lists := lists'
     match found with
@@ -965,8 +971,8 @@ def sendBegin (w : Wallet) (world : World) (o : Online)
     (minConfirmations : Nat) (expiration : Nat) (senderEndpoint : Option String := none)
     (dryRun : Bool := false) : Result (Wallet × SendBeginResult) := do
   w.checkOnline o
-  let (w, op) ← w.sendBeginImpl world recipientMap donation feeRate minConfirmations expiration
-    senderEndpoint dryRun
+  let (w, op) ← ((w.sendBeginImpl recipientMap donation feeRate minConfirmations expiration
+    senderEndpoint dryRun).exec world).1
   let w := if dryRun then w else w.updateBackupInfo world.now
   return (w, { psbt := w.psbtOf op.tx, batchTransferIdx := w.savedBatch? op dryRun
                details := { fasciaPath := w.fasciaPath op.txid, minConfirmations
@@ -1177,8 +1183,8 @@ def send (w : Wallet) (world : World) (o : Online) (recipientMap : List (String 
     (senderEndpoint : Option String := none) : Result (Wallet × World × OperationResult) := do
   if w.keys.watchOnly then throw .watchOnly
   w.checkOnline o
-  let (w, op) ← w.sendBeginImpl world recipientMap donation feeRate minConfirmations expiration
-    senderEndpoint (dryRun := true)
+  let (w, op) ← ((w.sendBeginImpl recipientMap donation feeRate minConfirmations expiration
+    senderEndpoint (dryRun := true)).exec world).1
   let p ← w.signAll (w.psbtOf op.tx)
   let (r, world') := (w.sendEndStep p).exec world
   let (w, res) ← r

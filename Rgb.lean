@@ -52,7 +52,10 @@ import Rgb.Lib.SchemaMap
 import Rgb.Lib.Db
 import Rgb.Lib.Indexer
 import Rgb.Lib.Bdk
+import Rgb.Lib.TransferData
+import Rgb.Lib.Hub
 import Rgb.Lib.Wallet
+import Rgb.Lib.HubClient
 import Rgb.Lib.Signing
 import Rgb.Lib.Sync
 import Rgb.Lib.Assets

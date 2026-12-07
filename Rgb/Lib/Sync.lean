@@ -1,4 +1,4 @@
-import Rgb.Lib.Wallet
+import Rgb.Lib.HubClient
 
 /-!
 # Bitcoin sync
@@ -256,13 +256,18 @@ def syncBdkAndDbTxos (w : Wallet) (world : World) (opts : SyncOptions) (includeS
     return w.updateDbColoredTxosFromBdk includeSpent watched
   | .vanilla _ => return w.syncBdk c world.now opts []
 
+/-- `sync_wallet`: a multisig wallet reveals the indices its hub handed out first. -/
+def syncWallet (w : Wallet) (world : World) (opts : SyncOptions) (includeSpent : Bool := false) :
+    Result Wallet := do
+  (← w.revealHubIndices world).syncBdkAndDbTxos world opts includeSpent
+
 /-- A colored fast sync. -/
 def fastSyncColored (w : Wallet) (world : World) : Result Wallet :=
-  w.syncBdkAndDbTxos world ⟨.colored, .fastSync⟩ false
+  w.syncWallet world ⟨.colored, .fastSync⟩
 
 /-- A vanilla fast sync with the session's lookback. -/
 def fastSyncVanilla (w : Wallet) (world : World) : Result Wallet :=
-  w.syncBdkAndDbTxos world ⟨.vanilla w.vanillaSyncLookback, .fastSync⟩ false
+  w.syncWallet world ⟨.vanilla w.vanillaSyncLookback, .fastSync⟩
 
 /-- `sync`: the wallet must be online with `o`. -/
 def sync (w : Wallet) (world : World) (o : Online) (opts : SyncOptions) : Result Wallet := do

@@ -148,10 +148,25 @@ theorem reconcilePendingWitness_noop (w : Wallet) (now : Nat) (hs : w.db.pending
     (ht : w.db.txos.filter (·.pendingWitness) = []) : w.reconcilePendingWitness now = (w, []) := by
   simp [Wallet.reconcilePendingWitness, hs, ht]
 
+/-- Revealing the indices a hub handed out keeps the database. -/
+theorem revealHubIndices_db (w w' : Wallet) (world : World)
+    (h : w.revealHubIndices world = .ok w') : w'.db = w.db := by
+  unfold Wallet.revealHubIndices at h
+  split at h
+  · injection h with h; subst h; rfl
+  · simp only [bind, Except.bind] at h
+    split at h
+    · cases h
+    · injection h with h; subst h; rfl
+
 /-- A vanilla fast sync keeps the database. -/
 theorem fastSyncVanilla_db (w w' : Wallet) (world : World) (h : w.fastSyncVanilla world = .ok w') :
-    w'.db = w.db :=
-  syncBdkAndDbTxos_vanilla_db w w' world _ _ _ h
+    w'.db = w.db := by
+  simp only [Wallet.fastSyncVanilla, Wallet.syncWallet, bind, Except.bind] at h
+  split at h
+  · cases h
+  · rename_i v hv
+    rw [syncBdkAndDbTxos_vanilla_db _ _ world _ _ _ h, revealHubIndices_db _ _ _ hv]
 
 /-- With no vanilla script revealed, a vanilla fast sync queries no script of its own. -/
 theorem fastSyncVanillaSpks_unrevealed (w : Wallet) (l : Nat) (h : w.vanillaNext = 0) :

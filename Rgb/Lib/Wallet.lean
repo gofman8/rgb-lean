@@ -3,10 +3,11 @@ import Rgb.Lib.Bdk
 import Rgb.Lib.Evm
 import Rgb.Lib.Indexer
 import Rgb.Lib.Keys
-import Rgb.Lib.MultisigKeys
+import Rgb.Lib.Hub
 import Rgb.Lib.SchemaMap
 import Rgb.Lib.Proxy
 import Rgb.Lib.Recipient
+import Rgb.Lib.TransferData
 import Rgb.Invoice.Invoice
 import Rgb.Ops.Stock
 import Rgb.Bitcoin.Psbt
@@ -65,65 +66,6 @@ structure Online where
   id : Nat
   deriving DecidableEq, Repr, Inhabited
 
-/-- The main transition of an operation (`MainTransition`). -/
-inductive MainTransition where
-  | transfer
-  | inflate
-  /-- Burn `amount`, with an optional reason. -/
-  | burn (amount : Nat) (reason : Option Bytes)
-  | link (linkedTo : String)
-  /-- A mint whose lock has to be included before bridge block `beforeBlock`. -/
-  | mint (beforeBlock : Nat)
-  deriving DecidableEq, Repr, Inhabited
-
-/-- The kind the operation's asset transfers record (`transition_type`). -/
-def MainTransition.kind : MainTransition → TypeOfTransition
-  | .transfer => .transfer
-  | .inflate => .inflate
-  | .burn .. => .burn
-  | .link _ => .link
-  | .mint _ => .mint
-
-/-- An outgoing operation prepared by a `_begin` (the `transfers/<txid>` directory with its
-`transfer_data.txt`). -/
-structure PendingOp where
-  txid : Txid
-  /-- The unsigned witness transaction (`unsigned.psbt`). -/
-  tx : Tx
-  /-- The signed one a send's end writes (`signed.tx`). -/
-  signedTx : Option Tx := none
-  /-- Present for RGB operations. -/
-  fascia : Option Fascia := none
-  main : MainTransition := .transfer
-  donation : Bool := false
-  minConfirmations : Nat := 1
-  expiration : Option Nat := none
-  /-- Consignment per asset, written at `_end`. -/
-  consignments : List (String × Consignment) := []
-  /-- Recipients per asset, in asset id order: one entry per asset of the operation. -/
-  recipients : List (String × List LocalRecipient) := []
-  /-- Where proxy recipients post their ACK (`rpc://` text, as given). -/
-  senderTransportEndpoint : Option String := none
-  /-- Seed of the operation key; none for an operation with no counterparty. -/
-  operationSecretKey : Option String := none
-  createdAt : Nat := 0
-  /-- Allocations each asset's transitions spend, by outpoint (`assignments_spent`). -/
-  spent : List (String × Outpoint × Assignment) := []
-  /-- Each asset's change by destination, `none` the bitcoin change (`change_destinations`). -/
-  changes : List (String × Assignment × Option Outpoint) := []
-  /-- Allocations moved along by transitions of their own, from and to (`extra_allocations`). -/
-  extra : List (String × Outpoint × Assignment × Option Outpoint) := []
-  /-- The bitcoin change output: its vout and sats (`btc_change`). -/
-  btcChange : Option (Nat × Nat) := none
-  deriving Repr, Inhabited
-
-/-- The kind of the operation's main transition. -/
-def PendingOp.kind (op : PendingOp) : TypeOfTransition := op.main.kind
-
-/-- The entropy of the operation's MPC commitment (`InfoBatchTransfer.entropy`). -/
-def PendingOp.entropy (op : PendingOp) : UInt64 :=
-  (op.fascia.bind (·.sealWitness.mpcBlock.entropy)).getD 0
-
 /-- A consignment received for a pending receive, validated (`rcv_compose.valid.rgb`). -/
 structure Received where
   batchIdx : Nat
@@ -181,6 +123,14 @@ end WalletKeys
 
 instance : Coe SinglesigKeys WalletKeys := ⟨.singlesig⟩
 
+/-- A multisig wallet's session with its hub (`MultisigHubClient`, `OnlineData.user_role`): the
+hub URL, the user its token names and the role the hub gave. -/
+structure HubSession where
+  url : String
+  user : Multisig.HubUser
+  role : Multisig.UserRole
+  deriving DecidableEq, Repr, Inhabited
+
 structure Wallet where
   data : WalletData
   keys : WalletKeys
@@ -221,6 +171,8 @@ structure Wallet where
   /-- Most transport endpoints of an invoice or a recipient (`max_transport_endpoints`); rgb-lib's
   tests raise it (`mock_max_transport_endpoints`). -/
   maxTransportEndpoints : Nat := Rgb.Lib.maxTransportEndpoints
+  /-- A multisig wallet's hub session, set by its `go_online`. -/
+  hub : Option HubSession := none
   deriving Repr, Inhabited
 
 /-- What wallet operations act on: the chain, the time, the EVM chain behind each RPC URL, the
@@ -247,6 +199,8 @@ structure World where
   clientBuildError : Option String := none
   /-- The indexer answering at each URL, rgb-lib's test Electrum server by default. -/
   indexers : List (String × IndexerServer) := [(defaultIndexerUrl, .electrs .bitcoinRegtest)]
+  /-- The multisig hubs, by their URL. -/
+  hubs : List (String × Multisig.Hub) := []
   deriving Repr, Inhabited
 
 /-- The node answering at each URL: the honest node of its ledger; nothing answers elsewhere. -/
@@ -863,5 +817,35 @@ def transferStatuses (w : Wallet) (assetId : String) : List (Nat × TransferStat
       else none)
 
 end Wallet
+
+/-- A wallet step that talks to the proxies and the chain of the world. -/
+abbrev Net := ExceptT Error (StateM World)
+
+namespace Net
+
+/-- A wallet result as a step. -/
+def ofResult {α : Type} : Result α → Net α
+  | .ok a => pure a
+  | .error e => throw e
+
+/-- The step's result, as a value. -/
+def attempt {α : Type} (x : Net α) : Net (Result α) :=
+  tryCatch (Except.ok <$> x) fun e => pure (.error e)
+
+/-- Run a step on a world: its result and the world after it. -/
+def exec {α : Type} (x : Net α) (world : World) : Result α × World :=
+  Id.run (StateT.run (ExceptT.run x) world)
+
+/-- The wallet's clock. -/
+def now : Net Nat := do return (← get).now
+
+/-- A step on the world's file system: what it writes stays when it fails. -/
+def ofFs {α : Type} (x : Backup.FsM α) : Net α := do
+  let world ← get
+  let (r, fs) := x.exec world.fs
+  set { world with fs := fs }
+  Net.ofResult r
+
+end Net
 
 end Rgb.Lib

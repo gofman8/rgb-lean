@@ -92,18 +92,47 @@ def reserveOnProxies (w : Wallet) (urls : List String) (invoiceId : String) (exp
   set { world with proxies := world.proxies.map fun (u, s) => (u, keep u s) }
   Net.ofResult deadline
 
-/-- Create a receive (`blind_receive` when `witness = false`, else `witness_receive`), checks
-in rgb-lib's order. With transport endpoints the invoice is reserved on its proxies first: a
+/-- What a receive creates before it is stored (`ReceiveDataInternal`). -/
+structure ReceiveDataInternal where
+  assetId : Option String
+  /-- The requested assignment, narrowed by the schema (`detected_assignment`). -/
+  assignment : Assignment
+  policy : ReceiveAmountPolicy
+  invoice : String
+  recipientId : String
+  /-- The proxy URLs of the invoice's endpoints. -/
+  endpoints : List String
+  createdAt : Nat
+  expiration : Nat
+  /-- A blind receive's seal. -/
+  blindSeal : Option GraphSeal
+  recipientType : RecipientTypeFull
+  /-- A witness receive's script. -/
+  script : Option Script
+  operationSecretKey : String
+  recipientPubkey : String
+  encryption : Encryption
+  retentionDeadline : Option Nat
+  quota : Nat
+  invoiceDeadline : Option Nat
+  receiveDir : Option String
+  address : Option String
+  /-- Transfers of earlier witness receives on the address that start sharing their data. -/
+  earlierToShare : List Nat
+  deriving Repr, Inhabited
+
+/-- `create_receive_data` (`blind_receive` when `witness = false`, else `witness_receive`), checks
+in rgb-lib's order; a multisig wallet's new address comes from its hub. With transport endpoints the invoice is reserved on its proxies first: a
 blind receive keeps their retention deadline, and a reusable invoice (`quota > 1`) gets an
 invoice row live until that deadline plus the clock skew margin. A witness receive may reuse an
 address the wallet revealed, unless an earlier witness receive on it used the out-of-band
 exchange. The transfer keeps the receive amount policy, which needs a non-zero amount unless it is
 `whatever`. A receive failing after a proxy took the reservation leaves it there. -/
-def receiveStep (w : Wallet) (witness : Bool) (assetId : Option String)
+def createReceiveData (w : Wallet) (witness : Bool) (assetId : Option String)
     (assignment : Assignment) (expiration : Nat) (endpoints : List String := [])
-    (minConfirmations : Nat := 1) (quota : Nat := 1) (online : Option Online := none)
-    (address : Option String := none) (encryption : Option Encryption := none)
-    (policy : ReceiveAmountPolicy := .whatever) : Net (Wallet × ReceiveData) := do
+    (quota : Nat := 1) (online : Option Online := none) (address : Option String := none)
+    (encryption : Option Encryption := none) (policy : ReceiveAmountPolicy := .whatever) :
+    Net (Wallet × ReceiveDataInternal) := do
   let now ← Net.now
   let encryption := encryption.getD .required
   let outOfBand := endpoints.isEmpty
@@ -123,7 +152,8 @@ def receiveStep (w : Wallet) (witness : Bool) (assetId : Option String)
   | some o => Net.ofResult (w.checkOnline o)
   | none => if !outOfBand then throw .onlineNeeded
   let mut w := w
-  let (beneficiary, recipientType, w') ← Net.ofResult (do
+  let fresh ← if witness && address.isNone then some <$> w.newColoredAddressN else pure none
+  let (beneficiary, recipientType, blindSeal, w') ← Net.ofResult (do
     if witness then
       match address with
       | some text =>
@@ -135,10 +165,10 @@ def receiveStep (w : Wallet) (witness : Bool) (assetId : Option String)
           throw (.cannotReuseAddress "not an address of the wallet's colored keychain")
         if !((List.range w.coloredNext).any fun i => w.coloredScript i == a) then
           throw (.cannotReuseAddress "not revealed yet")
-        pure (Beneficiary.witnessVout a, RecipientTypeFull.witness none, w)
+        pure (Beneficiary.witnessVout a, RecipientTypeFull.witness none, none, w)
       | none =>
-        let (script, w1) := w.newColoredAddress
-        pure (Beneficiary.witnessVout script, RecipientTypeFull.witness none, w1)
+        let (script, w1) := fresh.getD (w.newColoredAddress)
+        pure (Beneficiary.witnessVout script, RecipientTypeFull.witness none, none, w1)
     else
       -- a UTXO holds at most one mint right of an asset: for a receive asking for one, the UTXOs
       -- holding one or with an unpaid invoice requesting one are left out
@@ -149,8 +179,8 @@ def receiveStep (w : Wallet) (witness : Bool) (assetId : Option String)
         | _, _ => []
       let t ← w.getUtxo holders true (some (w.maxUtxoAllocations - quota)) (some now)
       let g := GraphSeal.ofOutpoint t.outpoint (now.toUInt64 * 7919 + t.idx.toUInt64)
-      pure (Beneficiary.blindedSeal g.conceal, RecipientTypeFull.blind t.outpoint,
-        { w with stock := w.stock.storeSecretSeal g }) : Result _)
+      pure (Beneficiary.blindedSeal g.conceal, RecipientTypeFull.blind t.outpoint, some g, w) :
+        Result _)
   w := w'
   -- `beneficiary_from_script_buf` panics for a script without an address payload
   let some ib := beneficiary.toInvoice? | throw (.internal "script without an address payload")
@@ -190,40 +220,73 @@ def receiveStep (w : Wallet) (witness : Bool) (assetId : Option String)
   let receiveDir := if quota > 1 || address.isSome then
       some s!"{normalizeRecipientId recipientId}_{(pk.take 16).toString}"
     else none
-  let (bi, db) := w.db.fresh
-  let (ati, db) := db.fresh
-  let (ii, db) := if invoiceDeadline.isSome then db.fresh else (0, db)
-  let (ti, db) := db.fresh
-  let batch : DbBatchTransfer :=
-    { idx := bi, status := .waitingCounterparty, createdAt := now, updatedAt := now
-      expiration := some expiration, minConfirmations, incoming := true
-      operationSecretKey := some sk.seed, retentionDeadline := if witness then none else deadline }
-  let tr : DbTransfer :=
-    { idx := ti, assetTransferIdx := ati, requestedAssignment := some a
-      recipientType := some recipientType, recipientId := some recipientId
-      invoiceString := some invoice, recipientPubkey := some pk, recipientEncryption := encryption
-      invoiceIdx := invoiceDeadline.map fun _ => ii, receiveDir
-      receiveAmountPolicy := some policy }
-  let invoiceRow := invoiceDeadline.map fun d =>
-    ({ idx := ii, quota, assetId, deadline := d } : DbInvoice)
-  -- the earlier receives keep their data in the directory named after the recipient id
-  let share (t : DbTransfer) : DbTransfer :=
-    if toShare.contains t.idx then { t with receiveDir := some (normalizeRecipientId recipientId) }
-    else t
-  let db := { db with
-    batchTransfers := db.batchTransfers ++ [batch]
-    assetTransfers := db.assetTransfers ++ [⟨ati, true, bi, assetId, none⟩]
-    invoices := db.invoices ++ invoiceRow.toList
-    transfers := db.transfers.map share ++ [tr]
-    endpoints := db.endpoints ++ urls.map (⟨ti, ·, .recipientProxy, false⟩)
-    pendingWitnessScripts := match beneficiary with
-      | .witnessVout s => addScript db.pendingWitnessScripts s
-      | _ => db.pendingWitnessScripts
-    backupInfo := { db.backupInfo with lastOperationTimestamp := now } }
   let address := match beneficiary with
     | .witnessVout s => some (w.addressOf s)
     | _ => none
-  return ({ w with db }, ⟨invoice, recipientId, expiration, bi, pk, address⟩)
+  let script := match beneficiary with
+    | .witnessVout s => some s
+    | _ => none
+  return (w, { assetId, assignment := a, policy, invoice, recipientId, endpoints := urls
+               createdAt := now, expiration, blindSeal, recipientType, script
+               operationSecretKey := sk.seed, recipientPubkey := pk, encryption
+               retentionDeadline := if witness then none else deadline, quota, invoiceDeadline
+               receiveDir, address, earlierToShare := toShare })
+
+/-- `store_receive_transfer`: the batch transfer waiting for its counterparty, its asset transfer,
+the earlier witness receives on the address made to share their data, the invoice row of a
+reusable invoice, the transfer with its requested assignment, recipient and invoice, its proxy
+endpoints, a blind receive's seal in the stash and a witness receive's pending script. Gives the
+batch transfer's index. -/
+def storeReceiveTransfer (w : Wallet) (d : ReceiveDataInternal) (minConfirmations : Nat) :
+    Wallet × Nat := Id.run do
+  let (bi, db) := w.db.freshBatch
+  let (ati, db) := db.fresh
+  let (ii, db) := if d.invoiceDeadline.isSome then db.fresh else (0, db)
+  let (ti, db) := db.fresh
+  let batch : DbBatchTransfer :=
+    { idx := bi, status := .waitingCounterparty, createdAt := d.createdAt
+      updatedAt := d.createdAt, expiration := some d.expiration, minConfirmations
+      incoming := true, operationSecretKey := some d.operationSecretKey
+      retentionDeadline := d.retentionDeadline }
+  let tr : DbTransfer :=
+    { idx := ti, assetTransferIdx := ati, requestedAssignment := some d.assignment
+      recipientType := some d.recipientType, recipientId := some d.recipientId
+      invoiceString := some d.invoice, recipientPubkey := some d.recipientPubkey
+      recipientEncryption := d.encryption, invoiceIdx := d.invoiceDeadline.map fun _ => ii
+      receiveDir := d.receiveDir, receiveAmountPolicy := some d.policy }
+  let invoiceRow := d.invoiceDeadline.map fun dl =>
+    ({ idx := ii, quota := d.quota, assetId := d.assetId, deadline := dl } : DbInvoice)
+  -- the earlier receives keep their data in the directory named after the recipient id
+  let share (t : DbTransfer) : DbTransfer :=
+    if d.earlierToShare.contains t.idx then
+      { t with receiveDir := some (normalizeRecipientId d.recipientId) }
+    else t
+  let db := { db with
+    batchTransfers := db.batchTransfers ++ [batch]
+    assetTransfers := db.assetTransfers ++ [⟨ati, true, bi, d.assetId, none⟩]
+    invoices := db.invoices ++ invoiceRow.toList
+    transfers := db.transfers.map share ++ [tr]
+    endpoints := db.endpoints ++ d.endpoints.map (⟨ti, ·, .recipientProxy, false⟩)
+    pendingWitnessScripts := match d.script with
+      | some s => addScript db.pendingWitnessScripts s
+      | none => db.pendingWitnessScripts }
+  let stock := match d.blindSeal with
+    | some g => w.stock.storeSecretSeal g
+    | none => w.stock
+  return ({ w with db, stock }, bi)
+
+/-- Create a receive (`blind_receive` when `witness = false`, else `witness_receive`):
+`createReceiveData`, then `storeReceiveTransfer`; a backup becomes required. -/
+def receiveStep (w : Wallet) (witness : Bool) (assetId : Option String)
+    (assignment : Assignment) (expiration : Nat) (endpoints : List String := [])
+    (minConfirmations : Nat := 1) (quota : Nat := 1) (online : Option Online := none)
+    (address : Option String := none) (encryption : Option Encryption := none)
+    (policy : ReceiveAmountPolicy := .whatever) : Net (Wallet × ReceiveData) := do
+  let (w, d) ← w.createReceiveData witness assetId assignment expiration endpoints quota online
+    address encryption policy
+  let (w, bi) := w.storeReceiveTransfer d minConfirmations
+  return (w.updateBackupInfo (← Net.now), ⟨d.invoice, d.recipientId, d.expiration, bi,
+    d.recipientPubkey, d.address⟩)
 
 /-- `receiveStep` on a world: the wallet, the world and the receive data; on an error only the
 error (the world it leaves, reservations included, is the step's). -/
