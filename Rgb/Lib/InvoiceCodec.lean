@@ -49,13 +49,15 @@ def AssetSchema.bareSchemaId (a : AssetSchema) : String :=
 def AssetSchema.schemaMnemonic (a : AssetSchema) : String :=
   ((Rgb.Invoice.splitOnce a.schemaIdString "#").map (·.2)).getD ""
 
-/-- `ContractId::from_str`: an optional `rgb:`, dashes dropped, then eight lower-case hex digits
-(the text of a model id); the contract id holds the asset id text (`assetIdContract`). -/
-def contractIdOfText? (s : String) : Option ContractId :=
+/-- `ContractId::from_str`, as the text of the id read: an optional `rgb:`, dashes dropped, then
+eight lower-case hex digits (the text of a model id). -/
+def contractIdText? (s : String) : Option String :=
   let body := if s.startsWith "rgb:" then (s.drop 4).toString else s
   let body := String.ofList (body.toList.filter (· != '-'))
-  if body.length == 8 && body.all Hex.isLowerDigit then some (assetIdContract ("rgb:" ++ body))
-  else none
+  if body.length == 8 && body.all Hex.isLowerDigit then some ("rgb:" ++ body) else none
+
+/-- `ContractId::from_str`: the contract id holds the asset id text (`assetIdContract`). -/
+def contractIdOfText? (s : String) : Option ContractId := (contractIdText? s).map assetIdContract
 
 /-- `SchemaId::from_str`: an optional `rgb:sch:`, the Baid64 text of one of rgb-lib's five
 schemas, then optionally `#` and its mnemonic. -/

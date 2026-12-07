@@ -13,13 +13,15 @@ failure winning:
 
 1. the path exists (`invalidFilePath`);
 2. the offchain TXID, if given, reads as a txid (`invalidTxid`);
-3. the file is a transfer or a contract consignment (`invalidConsignment`);
-4. the offchain TXID is the id of a bundled witness (`offchainTxidNotFound`);
-5. rgb-lib knows the schema (`unknownRgbSchema`);
-6. phase 1 of consensus validation passes (`consignmentValidationFailed`);
-7. the claims the routines pushed (BFA mint locks) are confirmed on the bridge's chain;
-8. phase 2 resolves every witness, the offchain one from the consignment as tentative;
-9. the terminal operations pass the asset's reject list (`consignmentRejected`).
+3. the expected asset id, if given, reads as a contract id (`invalidContractId`);
+4. the file is a transfer or a contract consignment (`invalidConsignment`);
+5. the consignment is for the expected asset (`assetIdMismatch`);
+6. the offchain TXID is the id of a bundled witness (`offchainTxidNotFound`);
+7. rgb-lib knows the schema (`unknownRgbSchema`);
+8. phase 1 of consensus validation passes (`consignmentValidationFailed`);
+9. the claims the routines pushed (BFA mint locks) are confirmed on the bridge's chain;
+10. phase 2 resolves every witness, the offchain one from the consignment as tentative;
+11. the terminal operations pass the asset's reject list (`consignmentRejected`).
 
 Inspection reads a consignment, or a fascia and its PSBT, without validating them.
 `fill_spv_proofs` adds the SPV proofs an indexer has for the witnesses that lack one.
@@ -41,6 +43,8 @@ structure ValidationOptions where
   bitcoinNetwork : BitcoinNetwork
   /-- TXID of a witness taken from the consignment, as it may not be broadcast yet. -/
   offchainTxid : Option String := none
+  /-- Asset the consignment must be for, checked before any witness is resolved. -/
+  expectedAssetId : Option String := none
   deriving DecidableEq, Repr, Inhabited
 
 /-- Status of a validated witness (`WitnessValidationStatus`). -/
@@ -404,12 +408,14 @@ inductive ConsignmentFile where
   | other
   deriving DecidableEq, Repr
 
-/-- `validate_loaded_consignment`: the offchain witness, the schema, phase 1 and claims,
-phase 2, then the reject list. -/
+/-- `validate_loaded_consignment`: the expected asset, the offchain witness, the schema, phase 1
+and claims, phase 2, then the reject list. -/
 def validateLoaded (c : Consignment) (expectTransfer : Bool) (resolver : Resolver)
     (claims : ClaimResolution) (rl : Option RejectListResolver) (safeHeight : Option Nat)
-    (offchainText : Option String) (opts : ValidationOptions) :
+    (offchainText expected : Option String) (opts : ValidationOptions) :
     Except Error ConsignmentValidation := do
+  if let some e := expected then
+    if toString c.contractId != e then throw (.assetIdMismatch e (toString c.contractId))
   let offchain ← match offchainText with
     | none => pure none
     | some t =>
@@ -429,8 +435,8 @@ def validateLoaded (c : Consignment) (expectTransfer : Bool) (resolver : Resolve
   checkRejectList schema c.genesis st.opsDag getList (rejectCheckOrigins c)
   return .ofStatus c expectTransfer schema st safeHeight offchain
 
-/-- `validate_consignment_file`: the path, the offchain TXID text, the file type, then the
-loaded consignment. -/
+/-- `validate_consignment_file`: the path, the offchain TXID and expected asset id texts, the
+file type, then the loaded consignment. -/
 def validateFile (path : String) (file : ConsignmentFile) (resolver : Resolver)
     (claims : ClaimResolution) (rl : Option RejectListResolver) (safeHeight : Option Nat)
     (opts : ValidationOptions) : Except Error ConsignmentValidation := do
@@ -443,9 +449,15 @@ def validateFile (path : String) (file : ConsignmentFile) (resolver : Resolver)
       match idText? s with
       | some t => pure (some t)
       | none => throw .invalidTxid
+  let expected ← match opts.expectedAssetId with
+    | none => pure none
+    | some s =>
+      match contractIdText? s with
+      | some t => pure (some t)
+      | none => throw (.invalidContractId s)
   match file with
-  | .transfer c => validateLoaded c true resolver claims rl safeHeight offchainText opts
-  | .contract c => validateLoaded c false resolver claims rl safeHeight offchainText opts
+  | .transfer c => validateLoaded c true resolver claims rl safeHeight offchainText expected opts
+  | .contract c => validateLoaded c false resolver claims rl safeHeight offchainText expected opts
   | _ => throw .invalidConsignment
 
 /-- `validate_consignment_with_resolver`: the caller's resolvers and safe height (positive);

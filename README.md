@@ -72,7 +72,7 @@ sealed with (`Lib.ProxyCrypto`, `Lib.Backup`); secrecy is assumed, not modelled.
 | Wallet | `Lib.*` | rgb-lib: constants, enums, all 167 errors, objects, database, wallet state, balances, UTXO slots, vanilla operations, issuance of the five schemas, receive (its invoice built as rgb-lib builds it; the type and amount a receiver accepts, by its receive amount policy), send, refresh, out-of-band exchange, fail and delete, inflate, burn, link (begin, end, all in one), BFA mints (begin, end, received mints waiting for their bridge locks), reject lists (checked by a receive, and by every operation on the inputs it spends, selected again without the rejected ones), the transfer status machine as a table; keys and mnemonics, backups and restore, multisig wallets coordinated through a hub (`Lib.Keys`, `Lib.Backup`, `Lib.Multisig`) |
 | Proxies | `Lib.ProxyCrypto`, `Lib.Proxy`, `Lib.ProxyClient` | proxy protocol 1.0, a proxy server, the wallet through proxies |
 | EVM | `Lib.Evm` | the JSON-RPC reads rgb-lib makes (bridge lock records, circulating supply, reject-list contracts in pages), retries, ABI decoding, mint lock statuses, the lock check of a sent mint, claim resolvers, the EVM chain checks of `go_online` |
-| No-wallet API | `Lib.NoWallet` | `validate_consignment` and `validate_consignment_with_resolver` in rgb-lib's check order (offchain witness, phase 1, claims, phase 2, reject lists), consignment and fascia inspection, `fill_spv_proofs` |
+| No-wallet API | `Lib.NoWallet` | `validate_consignment` and `validate_consignment_with_resolver` in rgb-lib's check order (expected asset, offchain witness, phase 1, claims, phase 2, reject lists), consignment and fascia inspection, `fill_spv_proofs` |
 
 ## Bounds at a glance
 
@@ -195,8 +195,8 @@ that the model does not check (see Model simplifications).
 - `Invoice`: amounts and allocations as text, the test invoices of
   rgb-invoicing read back unchanged, every parse error and which one wins,
   the builder, the assignment each schema accepts.
-- `NoWallet`: mint lock statuses, claims on the wrong chain, claims a custom
-  resolver leaves unconfirmed, safe heights, reject-listed outputs from URL and
+- `NoWallet`: an offchain witness and an expected asset id in rgb-lib's check order,
+  mint lock statuses, claims on the wrong chain, claims a custom resolver leaves unconfirmed, safe heights, reject-listed outputs from URL and
   EVM lists, BFA mints with a confirmed, pending or expired lock, inspection (a
   PSBT that does not parse, a fascia without its entropy, type numbers, linked
   contracts, media digests, control characters in names and reject list URLs, a

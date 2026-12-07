@@ -83,6 +83,27 @@ def validateNia (o : ValidationOptions) (file : ConsignmentFile := niaFile) :=
   == .error (.offchainTxidNotFound niaTxid)
 -- a text that is not a TXID is refused before the file is read
 #guard validateNia { opts with offchainTxid := some "not-a-txid" } .other == .error .invalidTxid
+-- the consignment is for the expected asset, whose id reads with or without its prefix
+#guard [toString niaCid, toString niaCid.d].all fun id =>
+  (validateNia { offchain with expectedAssetId := some id }).map (·.assetId)
+    == .ok (toString niaCid)
+-- an expected asset id that is no contract id is refused before the file is read, after the TXID
+#guard validateNia { offchain with expectedAssetId := some "invalid" } .other
+  == .error (.invalidContractId "invalid")
+#guard validateNia
+    { opts with offchainTxid := some "not-a-txid", expectedAssetId := some "invalid" }
+  == .error .invalidTxid
+/-- The id of another NIA asset. -/
+def otherNiaId : String := toString { niaGenesis with timestamp := 1713261745 }.contractId
+-- a consignment for another asset is refused before its witnesses are looked at
+#guard validateNia { offchain with expectedAssetId := some otherNiaId }
+  == .error (.assetIdMismatch otherNiaId (toString niaCid))
+#guard validateNia
+    { opts with offchainTxid := some (toString utxoA.txid), expectedAssetId := some otherNiaId }
+  == .error (.assetIdMismatch otherNiaId (toString niaCid))
+-- once the file is read as a consignment
+#guard validateNia { offchain with expectedAssetId := some otherNiaId } .other
+  == .error .invalidConsignment
 -- the path must exist, and hold a transfer or contract consignment
 #guard validateNia offchain .missing == .error (.invalidFilePath "nia.rgb")
 #guard validateNia offchain (.validated true niaConsignment) == .error .invalidConsignment

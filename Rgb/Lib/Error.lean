@@ -16,6 +16,8 @@ inductive Error where
   | allocationsAlreadyAvailable
   /-- `import_contract` of an asset already in the wallet. -/
   | assetAlreadyKnown (assetId : String)
+  /-- A consignment validated for an expected asset is for another one. -/
+  | assetIdMismatch (expected actual : String)
   /-- An asset id unknown to the wallet. -/
   | assetNotFound (assetId : String)
   | batchTransferNotFound (idx : Nat)
