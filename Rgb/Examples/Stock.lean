@@ -9,8 +9,8 @@ composition, acceptance, and what a reorganisation does to visible state; the se
 witnesses and SPV proofs a stash keeps; the order of a stored and a composed bundle.
 Then: ancestors spending several outputs of one parent, merge-revealed copies, stale
 consignments, invalidation of later descendants, SPV proofs a composition retrieves,
-bundles of one height, revalidation, transfers under a named witness and their DAG, fascia
-bundles out of order, and contract state.
+bundles of one height, revalidation, transfers under a named witness and their DAG, unsafe
+history, SPV proofs stored one by one, schemata, fascia bundles out of order, and contract state.
 -/
 
 namespace Rgb.Examples.StockScenario
@@ -462,6 +462,49 @@ def twoWa : Stock := (twoW.updateWitnesses (knowing [gv1, gva, gvb, fp])).1
 -- the DAG of a transfer from a fascia: its bundle after the stash's
 #guard ((withFascias [gv1, gva, gvb]).transferFromFasciaWithDag cid [⟨fp.witnessId, 1⟩] [] []
   fp).map (·.2.1.map (·.opid)) == .ok [genesis.id, v1.id, va.id, vb.id, pa.id, pb.id]
+
+/-! ## Unsafe history -/
+
+/-- The unsafe history of one contract: heights and their witnesses. -/
+def hist (hs : List (Nat × List Txid)) : Stock.UnsafeHistory :=
+  let byHeight : OrdMap Nat (OrdSet Txid) :=
+    OrdMap.ofList (hs.map fun p => (p.1, OrdSet.ofList p.2))
+  OrdMap.ofList [(cid, byHeight)]
+-- tentative witnesses count at height 0, each bundle once, genesis ending the walk
+#guard twoW.outpointUnsafeHistory ⟨gva.witnessId, 1⟩ 1
+  == .ok (hist [(0, [gva.witnessId, gv1.witnessId])])
+#guard twoW.outpointUnsafeHistory ⟨fp.witnessId, 1⟩ 1
+  == .ok (hist [(0, [bestP, gva.witnessId, gvb.witnessId, gv1.witnessId])])
+-- a mined witness counts at its height when above the safe height
+#guard bob2.outpointUnsafeHistory utxoB 2 == .ok (hist [(3, [wtxid])])
+#guard bob2.outpointUnsafeHistory utxoB 3 == .ok {}
+-- genesis state at the outpoint is refused
+#guard issuer0.outpointUnsafeHistory utxoA 1 == .error (.inconsistency (.opBundleAbsent genesis.id))
+-- an archived ancestor witness, an ancestor bundle without witnesses or without its contract
+def bundleV1 : BundleId := (twoW.bundleOf? v1.id).get!
+def gv1Archived : Stock :=
+  { twoW with ords := twoW.ords.map fun (t, o) => (t, if t == gv1.witnessId then .archived else o) }
+def v1NoWitness : Stock :=
+  { twoW with bundleWitnesses := twoW.bundleWitnesses.filter (·.1 != bundleV1) }
+def v1NoContract : Stock :=
+  { twoW with bundleContract := twoW.bundleContract.filter (·.1 != bundleV1) }
+#guard gv1Archived.outpointUnsafeHistory ⟨fp.witnessId, 1⟩ 1 == .error .absentValidWitness
+#guard v1NoWitness.outpointUnsafeHistory ⟨fp.witnessId, 1⟩ 1
+  == .error (.inconsistency (.bundleWitnessUnknown bundleV1))
+#guard v1NoContract.outpointUnsafeHistory ⟨fp.witnessId, 1⟩ 1
+  == .error (.inconsistency (.bundleContractUnknown bundleV1))
+
+/-! ## SPV proofs stored one by one, schemata -/
+
+-- storing a proof reports a change once; an unknown witness changes nothing
+def bobP : Stock × Bool := bob2.storeSpvProof wtxid spv.get!
+#guard bobP.2 && !(bobP.1.storeSpvProof wtxid spv.get!).2 && !(bob2.storeSpvProof gv1.witnessId spv.get!).2
+#guard (bob2.storeSpvProofsCounted
+  [(wtxid, spv.get!), (wtxid, spv.get!), (gv1.witnessId, spv.get!)]).2 == 1
+-- the schemata of a stash, by name and id, in schema id order
+#guard (issuer0.importSchema ifaRules).schemata ==
+  ([⟨nia.schemaId, nia.name⟩, ⟨ifa.schemaId, ifa.name⟩] : List Stock.SchemaInfo).mergeSort
+    fun a b => compare a.id b.id != .gt
 
 /-! ## Fascia bundles out of order -/
 

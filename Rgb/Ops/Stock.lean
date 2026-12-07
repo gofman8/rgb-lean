@@ -54,6 +54,7 @@ inductive Inconsistency where
   /-- An operation is filed under another bundle (`DistinctBundleOp`). -/
   | distinctBundleOp (o : OpId) (present expected : BundleId)
   | bundleWitnessUnknown (b : BundleId)
+  | bundleContractUnknown (b : BundleId)
   deriving DecidableEq, Repr
 
 /-- Why two copies of a seal witness do not merge (`SealWitnessMergeError`). -/
@@ -279,6 +280,11 @@ def setSpvProof (s : Stock) (t : Txid) (p : Option SpvProof) : Stock :=
   let set (w : SealWitness) : SealWitness := if w.tx.txid == t then { w with spvProof := p } else w
   { s with witnesses := s.witnesses.map set }
 
+/-- Store one SPV proof (`store_spv_proof`); whether anything changed: false for an unknown
+witness or an equal stored proof. -/
+def storeSpvProof (s : Stock) (t : Txid) (p : SpvProof) : Stock × Bool :=
+  (s.setSpvProof t (some p), (s.witness? t).any (·.spvProof != some p))
+
 /-! ## (In)validation -/
 
 /-- Mark operations and every operation built on them invalid (`set_ops_as_invalid`), depth
@@ -487,6 +493,60 @@ def globalValues (s : Stock) (cid : ContractId) (ty : GlobalStateType) : List Re
 def contractsAssigning (s : Stock) (outpoints : List Outpoint) : List ContractId :=
   ((s.outpointOpouts.filter fun (_, o, _) => outpoints.contains o).map (·.1)).eraseDups
 
+/-! ## Unsafe history -/
+
+/-- Witnesses above a safe height, by contract and height (0: not mined). -/
+abbrev UnsafeHistory := OrdMap ContractId (OrdMap Nat (OrdSet Txid))
+
+/-- Weigh a bundle and, depth first, the bundles it spends from (`_check_bundle_history`): each
+bundle once per call; its best witness counts when mined above `safeHeight` or not mined;
+genesis ends the walk. -/
+def checkBundleHistory (s : Stock) (safeHeight : Nat) :
+    Nat → BundleId → UnsafeHistory × List BundleId →
+    Except StockError (UnsafeHistory × List BundleId)
+  | 0, _, acc => .ok acc
+  | fuel + 1, b, (hist, visited) => do
+    if visited.contains b then return (hist, visited)
+    let ids := s.witnessIdsOf b
+    if ids.isEmpty then throw (.inconsistency (.bundleWitnessUnknown b))
+    let some cid := (s.bundleContract.find? (·.1 == b)).map (·.2)
+      | throw (.inconsistency (.bundleContractUnknown b))
+    let (w, ord) ← s.selectValidWitness ids
+    let height? := match ord with
+      | .mined p => if p.height > safeHeight then some p.height else none
+      | _ => some 0
+    let add (h : Nat) := hist.alter cid fun m => (m.getD {}).alter h fun ts => (ts.getD {}).insert w
+    let mut acc := ((height?.map add).getD hist, visited ++ [b])
+    for o in s.opsInBundle b do
+      for i in s.inputsOf o do
+        if let some ib := s.bundleOf? i.op then acc ← checkBundleHistory s safeHeight fuel ib acc
+    return acc
+
+/-- The witnesses above `safeHeight` the visible state at an outpoint depends on, per contract
+(`get_outpoint_unsafe_history`); genesis state there is refused (`OpBundleAbsent`). -/
+def outpointUnsafeHistory (s : Stock) (o : Outpoint) (safeHeight : Nat) :
+    Except StockError UnsafeHistory := do
+  let cids := (s.contractsAssigning [o]).mergeSort fun a b => compare a b != .gt
+  let mut acc : UnsafeHistory × List BundleId := ({}, [])
+  for cid in cids do
+    for (_, opout, _) in s.allocationsAt cid [o] do
+      let some b := s.bundleOf? opout.op | throw (.inconsistency (.opBundleAbsent opout.op))
+      acc ← s.checkBundleHistory safeHeight (s.bundles.length + 1) b acc
+  return acc.1
+
+/-! ## Schemata -/
+
+/-- An imported schema by id and name (`SchemaInfo`). -/
+structure SchemaInfo where
+  id : SchemaId
+  name : String
+  deriving DecidableEq, Repr
+
+/-- Every imported schema, in schema id order (`schemata`). -/
+def schemata (s : Stock) : List SchemaInfo :=
+  (s.schemas.map fun r => ⟨r.schema.schemaId, r.schema.name⟩).mergeSort
+    fun a b => compare a.id b.id != .gt
+
 /-! ## Witness updates -/
 
 /-- Re-resolve stored witnesses (`update_witnesses`): mined at or above
@@ -640,9 +700,13 @@ def attachSpvProofs (c : Consignment) (pending : List Txid) :
       if w.spvProof.isNone then { w with spvProof := proofs.lookup w.witnessId } else w
     ({ c with bundles := c.bundles.map fill }, proofs)
 
-/-- Store retrieved SPV proofs (`store_spv_proofs`); an unknown witness is skipped. -/
+/-- Store retrieved SPV proofs (`store_spv_proofs`) and count the witnesses whose proof
+changed; an unknown witness is skipped. -/
+def storeSpvProofsCounted (s : Stock) (proofs : RetrievedSpvProofs) : Stock × Nat :=
+  proofs.foldl (fun (s, n) (t, p) => let (s, ch) := s.storeSpvProof t p; (s, n + ch.toNat)) (s, 0)
+
 def storeSpvProofs (s : Stock) (proofs : RetrievedSpvProofs) : Stock :=
-  proofs.foldl (fun s (t, p) => s.setSpvProof t (some p)) s
+  (s.storeSpvProofsCounted proofs).1
 
 /-- Compose a consignment (`consign`): the operations assigning to `outputs` or
 `secrets`, the requested `opids`, and all their ancestors, each in a bundle
