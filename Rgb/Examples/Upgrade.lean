@@ -156,6 +156,22 @@ def onS : Wallet × Online × Result Unit := upgradedS.1.goOnline upgradedS.2
   .error (.cannotEndTransfer (toString t2))
 #guard ((onS.1.sendEnd upgradedS.2 onS.2.1 t1).map (·.2.2)) ==
   .error (.cannotEndTransfer (toString t1))
+-- every transfer of the upgraded wallet is legacy, without an operation key
+#guard upgradedS.1.db.batchTransfers.all (·.isLegacy)
+-- Bob's receives waiting for Alice, from before the proxy protocol: the upgrade keeps them
+-- waiting, a refresh fails them
+def bobS : Wallet := rcv2.1
+def bobDir : String := bobS.walletDir
+def legacyB : World :=
+  rewriteDb (bobS.close e1.2.1) bobDir (recorded (before proxyV1))
+def upgradedB : Wallet × World := opened (Wallet.new bobS.data bobS.keys) legacyB
+def rcvBatches (w : Wallet) : List (Option TransferStatus) :=
+  [rcv1.2.batchTransferIdx, rcv2.2.batchTransferIdx].map fun i => (w.db.batch? i).map (·.status)
+#guard rcvBatches bobS == [some .waitingCounterparty, some .waitingCounterparty]
+#guard rcvBatches upgradedB.1 == [some .waitingCounterparty, some .waitingCounterparty]
+def onB : Wallet × Online × Result Unit := upgradedB.1.goOnline upgradedB.2
+def refreshedB : Wallet := ((onB.1.refresh upgradedB.2 onB.2.1).toOption.map (·.1)).getD default
+#guard rcvBatches refreshedB == [some .failed, some .failed]
 -- with its record complete, the begun send stays initiated and ends
 def reopenedS : Wallet × World := opened (Wallet.new aliceS.data aliceS.keys) closedS
 #guard (batchOf reopenedS.1 t2).map (·.status) == some .initiated
@@ -378,6 +394,17 @@ def leftover : World :=
   { world with fs := world.fs.write (Backup.join retiredS "stash.dat") (.file "leftover") }
 #guard !(openS leftover).2.fs.exists_ retiredS
 #guard (openS leftover).1.assetBalance ifaId == fromStash.1.assetBalance ifaId
+-- a backup leaves a retired store out
+def reopenedLeft : Wallet × World := openS leftover
+def leftAgain : World :=
+  let fs := reopenedLeft.2.fs.write (Backup.join retiredS "stash.dat") (.file "leftover")
+  { reopenedLeft.2 with fs }
+def bakLeft : Wallet × World :=
+  opened (reopenedLeft.1.backup "/bak/u.rgb" "pw" salt nonce) leftAgain
+def restoredU : World := ((restoreBackup "/bak/u.rgb" "pw" "/restored").exec bakLeft.2).2
+def restoredDirU : String := "/restored/" ++ aliceS.fingerprint
+#guard restoredU.fs.exists_ (Backup.join restoredDirU Backup.dbFile)
+#guard !restoredU.fs.exists_ (Backup.join restoredDirU rgbRuntimeDeletingDir)
 -- the files of the store: missing, not of their type, or followed by more bytes
 /-- The legacy store with `n` holding `node`, or missing. -/
 def storeWith (n : String) (node : Option Backup.Node) : World :=

@@ -249,19 +249,20 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
 - `Upgrade`: wallets whose database lacks migrations, opened again: the migration record, a
   database of a newer rgb-lib refused, the incoming flag moved to the batch, reservations kept
   for their wallet transaction, sends begun or waiting for their counterparty failed and their
-  `_end` refused, old burns and inflations given their transition, consignment files renamed
-  only while the extension migration is pending, a directory in the way of a rename; the
-  legacy BDK stores of the signing and the watch-only wallet imported with the highest revealed
-  indices and removed, a torn store's entries before the tear imported and the store kept but
-  not read again, stores refused (short, other magic bytes, torn before any entry, a directory),
-  BDK's checks of the imported network and descriptors, nothing committed on a refusal; a
-  legacy stash migrated into the database (the assets, balances and transfers of the wallet
-  whose stash stayed there), the store removed and a retired copy swept at the next open, store
-  files missing, of another type or followed by more bytes, a witness holding only its txid, a
-  global value or a secret seal the index places in no bundle, nothing committed and the store
-  migrated at the next open; V0 contracts, validated contracts and transfers saved as plain V1
-  files, validated transfers removed, other files kept, a bare txid or undecodable data refused,
-  the walk of a tree capped.
+  `_end` refused, every transfer legacy and receives waiting for their counterparty failed by a
+  refresh, old burns and inflations given their transition, consignment files renamed only
+  while the extension migration is pending, a directory in the way of a rename; the legacy BDK
+  stores of the signing and the watch-only wallet imported with the highest revealed indices
+  and removed, a torn store's entries before the tear imported and the store kept but not read
+  again, stores refused (short, other magic bytes, torn before any entry, a directory), BDK's
+  checks of the imported network and descriptors, nothing committed on a refusal; a legacy
+  stash migrated into the database (the assets, balances and transfers of the wallet whose
+  stash stayed there), the store removed, a retired copy swept at the next open and left out of
+  a backup, store files missing, of another type or followed by more bytes, a witness holding
+  only its txid, a global value or a secret seal the index places in no bundle, nothing
+  committed and the store migrated at the next open; V0 contracts, validated contracts and
+  transfers saved as plain V1 files, validated transfers removed, other files kept, a bare txid
+  or undecodable data refused, the walk of a tree capped.
 - `Addresses`: address text read back as scripts, of the wallet's network only; base58 text,
   unknown prefixes and network names refused; the addresses `send_btc`, `drain_to` and a witness
   receive reusing an address refuse; another vanilla keychain giving other vanilla addresses.
@@ -458,7 +459,8 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
   a trailing `/` is dropped (no symbolic links), a restore stages in `.tmp` where rgb-lib draws a
   random name, and concurrent opens are shown one after the other. The files of `World.files`
   stay apart from the file system: backups leave them out and a wallet's restored copy shares
-  them. A multisig wallet's directory holds no database: its state is a `Multisig.Party`.
+  them. A multisig wallet's directory holds no database: its state is a `Multisig.Party`, so
+  `MultisigWallet::new` runs no migration and imports no legacy store.
   A migration changes the snapshot as its SQL changes the tables: a table it creates is empty and
   a column it adds takes its default; the record lists the migrations in the order they were
   applied. A legacy BDK store is text: the magic bytes, then one changeset entry per line with
