@@ -131,6 +131,76 @@ def rejectListInfo : RejectListLocation → RgbRejectListInfo
   | .url u => .url u.s
   | .evm c => .evm (NoWallet.evmContractInfo c)
 
+/-! ## Files -/
+
+open Backup (Fs FsM)
+
+/-- What `fs::read` reads at a path, as text, a char standing for a byte: `none` when nothing is
+there; a directory is `Is a directory`; a backup or container file reads as its node's text. -/
+def readFileBytes (fs : Fs) (p : String) : Except String (Option String) :=
+  match fs.get? p with
+  | none => .ok none
+  | some .dir => .error Backup.isADirectory
+  | some (.file t) => .ok (some t)
+  | some n => .ok (some (reprStr n))
+
+/-- `hash_file`: the hex SHA-256 of a file; a missing path is `IO`, and a directory, whose reads
+fail, hashes as no bytes. -/
+def hashFile (fs : Fs) (p : String) : Result String :=
+  match readFileBytes fs p with
+  | .ok (some t) => .ok (ProxyCrypto.sha256Hex t)
+  | .ok none => .error (.io Backup.notFound)
+  | .error _ => .ok (ProxyCrypto.sha256Hex "")
+
+/-- `FileFormat::from_file(..).media_type()` on a file's text, a char standing for a byte: the
+signatures of PNG, JPEG, GIF and PDF, then plain text (no control character but whitespace in the
+first 16 lines), else `application/octet-stream`. -/
+def fileMediaType (bytes : String) : String :=
+  let sigs : List (String × String) :=
+    [("\x89PNG\r\n\x1a\n", "image/png"), ("\xff\xd8\xff", "image/jpeg"), ("GIF87a", "image/gif"),
+     ("GIF89a", "image/gif"), ("%PDF-", "application/pdf")]
+  match sigs.find? (bytes.startsWith ·.1) with
+  | some (_, m) => m
+  | none =>
+    let control (c : Char) : Bool := c.toNat < 0x20 || (0x7f ≤ c.toNat && c.toNat ≤ 0x9f)
+    let space (c : Char) : Bool := (9 ≤ c.toNat && c.toNat ≤ 13) || c.toNat == 0x85
+    if ((bytes.splitOn "\n").take 16).any (·.any fun c => control c && !space c) then
+      "application/octet-stream"
+    else "text/plain"
+
+/-- `file_details`: the attachment and media of the file at `path`, named by its digest in the
+media directory `dir`, with its bytes; a missing path is `InvalidFilePath`, an unreadable one
+`IO`, an empty one `EmptyFile`. -/
+def fileDetails (fs : Fs) (dir path : String) : Result (Attachment × Media × String) := do
+  let some bytes ← (readFileBytes fs path).mapError Error.io | throw (.invalidFilePath path)
+  if bytes.isEmpty then throw (.emptyFile path)
+  let a : Attachment := ⟨MediaType.ofText (fileMediaType bytes), ProxyCrypto.sha256 bytes⟩
+  return (a, Media.ofAttachment dir a, bytes)
+
+/-- Write a file through a temporary one (`atomic_write_with`): the parent is made, a file there
+replaced; a directory there is `Is a directory`. -/
+def writeFileAtomic (dst bytes : String) : FsM Unit :=
+  FsM.io fun fs => do
+    let fs ← match Backup.parent? dst with
+      | some d => if d == "" then pure fs else fs.createDirAll d
+      | none => pure fs
+    if fs.isDir dst then throw Backup.isADirectory
+    return fs.write dst (.file bytes)
+
+/-- `fs::read` as a step: a missing file or a directory is `IO`. -/
+def readFile (p : String) : FsM String := do
+  match readFileBytes (← get) p with
+  | .ok (some bytes) => return bytes
+  | .ok none => throw (.io Backup.notFound)
+  | .error e => throw (.io e)
+
+/-- Copy a file (`fs::copy` into `atomic_write_with`). -/
+def copyFile (src dst : String) : FsM Unit := do writeFileAtomic dst (← readFile src)
+
+/-- `copy_media_file`: the file copied to its media path, unless it is that path. -/
+def copyMediaFile (src : String) (m : Media) (bytes : String) : FsM Unit :=
+  if src == m.filePath then pure () else writeFileAtomic m.filePath bytes
+
 namespace Wallet
 
 /-- `get_media_dir`. -/
@@ -241,6 +311,60 @@ def getAssetMetadata (w : Wallet) (assetId : String) : Result AssetMetadata := d
            rejectList := a.rejectList.map rejectListInfo
            linkedFromContract := a.linkedFromContract, linkedToContract := a.linkedToContract }
 
+/-! ## Media files -/
+
+/-- The asset's media (`get_asset_medias`): its terms media, then a token's media and attachments,
+each once. -/
+def assetMedias (w : Wallet) (a : DbAsset) (token : Option TokenLight) : List Media :=
+  let all := (w.assetMedia a).toList ++
+    ((token.bind (·.media)).toList ++ ((token.map (·.attachments)).getD []).map (·.2))
+  all.foldl (fun acc m => if acc.contains m then acc else acc ++ [m]) []
+
+/-- `file_details` then `copy_media_file`: the file at `path` read, named by its digest in the
+media directory. -/
+def saveMediaFile (w : Wallet) (path : String) : FsM (Attachment × Media) := do
+  let (a, m, bytes) ← FsM.ofResult (fileDetails (← get) w.mediaDir path)
+  copyMediaFile path m bytes
+  return (a, m)
+
+/-- `discard_media_files`: remove the media files an operation saved before failing. -/
+def discardMediaFiles (paths : List String) : FsM Unit :=
+  modify fun fs => paths.foldl Backup.Fs.remove fs
+
+/-- `save_provided_attachments`: every provided file is hashed first; then each attachment missing
+from the media directory is copied from the provided file of its digest (the last one given).
+`none`, with the files saved so far removed, when one is neither there nor provided; a failed copy
+removes them too. Otherwise the paths saved. -/
+def saveProvidedAttachments (w : Wallet) (attachments : List Attachment) (paths : List String) :
+    FsM (Option (List String)) := do
+  let mut provided : List (String × String) := []
+  for p in paths do
+    let h ← FsM.ofResult (hashFile (← get) p)
+    provided := (provided.filter (·.1 != h)) ++ [(h, p)]
+  let mut saved : List String := []
+  for a in attachments do
+    let digest := Hex.ofBytes a.digest
+    let dst := Backup.join w.mediaDir digest
+    if (← get).exists_ dst then continue
+    let some src := provided.lookup digest | do discardMediaFiles saved; return none
+    match ← FsM.attempt (copyFile src dst) with
+    | .ok () => saved := saved ++ [dst]
+    | .error e => discardMediaFiles saved; throw e
+  return some saved
+
 end Wallet
+
+/-- `extract_attachments`: the media of a contract's terms, then a UDA token's media and its
+attachments in id order. -/
+def extractAttachments (schema : AssetSchema) (g : Genesis) : List Attachment :=
+  let first (t : GlobalStateType) : Option StrictValue :=
+    ((g.globals.find? t).bind (·.head?)).map (·.v)
+  let terms := match first Schemas.gsTerms with
+    | some (.contractTerms t) => t.media.toList
+    | _ => []
+  let token := match schema, first Schemas.gsTokens with
+    | .uda, some (.tokenData t) => t.media.toList ++ t.attachments.map (·.2)
+    | _, _ => []
+  terms ++ token
 
 end Rgb.Lib

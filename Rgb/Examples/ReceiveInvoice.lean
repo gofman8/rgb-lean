@@ -204,9 +204,9 @@ def fiveU : Wallet × World × Nat :=
   (MintScenario.aliceM.createUtxos MintScenario.wm0 MintScenario.aliceMO false).toOption.get!
 def fiveW : World := fiveU.2.1
 def fiveD : Wallet × AssetUDA :=
-  (fiveU.1.issueAssetUda (fiveW.now + 1) "NFT" "Unique" none 0).toOption.get!
+  ((fiveU.1.issueAssetUda (fiveW.now + 1) "NFT" "Unique" none 0).exec {}).1.toOption.get!
 def fiveC : Wallet × AssetCFA :=
-  (fiveD.1.issueAssetCfa (fiveW.now + 2) "Collectible" none 0 [100]).toOption.get!
+  ((fiveD.1.issueAssetCfa (fiveW.now + 2) "Collectible" none 0 [100]).exec {}).1.toOption.get!
 def fiveI : Wallet × AssetIFA :=
   (fiveC.1.issueAssetIfa (fiveW.now + 3) "INF" "Inflatable" 0 [100] [50]
     (linkRight := true)).toOption.get!

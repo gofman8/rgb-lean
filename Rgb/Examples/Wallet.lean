@@ -144,11 +144,11 @@ def usdt : String := issued.2.assetId
   == .error (.internal "invalid spec")
 #guard (alice3.issueAssetNia 1 "USDT" "Te\tther" 19 [5]).map (·.2.assetId)
   == .error (.invalidPrecision "precision is too high")
-#guard (alice3.issueAssetCfa 1 "Te\tther" (some "") 2 [5]).map (·.2.assetId)
+#guard ((alice3.issueAssetCfa 1 "Te\tther" (some "") 2 [5]).exec {}).1.map (·.2.assetId)
   == .error (.internal "invalid name")
-#guard (alice2.issueAssetUda 1 "NFT" "Uni\tque" none 0).map (·.2.assetId)
+#guard ((alice2.issueAssetUda 1 "NFT" "Uni\tque" none 0).exec {}).1.map (·.2.assetId)
   == .error .insufficientAllocationSlots
-#guard (alice3.issueAssetUda 1 "NFT" "Uni\tque" none 0).map (·.2.assetId)
+#guard ((alice3.issueAssetUda 1 "NFT" "Uni\tque" none 0).exec {}).1.map (·.2.assetId)
   == .error (.internal "invalid spec")
 #guard (alice3.issueAssetIfa 1 "INF" "Inflatable" 0 [100] [] (some "http://x\n")).map (·.2.assetId)
   == .error (.internal "invalid rejectListUrl")
@@ -166,12 +166,13 @@ def addr1 : String := "0x0000000000000000000000000000000000000001"
 #guard (alice3.issueAssetNia 1 "USDT" "Tether" 2 [1, 1, 1, 1, 1, 1]).map (·.2.assetId)
   == .error .insufficientAllocationSlots
 -- a schema the wallet does not support
-#guard ((Wallet.create (dataOf [.nia]) (keysOf "b")).toOption.get!.issueAssetCfa 1 "C" none 0
-  [1]).map (·.2.assetId)
+#guard (((Wallet.create (dataOf [.nia]) (keysOf "b")).toOption.get!.issueAssetCfa 1 "C" none 0
+  [1]).exec {}).1.map (·.2.assetId)
   == .error (.unsupportedSchema .cfa)
 
 -- UDA: one token; IFA: inflation rights need empty UTXOs; BFA: mint rights
-#guard ((alice3.issueAssetUda 1 "NFT" "Unique" none 0).bind fun (w, a) => w.assetBalance a.assetId)
+#guard (((alice3.issueAssetUda 1 "NFT" "Unique" none 0).exec {}).1.bind fun (w, a) =>
+    w.assetBalance a.assetId)
   == .ok ⟨1, 1, 1⟩
 #guard ((alice3.issueAssetIfa 1 "INF" "Inflatable" 0 [100] [50] (linkRight := true)).map
   fun (_, a) => (a.initialSupply, a.maxSupply)) == .ok (100, 150)
@@ -213,7 +214,8 @@ def bridgeAddr : String := "0x" ++ String.ofList (List.replicate 38 '0') ++ "Ff"
 -- the balance of an asset the wallet does not know is refused
 #guard alice4.assetBalance "rgb:none" == .error (.assetNotFound "rgb:none")
 /-- Alice with an NIA and a UDA asset. -/
-def alice4u : Wallet := (alice4.issueAssetUda 1700000800 "NFT" "Unique" none 0).toOption.get!.1
+def alice4u : Wallet :=
+  ((alice4.issueAssetUda 1700000800 "NFT" "Unique" none 0).exec {}).1.toOption.get!.1
 -- assets are listed by schema: each schema asked for once, whatever the order or repetition, and
 -- every schema for an empty filter
 #guard alice4u.listAssets [.uda, .nia, .uda] == alice4u.listAssets [.nia, .uda]

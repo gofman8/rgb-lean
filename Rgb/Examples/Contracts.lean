@@ -39,7 +39,7 @@ def exportPath : String := exportedTo.2
 #guard (alice5.exportContract exportedTo.1 usdt exportPath).map (·.2)
   == .error (.invalidFilePath exportPath)
 -- Bob imports it from that path: the asset is known, with no balance
-def bobImported : Wallet := (bob1.importContract exportedTo.1 exportPath).toOption.get!
+def bobImported : Wallet := (bob1.importContract exportedTo.1 exportPath).toOption.get!.1
 #guard (bobImported.listAssets).nia.map (·.map fun a => (a.assetId, a.balance))
   == some [(usdt, ⟨0, 0, 0⟩)]
 #guard (bobImported.importContract exportedTo.1 exportPath) matches .error (.assetAlreadyKnown _)
@@ -52,9 +52,9 @@ def importErr (p : String) (n : Backup.Node) : Option Error :=
   | .error e => some e
   | .ok _ => none
 -- the path must open as a regular file, of at most 16 MiB, then load as a contract
-#guard (bob1.importContract exportedTo.1 "/exports/none.rgb").map (·.coloredNext)
+#guard (bob1.importContract exportedTo.1 "/exports/none.rgb").map (·.1.coloredNext)
   == .error (.invalidFilePath "/exports/none.rgb")
-#guard (bob1.importContract exportedTo.1 "/exports").map (·.coloredNext)
+#guard (bob1.importContract exportedTo.1 "/exports").map (·.1.coloredNext)
   == .error (.invalidFilePath "/exports")
 #guard importErr "/big.rgb" (.rgb (exported.save false) (maxContractSize + 1))
   == some (.fileTooLarge "/big.rgb" maxContractSize)
@@ -196,7 +196,7 @@ def wEst : World :=
 
 -- importing a contract makes a backup required
 #guard (bob1.importContract { exportedTo.1 with now := world2.now + 9 } exportPath).map
-  (·.db.backupInfo.lastOperationTimestamp) == .ok (world2.now + 9)
+  (·.1.db.backupInfo.lastOperationTimestamp) == .ok (world2.now + 9)
 -- BDK finalizes a PSBT when every input is final, so one with no input
 #guard Wallet.finalizePsbt (mkTx [] []) == .ok (mkTx [] [])
 
@@ -219,8 +219,8 @@ def aliceInf : Wallet × AssetIFA :=
 /-- The genesis-only consignment of an asset of Alice's. -/
 def contractOf (id : String) : Consignment := (aliceInf.1.contractConsignment id).toOption.get!
 def bobIfa : Wallet :=
-  ((bob1.importLoadedContract world2.now (contractOf ifaId)).toOption.get!.importLoadedContract
-    world2.now (contractOf aliceInf.2.assetId)).toOption.get!
+  (((((bob1.importLoadedContract world2.now (contractOf ifaId)).exec {}).1.toOption.get!
+    ).importLoadedContract world2.now (contractOf aliceInf.2.assetId)).exec {}).1.toOption.get!
 -- imported, the asset shows its max supply, its initial supply as circulating, its reject list
 #guard ((bobIfa.listAssets [.ifa]).ifa.map (·.map fun a =>
     (a.maxSupply, a.knownCirculatingSupply, a.rejectList)))

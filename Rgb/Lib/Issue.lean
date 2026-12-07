@@ -14,6 +14,8 @@ incoming transfer of kind `issuance`; the issuer returns the asset object of its
 
 namespace Rgb.Lib
 
+open Backup (FsM)
+
 /-! ## Input checks -/
 
 /-- `check_ticker`: all uppercase, then a `Ticker` (a letter, then letters or digits, 1 to 8). -/
@@ -173,54 +175,74 @@ def issueAssetNia (w : Wallet) (now : Nat) (ticker name : String) (precision : N
      none, none⟩
   return (w, w.assetNia a (some now))
 
-/-- `issue_asset_cfa(name, details, precision, amounts)`. -/
-def issueAssetCfa (w : Wallet) (now : Nat) (name : String) (details : Option String) (precision : Nat)
-    (amounts : List Nat) : Result (Wallet × AssetCFA) := do
-  w.checkSchemaSupport .cfa
-  let total ← totalIssueAmount amounts
-  let p ← checkPrecision precision
-  checkName name
-  addGlobal (.name ⟨name⟩) "invalid name"
-  if let some d := details then checkDetails d
-  let utxos ← w.pickIssueUtxos (amounts.map fun _ => false) now
-  let g := { w.baseGenesis Schemas.cfa now with
-    globals := OrdMap.ofList
-      ([ (Schemas.gsName, [⟨.name ⟨name⟩⟩]), (Schemas.gsPrecision, [⟨.precision p⟩])
-       , (Schemas.gsTerms, [⟨.contractTerms terms⟩]), (Schemas.gsIssuedSupply, [⟨.amount total.toUInt64⟩]) ] ++
-       (details.map fun d => (Schemas.gsDetails, [⟨.details ⟨d⟩⟩])).toList)
-    assignments := OrdMap.ofList [(Schemas.osAsset, .fungible
-      ((utxos.zip amounts).zipIdx.map fun ((t, a), i) => (issueSeal now i t, ⟨a.toUInt64⟩)))] }
-  let (w, a) ← w.finalizeIssuance now .cfa g (utxos.zip (amounts.map (.fungible ·.toUInt64)))
-    ⟨{ idx := 0, id := toString g.contractId, schema := .cfa, addedAt := now, name, ticker := none
-       details, precision, initialSupply := total, timestamp := now }, none, none⟩
-  return (w, w.assetCfa a (some now))
+/-- `issue_asset_cfa(name, details, precision, amounts, file_path)` on a file system: the file
+(`file_details`) is copied into the media directory after the amounts are checked, and is the
+media of the contract terms. -/
+def issueAssetCfa (w : Wallet) (now : Nat) (name : String) (details : Option String)
+    (precision : Nat) (amounts : List Nat) (filePath : Option String := none) :
+    FsM (Wallet × AssetCFA) := do
+  let total ← FsM.ofResult do
+    w.checkSchemaSupport .cfa
+    totalIssueAmount amounts
+  let file ← filePath.mapM w.saveMediaFile
+  FsM.ofResult do
+    let p ← checkPrecision precision
+    checkName name
+    addGlobal (.name ⟨name⟩) "invalid name"
+    if let some d := details then checkDetails d
+    let utxos ← w.pickIssueUtxos (amounts.map fun _ => false) now
+    let terms : ContractTerms := ⟨⟨""⟩, file.map (·.1)⟩
+    let g := { w.baseGenesis Schemas.cfa now with
+      globals := OrdMap.ofList
+        ([ (Schemas.gsName, [⟨.name ⟨name⟩⟩]), (Schemas.gsPrecision, [⟨.precision p⟩])
+         , (Schemas.gsTerms, [⟨.contractTerms terms⟩])
+         , (Schemas.gsIssuedSupply, [⟨.amount total.toUInt64⟩]) ] ++
+         (details.map fun d => (Schemas.gsDetails, [⟨.details ⟨d⟩⟩])).toList)
+      assignments := OrdMap.ofList [(Schemas.osAsset, .fungible
+        ((utxos.zip amounts).zipIdx.map fun ((t, a), i) => (issueSeal now i t, ⟨a.toUInt64⟩)))] }
+    let (w, a) ← w.finalizeIssuance now .cfa g (utxos.zip (amounts.map (.fungible ·.toUInt64)))
+      ⟨{ idx := 0, id := toString g.contractId, schema := .cfa, addedAt := now, name
+         ticker := none, details, precision, initialSupply := total, timestamp := now },
+       file.map (·.2), none⟩
+    return (w, w.assetCfa a (some now))
 
-/-- `issue_asset_uda(ticker, name, details, precision, attachments)`: one token, index 0. -/
+/-- `issue_asset_uda(ticker, name, details, precision, media_file_path, attachments_file_paths)`
+on a file system: one token, of the fixed index; after the UTXO is picked its media file, then each
+attachment file in order (ids 0, 1, …) is read (`file_details`) and copied into the media
+directory. -/
 def issueAssetUda (w : Wallet) (now : Nat) (ticker name : String) (details : Option String)
-    (precision : Nat) (attachments : Nat := 0) : Result (Wallet × AssetUDA) := do
-  w.checkSchemaSupport .uda
-  if attachments > maxAttachments then throw (.invalidAttachments "no more than 20 attachments are supported")
-  if let some d := details then checkDetails d
-  checkTicker ticker
-  checkName name
-  let p ← checkPrecision precision
-  let utxos ← w.pickIssueUtxos [false] now
-  let t := utxos.headD default
-  let spec : AssetSpec := ⟨⟨ticker⟩, ⟨name⟩, details.map Details.mk, p⟩
-  addGlobal (.assetSpec spec) "invalid spec"
-  let td : TokenData := { index := ⟨udaFixedIndex.toUInt32⟩ }
-  let g := { w.baseGenesis Schemas.uda now with
-    globals := OrdMap.ofList
-      [ (Schemas.gsNominal, [⟨.assetSpec spec⟩]), (Schemas.gsTerms, [⟨.contractTerms terms⟩])
-      , (Schemas.gsTokens, [⟨.tokenData td⟩]) ]
-    assignments := OrdMap.ofList
-      [(Schemas.osAsset, .structured [(issueSeal now 0 t, ⟨.allocation td.index 1⟩)])] }
-  let tok := Token.ofTokenData w.mediaDir td
-  let (w, a) ← w.finalizeIssuance now .uda g [(t, .nonFungible)]
-    ⟨{ idx := 0, id := toString g.contractId, schema := .uda, addedAt := now, name
-       ticker := some ticker, details, precision, initialSupply := 1, timestamp := now },
-     none, some tok⟩
-  return (w, w.assetUda a (some (TokenLight.ofToken tok)) (some now))
+    (precision : Nat) (mediaFilePath : Option String := none)
+    (attachmentsFilePaths : List String := []) : FsM (Wallet × AssetUDA) := do
+  let (p, t) ← FsM.ofResult do
+    w.checkSchemaSupport .uda
+    if attachmentsFilePaths.length > maxAttachments then
+      throw (.invalidAttachments s!"no more than {maxAttachments} attachments are supported")
+    if let some d := details then checkDetails d
+    checkTicker ticker
+    checkName name
+    let p ← checkPrecision precision
+    let utxos ← w.pickIssueUtxos [false] now
+    pure (p, utxos.headD default)
+  let media ← mediaFilePath.mapM w.saveMediaFile
+  let attachments ← attachmentsFilePaths.zipIdx.mapM fun (f, i) => do
+    return (i.toUInt8, (← w.saveMediaFile f).1)
+  FsM.ofResult do
+    let spec : AssetSpec := ⟨⟨ticker⟩, ⟨name⟩, details.map Details.mk, p⟩
+    addGlobal (.assetSpec spec) "invalid spec"
+    let td : TokenData :=
+      { index := ⟨udaFixedIndex.toUInt32⟩, media := media.map (·.1), attachments }
+    let g := { w.baseGenesis Schemas.uda now with
+      globals := OrdMap.ofList
+        [ (Schemas.gsNominal, [⟨.assetSpec spec⟩]), (Schemas.gsTerms, [⟨.contractTerms terms⟩])
+        , (Schemas.gsTokens, [⟨.tokenData td⟩]) ]
+      assignments := OrdMap.ofList
+        [(Schemas.osAsset, .structured [(issueSeal now 0 t, ⟨.allocation td.index 1⟩)])] }
+    let tok := Token.ofTokenData w.mediaDir td
+    let (w, a) ← w.finalizeIssuance now .uda g [(t, .nonFungible)]
+      ⟨{ idx := 0, id := toString g.contractId, schema := .uda, addedAt := now, name
+         ticker := some ticker, details, precision, initialSupply := 1, timestamp := now },
+       none, some tok⟩
+    return (w, w.assetUda a (some (TokenLight.ofToken tok)) (some now))
 
 /-- `issue_asset_ifa(...)`: issued amounts, inflation rights (max supply = issued
 + inflation), an optional reject list URL, link right and linked-from contract, whose checks

@@ -327,8 +327,8 @@ session with a new handle: the proxy keys, the indexer connected (`IndexerNet.co
 chains; a failure keeps the old session. Unless skipped, the consistency check follows: a colored
 then a vanilla full scan through the session's indexer, after which every unspent existing TXO
 must be one of BDK's unspent outputs or an input of an outgoing transfer waiting for its
-counterparty. A failed check keeps the session and BDK's view, the database changes of its syncs
-roll back. -/
+counterparty, and every `media` row's file must be in the media directory. A failed check keeps the
+session and BDK's view, the database changes of its syncs roll back. -/
 def goOnline (w : Wallet) (world : World) (skipConsistencyCheck : Bool := false)
     (evmChains : List (Nat × Evm.EvmChain) := []) (proxyAuthKeys : List (String × String) := [])
     (vanillaSyncLookback : Nat := 20) (failedWitnessReceiveGraceSecs : Nat := 604800)
@@ -363,9 +363,13 @@ def goOnline (w : Wallet) (world : World) (skipConsistencyCheck : Bool := false)
     fun (tx, _) => tx.inputs.map (·.prevout)
   let diff := synced.db.txos.filter fun t =>
     !t.spent && t.exists_ && !utxos.contains t.outpoint && !spentByOwn.contains t.outpoint
-  if diff.isEmpty then (synced, o, .ok ())
-  else (w.keepBdk synced, o,
+  if !diff.isEmpty then (w.keepBdk synced, o,
     .error (.inconsistency s!"spent bitcoins with another wallet: {diff.map (·.outpoint)}"))
+  -- every media the database knows is a file of the media directory
+  else if synced.db.media.any fun m => !world.fs.exists_ (Backup.join w.mediaDir m.digest) then
+    (w.keepBdk synced, o,
+      .error (.inconsistency "DB media do not match with the ones stored in media directory"))
+  else (synced, o, .ok ())
 
 end Wallet
 

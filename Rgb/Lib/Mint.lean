@@ -87,8 +87,10 @@ def mintBegin (w : Wallet) (world : World) (o : Online) (assetId : String) (reci
     (some world.chain.spvResolver)).mapError fun e => .internal (reprStr e)
   let w := { w with stock := w.stock.storeSpvProofs proofs }
   let hash := (ProxyCrypto.Payload.consignment c).hash
+  -- the media of the contract terms only
+  let medias := ((w.db.asset? assetId).map (w.assetMedias · none)).getD []
   let (posted, world) :=
-    (postTransferData [lr] c opKey (some senderEndpoint) hash false).exec world
+    (postTransferData [lr] c medias opKey (some senderEndpoint) hash false).exec world
   discard posted
   let op := { op with consignments := [(assetId, c)] }
   let some b := w.db.batchByTxid? op.txid false | throw (.internal "missing batch transfer")

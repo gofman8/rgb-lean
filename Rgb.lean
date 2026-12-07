@@ -99,6 +99,7 @@ import Rgb.Lib.Lifecycle
 import Rgb.Examples.Lifecycle
 import Rgb.Examples.ReceiveInvoice
 import Rgb.Examples.Assets
+import Rgb.Examples.Media
 import Rgb.Examples.RejectListWallet
 import Rgb.Examples.ReceiveChecks
 import Rgb.Examples.Indexer

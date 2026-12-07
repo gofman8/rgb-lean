@@ -14,26 +14,38 @@ and finalizing return.
 
 namespace Rgb.Lib
 
+open Backup (FsM)
+
 namespace Wallet
 
-/-- `import_contract` once its file loaded as a contract: the schema, its support, an asset not
-known yet, the validation, then the import; a backup becomes required. -/
-def importLoadedContract (w : Wallet) (now : Nat) (c : Consignment) : Result Wallet := do
-  let some schema := AssetSchema.ofSchemaId? c.schemaId
-    | throw (.unknownRgbSchema (toString c.schemaId))
-  w.checkSchemaSupport schema
-  let id := toString c.contractId
-  if (w.db.asset? id).isSome then throw (.assetAlreadyKnown id)
-  match c.validate false schema.rules .dumb { chainNet := w.chainNet } with
-  | .error e => throw (.consignmentValidationFailed (reprStr e))
-  | .ok _ => pure ()
-  let w ← w.saveNewAsset now schema c.genesis
-  return w.updateBackupInfo now
+/-- `import_contract` once its file loaded as a contract, on a file system: the schema, its
+support, an asset not known yet, the validation, then the media the contract defines, from the
+media directory or else from the files given (`saveProvidedAttachments`, `invalidAttachments`
+when one is neither), then the import, whose failure removes the media saved; a backup becomes
+required. -/
+def importLoadedContract (w : Wallet) (now : Nat) (c : Consignment)
+    (mediaFilePaths : List String := []) : FsM Wallet := do
+  let schema ← FsM.ofResult do
+    let some schema := AssetSchema.ofSchemaId? c.schemaId
+      | throw (.unknownRgbSchema (toString c.schemaId))
+    w.checkSchemaSupport schema
+    let id := toString c.contractId
+    if (w.db.asset? id).isSome then throw (.assetAlreadyKnown id)
+    match c.validate false schema.rules .dumb { chainNet := w.chainNet } with
+    | .error e => throw (.consignmentValidationFailed (reprStr e))
+    | .ok _ => pure schema
+  let some saved ← w.saveProvidedAttachments (extractAttachments schema c.genesis) mediaFilePaths
+    | throw (.invalidAttachments "media defined by the contract was not provided")
+  match w.saveNewAsset now schema c.genesis with
+  | .ok w => return w.updateBackupInfo now
+  | .error e => discardMediaFiles saved; throw e
 
 /-- `import_contract` of the file at `contractPath`: it must open as a regular file
 (`invalidFilePath`), hold at most `maxContractSize` bytes (`fileTooLarge`) and load as a contract
-(`invalidContract`, each with the path); then `importLoadedContract`. -/
-def importContract (w : Wallet) (world : World) (contractPath : String) : Result Wallet := do
+(`invalidContract`, each with the path); then `importLoadedContract` with the media files given,
+on the world's file system, which the result carries. -/
+def importContract (w : Wallet) (world : World) (contractPath : String)
+    (mediaFilePaths : List String := []) : Result (Wallet × World) := do
   let (f, size) ← match world.fs.get? contractPath with
     | none | some .dir => throw (.invalidFilePath contractPath)
     | some (.file t) => pure (none, t.utf8ByteSize)
@@ -42,7 +54,8 @@ def importContract (w : Wallet) (world : World) (contractPath : String) : Result
   if size > maxContractSize then throw (.fileTooLarge contractPath maxContractSize)
   let some c := f.bind fun f => (f.loadConsignment false).toOption
     | throw (.invalidContract contractPath)
-  w.importLoadedContract world.now c
+  let (r, fs) := (w.importLoadedContract world.now c mediaFilePaths).exec world.fs
+  return (← r, { world with fs })
 
 /-- The genesis-only consignment of a known asset, which `export_contract` writes. -/
 def contractConsignment (w : Wallet) (assetId : String) : Result Consignment := do
@@ -68,14 +81,16 @@ def exportContract (w : Wallet) (world : World) (assetId destinationDir : String
 
 /-- `provide_out_of_band_consignment` of the file at `consignmentPath`: online, then the file
 must load as a transfer consignment (`invalidFilePath` for a missing file, bytes that do not
-decode or a contract), before any receive is matched; then `provideOutOfBandConsignment`. -/
+decode or a contract), before any receive is matched; then `provideOutOfBandConsignment` with the
+media files given. -/
 def provideOutOfBandConsignmentFile (w : Wallet) (world : World) (o : Online)
-    (consignmentPath : String) : Result (Wallet × World × List (Nat × RefreshedTransfer)) := do
+    (consignmentPath : String) (mediaFilePaths : List String := []) :
+    Result (Wallet × World × List (Nat × RefreshedTransfer)) := do
   w.checkOnline o
   let some c := (match world.fs.get? consignmentPath with
       | some (.rgb f _) => (f.loadConsignment true).toOption
       | _ => none) | throw (.invalidFilePath consignmentPath)
-  w.provideOutOfBandConsignment world o c
+  w.provideOutOfBandConsignment world o c mediaFilePaths
 
 /-- `inspect_fascia` of a wallet: the PSBT, then the fascia file; every PSBT input must carry the
 output it spends and pay the wallet. Each bundle's inputs resolve from the allocations the stash

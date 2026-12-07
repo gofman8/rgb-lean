@@ -37,13 +37,14 @@ open ReceiveInvoiceScenario (fiveSchemas assetOf)
 #guard alice4u.listAssets [] == alice4u.listAssets AssetSchema.all
 -- a UDA's token: the fixed index, nothing else
 def udaIssued : Wallet × AssetUDA :=
-  (alice4.issueAssetUda 1700000800 "NFT" "Unique" none 0).toOption.get!
+  ((alice4.issueAssetUda 1700000800 "NFT" "Unique" none 0).exec {}).1.toOption.get!
 def udaId : String := udaIssued.2.assetId
 #guard udaIssued.2.token == some { index := 0 } && udaIssued.2.media == none
 #guard alice4u.listAssets [.uda] == { uda := some [udaIssued.2] }
 -- a CFA has no ticker; its metadata has none either
 def cfaIssued : Wallet × AssetCFA :=
-  (alice4.issueAssetCfa 1700000900 "Collectible" (some "Rare") 0 [300, 300]).toOption.get!
+  ((alice4.issueAssetCfa 1700000900 "Collectible" (some "Rare") 0 [300, 300]).exec
+    {}).1.toOption.get!
 #guard (cfaIssued.2.name, cfaIssued.2.details, cfaIssued.2.issuedSupply, cfaIssued.2.balance)
   == ("Collectible", some "Rare", 600, ⟨600, 600, 600⟩)
 #guard (cfaIssued.1.listAssets [.cfa]).cfa == some [cfaIssued.2]
@@ -72,7 +73,8 @@ def usdtMetadata : AssetMetadata :=
 -- each schema's contract, imported, has the issuer's metadata
 #guard AssetSchema.all.all fun s =>
   let id := assetOf s
-  let imported := (fiveSchemas.contractConsignment id).bind (bob1.importLoadedContract world2.now ·)
+  let imported := (fiveSchemas.contractConsignment id).bind fun c =>
+    ((bob1.importLoadedContract world2.now c).exec {}).1
   (imported.bind (·.getAssetMetadata id)) == fiveSchemas.getAssetMetadata id
 
 /-! ## IFA supplies and reject lists -/
@@ -119,39 +121,67 @@ def links (w : Wallet) (id : String) : Result (Option String × Option String) :
 
 /-! ## A UDA token with media, attachments, embedded media and reserves -/
 
-def bytes32 (b : Nat) : Bytes := List.replicate 32 b.toUInt8
 def png : MediaType := { ty := "image", subtype := some "png", charset := none }
 def txt : MediaType := { ty := "text", subtype := some "plain", charset := none }
-/-- A token no rgb-lib issuance makes: attachment 1 shares its digest with the token's media. -/
+/-- Media files given to Bob: two PNG images and a text. -/
+def termsPng : String := "\x89PNG\r\n\x1a\nterms"
+def zeroPng : String := "\x89PNG\r\n\x1a\nzero"
+def tokenTxt : String := "the token's own text"
+def givenFs : Backup.Fs :=
+  [("/given/terms.png", termsPng), ("/given/zero.png", zeroPng), ("/given/token.txt", tokenTxt)]
+    |>.foldl (fun fs (p, t) => fs.write p (.file t)) {}
+def givenPaths : List String := ["/given/terms.png", "/given/zero.png", "/given/token.txt"]
+/-- A token no rgb-lib issuance makes: attachment 1 has the token's media file as a PNG. -/
 def tokenFull : TokenData :=
   { index := ⟨0⟩, ticker := some ⟨"TKN"⟩, name := some ⟨"Token"⟩, details := some ⟨"one of a kind"⟩
-    preview := some ⟨png, [1, 2, 3]⟩, media := some ⟨txt, bytes32 7⟩
-    attachments := [(0, ⟨png, bytes32 8⟩), (1, ⟨png, bytes32 7⟩)]
+    preview := some ⟨png, [1, 2, 3]⟩, media := some ⟨txt, ProxyCrypto.sha256 tokenTxt⟩
+    attachments := [(0, ⟨png, ProxyCrypto.sha256 zeroPng⟩), (1, ⟨png, ProxyCrypto.sha256 tokenTxt⟩)]
     reserves := some ⟨default, [9]⟩ }
 /-- Alice's UDA contract with that token and a media in its terms. -/
 def udaFull : Consignment :=
   let c := (udaIssued.1.contractConsignment udaId).toOption.get!
   let globals := (c.genesis.globals.insert Schemas.gsTokens [⟨.tokenData tokenFull⟩]).insert
-    Schemas.gsTerms [⟨.contractTerms ⟨⟨""⟩, some ⟨png, bytes32 5⟩⟩⟩]
+    Schemas.gsTerms [⟨.contractTerms ⟨⟨""⟩, some ⟨png, ProxyCrypto.sha256 termsPng⟩⟩⟩]
   { c with genesis := { c.genesis with globals } }
 def fullId : String := toString udaFull.contractId
-def bobU : Wallet := (bob1.importLoadedContract world2.now udaFull).toOption.get!
-/-- The media of digest `bytes32 b` in `w`'s media directory. -/
-def mediaAt (w : Wallet) (b : Nat) (mime : String) : Media :=
-  ⟨w.getMediaDir ++ "/" ++ Hex.ofBytes (bytes32 b), Hex.ofBytes (bytes32 b), mime⟩
+/-- Bob's import of it with the media files given, on the file system holding them. -/
+def importU (paths : List String) (fs : Backup.Fs := givenFs) (w : Wallet := bob1) :
+    Result Wallet × Backup.Fs :=
+  (w.importLoadedContract world2.now udaFull paths).exec fs
+def bobU : Wallet := (importU givenPaths).1.toOption.get!
+/-- The media of a file's text in `w`'s media directory. -/
+def mediaAt (w : Wallet) (t : String) (mime : String) : Media :=
+  ⟨w.getMediaDir ++ "/" ++ ProxyCrypto.sha256Hex t, ProxyCrypto.sha256Hex t, mime⟩
+-- the media a contract defines must be in the media directory or given; when one is missing the
+-- import fails and leaves no media behind; an extra file given is ignored
+#guard (importU []).1.map (·.coloredNext)
+  == .error (.invalidAttachments "media defined by the contract was not provided")
+#guard (importU ["/given/terms.png", "/given/token.txt"]).1.map (·.coloredNext)
+  == .error (.invalidAttachments "media defined by the contract was not provided")
+#guard (importU ["/given/terms.png", "/given/token.txt"]).2.children bob1.getMediaDir == []
+#guard ((importU givenPaths).2.children bob1.getMediaDir).length == 3
+#guard (importU givenPaths).2.get? (mediaAt bobU zeroPng "").filePath == some (.file zeroPng)
+-- the files given are all read first: a missing one fails with the file system's error
+#guard (importU ("/given/none" :: givenPaths)).1.map (·.coloredNext)
+  == .error (.io "No such file or directory (os error 2)")
+-- media already in the media directory need not be given
+#guard (importU [] (importU givenPaths).2).1.isOk
+#guard (importU [] (importU givenPaths).2).1.map (·.db.media.length) == .ok 3
 -- listed: the terms media, the token's media and attachments; the media type first saved for a
 -- digest is the one kept
 #guard (bobU.listAssets [.uda]).uda.map (·.map fun a => (a.media, a.token))
-  == some [(some (mediaAt bobU 5 "image/png"),
+  == some [(some (mediaAt bobU termsPng "image/png"),
     some { index := 0, ticker := some "TKN", name := some "Token", details := some "one of a kind"
-           embeddedMedia := true, media := some (mediaAt bobU 7 "text/plain")
-           attachments := [(0, mediaAt bobU 8 "image/png"), (1, mediaAt bobU 7 "text/plain")]
+           embeddedMedia := true, media := some (mediaAt bobU tokenTxt "text/plain")
+           attachments := [(0, mediaAt bobU zeroPng "image/png"),
+             (1, mediaAt bobU tokenTxt "text/plain")]
            reserves := true })]
 #guard (bobU.getAssetMetadata fullId).map (·.token)
   == .ok (some { index := 0, ticker := some "TKN", name := some "Token"
                  details := some "one of a kind", embeddedMedia := some ⟨"image/png", [1, 2, 3]⟩
-                 media := some (mediaAt bobU 7 "text/plain")
-                 attachments := [(0, mediaAt bobU 8 "image/png"), (1, mediaAt bobU 7 "text/plain")]
+                 media := some (mediaAt bobU tokenTxt "text/plain")
+                 attachments := [(0, mediaAt bobU zeroPng "image/png"),
+                   (1, mediaAt bobU tokenTxt "text/plain")]
                  reserves := some ⟨default, [9]⟩ })
 #guard bobU.db.media.map (·.mime) == ["image/png", "text/plain", "image/png"]
 #guard bobU.db.tokenMedias.length == 3

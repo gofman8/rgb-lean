@@ -48,11 +48,7 @@ def release (dir : String) (world : World) : World :=
   { world with fs := { world.fs with locks := world.fs.locks.erase dir } }
 
 /-- A file system step as a wallet step. -/
-def onFs {α : Type} (x : FsM α) : Net α := do
-  let world ← get
-  let (r, fs) := x.exec world.fs
-  set { world with fs := fs }
-  Net.ofResult r
+def onFs {α : Type} (x : FsM α) : Net α := Net.ofFs x
 
 /-- Commit a wallet's state to the database file of `dir`: a new snapshot, which the file names. -/
 def writeDb (dir : String) (w : Wallet) : Net Unit := modify fun world =>

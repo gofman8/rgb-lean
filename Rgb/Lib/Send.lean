@@ -970,33 +970,54 @@ last one being reported when none takes the transfer. -/
 def postRefusals : List Error :=
   [.invoiceNotReserved, .invoiceExpired, .invoiceQuotaExceeded, .transferIdDeleted, .proxyDraining]
 
-/-- `post_transfer_data`: post an asset's consignment for each proxy recipient, encrypted for it
-unless it does not support encryption, to the first usable endpoint that takes it, with the
-proof of work the proxy asks for. A recipient no endpoint takes fails the send; a proxy that
-does not answer aborts it. The model's contracts carry no media. -/
-def postTransferData (recipients : List LocalRecipient) (c : Consignment)
+/-- `post_transfer_data`: post an asset's consignment, then its media, for each proxy recipient,
+encrypted for it unless it does not support encryption, to the first usable endpoint that takes
+them, with the proof of work the proxy asks for. With media, an endpoint whose proxy does not tell
+its `max_media` (`server.info`) is skipped, and one accepting fewer media than the digests posted
+is refused (`proxyTooManyMedia`). A recipient no endpoint takes fails the send; a proxy that does
+not answer, a media file missing from the media directory or a media the proxy refuses aborts
+it. -/
+def postTransferData (recipients : List LocalRecipient) (c : Consignment) (medias : List Media)
     (sender : ProxyCrypto.SecretKey) (senderEndpoint : Option String) (consignmentHash : String)
     (batch : Bool) : Net (List LocalRecipient) := do
   let now ← Net.now
+  let mediaCount := (medias.map (·.digest)).eraseDups.length
   let mut out : List LocalRecipient := []
   for lr in recipients do
     if lr.endpoints.isEmpty then
       out := out ++ [lr]
       continue
     let some se := senderEndpoint | throw (.internal "missing sender transport endpoint")
-    let key := (ProxyCrypto.deriveShared sender (lr.publicKey.getD "")).symKey
-    let file := ProxyCrypto.Blob.forRecipient lr.encryption key (.consignment c)
+    let keys := ProxyCrypto.deriveShared sender (lr.publicKey.getD "")
+    let file := ProxyCrypto.Blob.forRecipient lr.encryption keys.symKey (.consignment c)
     let post := Proxy.ConsignmentPost.make sender (lr.proxyIds sender.pk).1 se consignmentHash batch
       file now
+    -- each media encrypted with its digest as the plaintext hash (`encrypt_to_tempfile`)
+    let mediaPost (m : Media) : Net Proxy.MediaPost := do
+      let bytes ← Net.ofFs (readFile m.filePath)
+      let blob : ProxyCrypto.Blob := if lr.encryption == .unsupported then .plain (.bytes bytes)
+        else ProxyCrypto.Blob.encrypt (.bytes bytes) keys.symKey m.digest
+      return Proxy.MediaPost.make sender post.transferId (keys.mediaId m.digest) blob
     let mut eps := lr.endpoints
     let mut refusal : Option Error := none
     let mut found := false
     for (e, j) in lr.endpoints.zipIdx do
       if !e.usable then continue
+      if mediaCount > 0 then
+        let maxMedia := ((← get).proxies.lookup e.endpoint).bind fun s =>
+          s.serverInfo.result.bind Proxy.proxyMaxMedia
+        let some maxMedia := maxMedia | continue
+        if mediaCount > maxMedia then
+          refusal := some .proxyTooManyMedia
+          continue
       let s ← ProxyClient.proxyAt e.endpoint
       match s.postConsignmentWithPow post now with
       | .ok s' =>
         ProxyClient.storeProxy e.endpoint s'
+        for m in medias do
+          let mp ← mediaPost m
+          ProxyClient.storeProxy e.endpoint
+            (← Net.ofResult ((← ProxyClient.proxyAt e.endpoint).mediaPost mp))
         eps := eps.set j { e with used := true }
         found := true
         break
@@ -1078,7 +1099,9 @@ def sendEndStep (w : Wallet) (txid : Txid) : Net (Wallet × List (String × Cons
   if !expired then
     recipients ← op.recipients.mapM fun (a, ls) => do
       let some c := cons.lookup a | return (a, ls)
-      return (a, ← postTransferData ls c sender op.senderTransportEndpoint
+      let medias := ((w.db.asset? a).map fun x =>
+        w.assetMedias x (if x.schema == .uda then w.getAssetToken x.idx else none)).getD []
+      return (a, ← postTransferData ls c medias sender op.senderTransportEndpoint
         ((hashes.lookup a).getD "") batch)
   let op : PendingOp := { op with consignments := cons, recipients }
   let now ← Net.now

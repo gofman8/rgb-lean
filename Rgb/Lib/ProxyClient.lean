@@ -40,6 +40,13 @@ def exec {α : Type} (x : Net α) (world : World) : Result α × World :=
 /-- The wallet's clock. -/
 def now : Net Nat := do return (← get).now
 
+/-- A step on the world's file system: what it writes stays when it fails. -/
+def ofFs {α : Type} (x : Backup.FsM α) : Net α := do
+  let world ← get
+  let (r, fs) := x.exec world.fs
+  set { world with fs := fs }
+  Net.ofResult r
+
 end Net
 
 namespace ProxyClient

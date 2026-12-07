@@ -317,7 +317,8 @@ structure ProxyReceiveData where
 
 /-- How a receive got its consignment (`ReceiveMode`). -/
 inductive ReceiveMode where
-  | outOfBand
+  /-- Handed over, with the media files given along. -/
+  | outOfBand (mediaFilePaths : List String := [])
   | proxy (d : ProxyReceiveData)
   deriving DecidableEq, Repr, Inhabited
 
@@ -418,7 +419,7 @@ def ackConsignment (w : Wallet) (b : DbBatchTransfer) (tr : DbTransfer) (mode : 
   -- `record_own_ack`, once the ACK is accepted or not needed
   let acked := { w with db := w.db.updateTransfer tr.idx fun t => { t with ack := some true } }
   match mode with
-  | .outOfBand =>
+  | .outOfBand _ =>
     if let some tx := donation then
       broadcastTx w tx
       return (acked.setStatus b.idx .waitingConfirmations now, some .waitingConfirmations)
@@ -449,6 +450,39 @@ def ackConsignment (w : Wallet) (b : DbBatchTransfer) (tr : DbTransfer) (mode : 
           return (w.setStatus b.idx .waitingConfirmations now, some .waitingConfirmations)
         return (w.setStatus b.idx .waitingBroadcast now, some .waitingBroadcast)
 
+/-- `fetch_and_save_attachments`: the media of a received contract missing from the media
+directory. Out of band, from the files given (`saveProvidedAttachments`); through a proxy, each by
+`media.get` under its media id, decrypted with the key shared with the sender and checked against
+its digest (`decrypt_blob_with_shared_key_to_file`). `false` when some media is missing; the media
+saved are removed then, and when a step fails (a proxy that does not answer, a blob that does not
+decrypt to its digest). -/
+def fetchAndSaveAttachments (w : Wallet) (b : DbBatchTransfer) (attachments : List Attachment)
+    (mode : ReceiveMode) : Net Bool := do
+  match mode with
+  | .outOfBand paths =>
+    return (← Net.ofFs (w.saveProvidedAttachments attachments paths)).isSome
+  | .proxy d =>
+    let recipient : SecretKey := ⟨b.operationSecretKey.getD ""⟩
+    let keys := deriveShared recipient d.senderPubkey
+    let fetch (digest dst : String) : Net Bool := do
+      match (← ProxyClient.proxyAt d.proxyUrl).mediaGet d.transferId (keys.mediaId digest) with
+      | none => return false
+      | some blob =>
+        let p ← Net.ofResult (blob.decryptShared d.recipientEncryption recipient d.senderPubkey
+          digest)
+        Net.ofFs (writeFileAtomic dst p.render)
+        return true
+    let mut saved : List String := []
+    for a in attachments do
+      let digest := Hex.ofBytes a.digest
+      let dst := Backup.join w.mediaDir digest
+      if (← get).fs.exists_ dst then continue
+      match ← Net.attempt (fetch digest dst) with
+      | .ok true => saved := saved ++ [dst]
+      | .ok false => Net.ofFs (discardMediaFiles saved); return false
+      | .error e => Net.ofFs (discardMediaFiles saved); throw e
+    return true
+
 /-- What the claims of a received consignment decide. -/
 inductive ClaimsStep where
   /-- The consignment waits: its locks are saved, or no usable endpoint reaches the bridge. -/
@@ -472,12 +506,13 @@ An expired lock refuses the consignment. While some are not confirmed the consig
 locks saved with the digest of its file. The paying mint is checked once, after the other mints
 it relies on, assuming its lock: refused when its lock is not recorded and its block is too far,
 when invalid, or, its lock not recorded, when the asset's reject list rejects what it pays
-(`receiving`, of consignment `c`); else saved, and from then on it is waited for until its lock
-is confirmed or expired. A missing or misconfigured EVM endpoint makes it wait. -/
+(`receiving`, of consignment `c`), or when `fetchMedia` does not get the media of an unknown
+asset; else saved, and from then on it is waited for until its lock is confirmed or expired. A
+missing or misconfigured EVM endpoint makes it wait. -/
 def resolveReceivedClaims (w : Wallet) (tr : DbTransfer) (file : Payload) (bridge : EvmContract)
     (pv : PendingValidation) (claims : List Claim) (payingClaim : Option Claim) (checked : Bool)
-    (r : Resolver) (schema : AssetSchema) (c : Consignment) (receiving : List Opout) :
-    Net ClaimsStep := do
+    (r : Resolver) (schema : AssetSchema) (c : Consignment) (receiving : List Opout)
+    (fetchMedia : Net Bool) : Net ClaimsStep := do
   let world ← get
   let chainId := bridge.chainId.toNat
   let receivedMint : Option Evm.ReceivedMint := payingClaim.map fun cl =>
@@ -527,6 +562,9 @@ def resolveReceivedClaims (w : Wallet) (tr : DbTransfer) (file : Payload) (bridg
         | .ok () => pure ()
         | .error (.consignmentRejected _) => return .refuse true
         | .error e => throw e
+      -- the media of an unknown asset is fetched at the check: its proxy may drop it before the
+      -- lock is made
+      if !(← fetchMedia) then return .refuse true
       -- a backup older than the check misses it
       let info := { w.db.backupInfo with lastOperationTimestamp := world.now }
       w := { w with receivedMints := (w.receivedMints.filter (·.1 != tr.idx)) ++ [(tr.idx, rm)]
@@ -584,7 +622,9 @@ receiver is refused unless the wallet accepts mints, it came through a proxy, an
 gets the whole amount of its claim; claims are then resolved (`resolveReceivedClaims`). After
 phase 2 the opouts paying the receiver pass the asset's reject list, unless the consignment is a
 mint paying the receiver, its lock finalized: the mint completes whatever the wallet does. A
-rejected one is refused, NACKed when it came through a proxy. -/
+rejected one is refused, NACKed when it came through a proxy. An unknown asset's media is fetched
+(`fetchAndSaveAttachments`) before the asset is saved, and the consignment refused when some is
+missing. -/
 def processReceived (w : Wallet) (b : DbBatchTransfer) (file : Payload) (mode : ReceiveMode) :
     Net (Wallet × Option TransferStatus) := do
   let world ← get
@@ -649,7 +689,7 @@ def processReceived (w : Wallet) (b : DbBatchTransfer) (file : Payload) (mode : 
   let received := (receiving.map fun (o, st) => (assignmentOf o st).mainAmount).sum
   let mut payingClaim : Option Claim := none
   if let some opid := payingOpid then
-    if !w.acceptsReceivedMints || mode == .outOfBand then return ← refuse false
+    if !w.acceptsReceivedMints || mode matches .outOfBand _ then return ← refuse false
     let claim := claims.find? (·.opid == opid)
     if claim.map (·.amount.toNat) != some received || receiving.any (·.1.op != opid) then
       return ← refuse false
@@ -673,8 +713,12 @@ def processReceived (w : Wallet) (b : DbBatchTransfer) (file : Payload) (mode : 
   let mut receivedMint : Option Evm.ReceivedMint := none
   let mut supply : Option Nat := none
   if let some bridge := bridge then
+    let fetchMedia : Net Bool :=
+      if at_.assetId.isNone && (w.db.asset? (toString c.contractId)).isNone then
+        w.fetchAndSaveAttachments b (extractAttachments schema c.genesis) mode
+      else pure true
     match ← w.resolveReceivedClaims tr file bridge pv claims payingClaim checked r schema c
-        (receiving.map (·.1)) with
+        (receiving.map (·.1)) fetchMedia with
     | .wait w' => return (w', none)
     | .refuse mint => return ← refuse mint
     | .confirmed pv' rm s =>
@@ -698,6 +742,8 @@ def processReceived (w : Wallet) (b : DbBatchTransfer) (file : Payload) (mode : 
   if let some rm := receivedMint then
     w := { w with receivedMints := (w.receivedMints.filter (·.1 != tr.idx)) ++ [(tr.idx, rm)] }
   if (w.db.asset? (toString c.contractId)).isNone then
+    if !(← w.fetchAndSaveAttachments b (extractAttachments schema c.genesis) mode) then
+      return ← refuse receivedMint.isSome
     w ← Net.ofResult (w.saveNewAsset now schema c.genesis (some (issuedSupplyOf c)))
   w := w.setKnownSupply (toString c.contractId) supply
   let setAsset (a : DbAssetTransfer) : DbAssetTransfer :=
@@ -728,8 +774,10 @@ def processReceived (w : Wallet) (b : DbBatchTransfer) (file : Payload) (mode : 
   w.ackConsignment b tr mode donation (mint := payingClaim.isSome)
 
 /-- Hand over a consignment received out of band (`provide_out_of_band_consignment`):
-every pending out-of-band receive it pays is processed, reported as `refresh` reports it. -/
-def provideOutOfBandConsignment (w : Wallet) (world : World) (o : Online) (c : Consignment) :
+every pending out-of-band receive it pays is processed with the media files given, reported as
+`refresh` reports it. -/
+def provideOutOfBandConsignment (w : Wallet) (world : World) (o : Online) (c : Consignment)
+    (mediaFilePaths : List String := []) :
     Result (Wallet × World × List (Nat × RefreshedTransfer)) := do
   w.checkOnline o
   let now := world.now
@@ -750,7 +798,7 @@ def provideOutOfBandConsignment (w : Wallet) (world : World) (o : Online) (c : C
       if let some (_, tr) := w.db.incomingTransfer? b.idx then
         w.modifyFiles fun f =>
           { f with provided := (f.provided.filter (·.1 != tr.idx)) ++ [(tr.idx, c)] }
-      let (w', st) ← w.processReceived b (.consignment c) .outOfBand
+      let (w', st) ← w.processReceived b (.consignment c) (.outOfBand mediaFilePaths)
       w := w'
       out := out ++ [(b.idx, ⟨st, none⟩)]
     return (w, out)
@@ -857,7 +905,7 @@ def waitSafeHeight (w : Wallet) (b : DbBatchTransfer) : Net (Wallet × Option Tr
   if notSafe then return (w, none)
   let payingTx := (rc.consignment.bundles.find? (·.witnessId == txid)).map (·.tx)
   let donation := if (confirmationsOf world.chain txid).isSome then payingTx else none
-  let mode ← if (w.db.endpointsOf tr.idx).isEmpty then pure ReceiveMode.outOfBand else do
+  let mode ← if (w.db.endpointsOf tr.idx).isEmpty then pure (ReceiveMode.outOfBand []) else do
     let some e := (w.db.recipientProxiesOf tr.idx).find? (·.used)
       | throw (.internal "there should be 1 used transport endpoint")
     let some dl := (← w.files).downloads.lookup tr.idx

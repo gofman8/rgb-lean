@@ -336,7 +336,8 @@ def reusedW : Wallet × World × ReceiveData :=
 /-! ## A NACK of an invalid consignment fails the send -/
 
 def bobKnows : Wallet :=
-  (bob1.importLoadedContract world2.now (alice5.contractConsignment usdt).toOption.get!).toOption.get!
+  ((bob1.importLoadedContract world2.now (alice5.contractConsignment usdt).toOption.get!).exec
+    {}).1.toOption.get!
 def rn : Wallet × World × ReceiveData :=
   (bobKnows.blindReceive wp (some usdt) (.fungible 10) exp [endpoint]
     (online := some bobO)).toOption.get!
