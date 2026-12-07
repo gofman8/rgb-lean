@@ -136,6 +136,12 @@ def firstInput : Opout :=
     kt.transition.inputs.toList.head?).getD default
 #guard (inspectAs alice5 world2.chain otherInputs).map (·.txid)
   == .error (.rgbInspection s!"bundle for contract {usdtCid}: unknown input {firstInput}")
+-- a wallet whose stash lacks the bundle's contract cannot inspect it
+def bobInputs : Tx :=
+  let ins := (bob1.listUnspents.take 2).map fun u => (⟨u.utxo.outpoint, 0xFFFFFFFD⟩ : TxIn)
+  { begun.2.tx with inputs := ins }
+#guard (inspectAs bob1 world2.chain bobInputs).map (·.txid)
+  == .error (.internal (reprStr (StockError.inconsistency (.contractAbsent usdtCid))))
 -- a spent output whose allocation the bundle does not spend is refused: it would be lost
 def burnTx : Tx := IfaOperations.burnBegun.2.tx
 def linkUtxo : Outpoint := ((IfaOperations.burnBegun.1.listUnspents.find? fun u =>
