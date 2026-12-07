@@ -218,6 +218,8 @@ open TransferScenario
 -- a donation is broadcast at its end: unsigned, the node refuses it
 #guard (donBegun.1.sendEnd world2 aliceO (.ok donBegun.2.psbt)).map (·.2.2) ==
   .error (unsignedRefusal (donBegun.2.psbt.tx.inputs.headD default).prevout)
+-- a transfer's end broadcasts nothing, so its unsigned PSBT ends
+#guard (begun.1.sendEnd world2 aliceO (.ok begun.2.psbt)).isOk
 -- another wallet's PSBT is unknown to it
 #guard (bob1.sendEnd world2 bobO (begun.1.signed begun.2.psbt)).map (·.2.2) ==
   .error (.unknownTransfer (toString begun.2.txid))
