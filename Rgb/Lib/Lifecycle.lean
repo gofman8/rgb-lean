@@ -1,5 +1,4 @@
 import Rgb.Lib.ProxyClient
-import Rgb.Lib.Multisig
 import Rgb.Lib.Upgrade
 
 /-!
@@ -7,7 +6,7 @@ import Rgb.Lib.Upgrade
 
 `Wallet::new`, `Wallet::load`, dropping a wallet, `backup`, `backup_info` and `restore_backup`
 over the wallet directories of the world's file system (`wallet/singlesig.rs`, `core.rs`,
-`backup.rs`), and the directory of `MultisigWallet::new` (`wallet/multisig.rs`).
+`backup.rs`), and `MultisigWallet::new` (`wallet/multisig.rs`).
 
 A wallet directory is `<data dir>/<master fingerprint>`. An open wallet holds the directory's
 lock for its lifetime, so a second instance, a load or a restore into it is refused. The
@@ -34,7 +33,7 @@ namespace Wallet
 
 /-- What the database keeps of a wallet: all but the mnemonic and the online session. -/
 def stored (w : Wallet) : Wallet :=
-  { w with keys := { w.keys with mnemonic := none }, onlineId := none, evmChains := [],
+  { w with keys := w.keys.withoutMnemonic, onlineId := none, evmChains := [],
            proxyAuthKeys := [] }
 
 /-- `backup_info`: whether an operation came after the last backup. -/
@@ -79,12 +78,14 @@ def readDb (dir : String) : Net (Option Wallet) := do
   | some _, none => throw (.database notADatabase)
 
 /-- The public descriptors of a wallet's keys, which BDK stores. -/
-def publicDescriptors (k : SinglesigKeys) (network : BitcoinNetwork) : Result WalletDescriptors :=
-  (SinglesigKeys.buildDescriptors { k with mnemonic := none } network).map (·.1)
+def publicDescriptors (k : WalletKeys) (network : BitcoinNetwork) : Result WalletDescriptors :=
+  match k with
+  | .singlesig k => (SinglesigKeys.buildDescriptors { k with mnemonic := none } network).map (·.1)
+  | .multisig _ d => .ok d
 
 /-- `setup_bdk` on a stored wallet: BDK's genesis check, then the public descriptors it stored,
 the colored (external) one first. -/
-def checkBdk (stored : Wallet) (data : WalletData) (keys : SinglesigKeys) : Result Unit := do
+def checkBdk (stored : Wallet) (data : WalletData) (keys : WalletKeys) : Result Unit := do
   if stored.data.bitcoinNetwork != data.bitcoinNetwork then throw .bitcoinNetworkMismatch
   let loaded ← publicDescriptors stored.keys data.bitcoinNetwork
   let expected ← publicDescriptors keys data.bitcoinNetwork
@@ -96,7 +97,7 @@ def checkBdk (stored : Wallet) (data : WalletData) (keys : SinglesigKeys) : Resu
 /-- `setup_db`: the wallet the database file of `dir` holds, an empty database when there is
 none, with the migrations it lacks applied and committed; the legacy consignment files are
 renamed before the migration recording their extension. -/
-def setupDb (dir : String) (data : WalletData) (keys : SinglesigKeys) : Net Wallet := do
+def setupDb (dir : String) (data : WalletData) (keys : WalletKeys) : Net Wallet := do
   let stored ← match ← readDb dir with
     | some s => pure s
     | none => pure ({ data, keys, db := { migrations := [] } } : Wallet)
@@ -109,13 +110,15 @@ def setupDb (dir : String) (data : WalletData) (keys : SinglesigKeys) : Net Wall
 
 /-- `setup_bdk`: a stored changeset is checked against the network and descriptors. Without one,
 the legacy stores are imported and checked when they hold a changeset, else the wallet's BDK
-data is made; it is committed, then the stores read in full are removed. -/
-def setupBdk (dir : String) (stored : Wallet) (data : WalletData) (keys : SinglesigKeys) :
+data is made; it is committed, then the stores read in full are removed. A multisig descriptor
+that repeats a key is refused as BDK reads it. -/
+def setupBdk (dir : String) (stored : Wallet) (data : WalletData) (keys : WalletKeys) :
     Net Wallet := do
   if stored.db.hasBdkChangeset then
     Net.ofResult (checkBdk stored data keys)
     return stored
   let (imported, read) ← onFs (Upgrade.importLegacyBdkStore dir)
+  if let some k := keys.multisig? then Net.ofResult (k.checkRepeatedKeys data.bitcoinNetwork)
   let w := { stored with data, keys, db := { stored.db with hasBdkChangeset := true } }
   let w ← match imported with
     | some c =>
@@ -150,24 +153,29 @@ def migrateRgbFs (dir : String) (w : Wallet) : Net Wallet := do
 /-- `new_locked`: the steps of `Wallet::new` after the directory lock, which a failure releases;
 the files written before it stay. The settings fixed at creation are checked before any reaches
 the database; a wallet without a manifest but with a database predates manifests and was created
-without address reuse. -/
-def newLocked (data : WalletData) (keys : SinglesigKeys) (dir : String) : Net Wallet := do
+without address reuse. A multisig wallet has no manifest and makes its `hub_ops` directory. -/
+def newLocked (data : WalletData) (keys : WalletKeys) (dir : String) : Net Wallet := do
   -- `setup_new_wallet`
   if data.maxAllocationsPerUtxo == 0 then throw .noMaxAllocationsPerUtxo
   onFs do
     FsM.io (·.createDirAll (join dir assetsDir))
     FsM.io (·.createDirAll (join dir mediaDirName))
     FsM.io (·.touch (join dir logFile))
-  let requested := Manifest.ofSettings data keys
+  let requested? : Option Manifest := match keys with
+    | .singlesig k => some (Manifest.ofSettings data k)
+    | .multisig .. => none
   let manifestPath := join dir walletManifestFile
-  match ← onFs (FsM.readText manifestPath) with
-  | some text => Net.ofResult ((Manifest.read text).bind (·.checkSettings requested))
-  | none =>
-    if (← get).fs.exists_ (join dir dbFile) then
-      if data.addressReuseVanilla then
-        throw (.walletSettingMismatch "address_reuse_vanilla" "false" "true")
-      if data.addressReuseColoredAuto then
-        throw (.walletSettingMismatch "address_reuse_colored_auto" "false" "true")
+  match requested? with
+  | none => onFs (FsM.io (·.createDirAll (join dir hubOpsDir)))
+  | some requested =>
+    match ← onFs (FsM.readText manifestPath) with
+    | some text => Net.ofResult ((Manifest.read text).bind (·.checkSettings requested))
+    | none =>
+      if (← get).fs.exists_ (join dir dbFile) then
+        if data.addressReuseVanilla then
+          throw (.walletSettingMismatch "address_reuse_vanilla" "false" "true")
+        if data.addressReuseColoredAuto then
+          throw (.walletSettingMismatch "address_reuse_colored_auto" "false" "true")
   let base ← migrateRgbFs dir (← setupBdk dir (← setupDb dir data keys) data keys)
   -- `setup_rgb`
   if data.supportedSchemas.isEmpty then throw .noSupportedSchemas
@@ -176,9 +184,11 @@ def newLocked (data : WalletData) (keys : SinglesigKeys) (dir : String) : Net Wa
       throw (.cannotUseSchemaOnMainnet s)
   let stock := data.supportedSchemas.foldl (fun st s => st.importSchema s.rules) base.stock
   -- the manifest, then the lock for the wallet's lifetime
-  modify fun world => { world with fs := world.fs.write manifestPath (.file requested.render) }
+  if let some requested := requested? then
+    modify fun world => { world with fs := world.fs.write manifestPath (.file requested.render) }
   modify fun world => { world with fs := { world.fs with locks := world.fs.locks ++ [dir] } }
-  return { base with data, keys, stock, onlineId := none, evmChains := [], proxyAuthKeys := [] }
+  return { base with data, keys, stock, onlineId := none, evmChains := [], proxyAuthKeys := []
+                     acceptsReceivedMints := keys.multisig?.isNone }
 
 end Lifecycle
 
@@ -223,25 +233,17 @@ def backup (w : Wallet) (backupPath password salt nonce : String)
 
 end Wallet
 
-/-- `MultisigWallet::new` on the world's file system: address reuse, the keys and the allocation
-cap, then the lock of the directory its descriptors name, held from then on, the `assets`,
-`media_files` and `hub_ops` directories and the log, then the BDK and RGB checks of
-`MultisigKeys.checkNewWallet`. The wallet's state is a `Multisig.Party`; the result is its
-directory. -/
-def MultisigKeys.newWallet (k : MultisigKeys) (data : WalletData) : Net String := do
+/-- `MultisigWallet::new` on the world's file system: no address reuse, the keys and the
+allocation cap, then the lock of the directory its descriptors name and the steps of
+`Lifecycle.newLocked`: an existing directory is opened as `Wallet::new` opens one, its database
+upgraded. -/
+def MultisigKeys.newWallet (k : MultisigKeys) (data : WalletData) : Net Wallet := do
   if data.addressReuseVanilla || data.addressReuseColoredAuto then
     throw (.unsupportedAddressReuse "multisig wallets don't support it")
   let d ← Net.ofResult (k.buildDescriptors data.bitcoinNetwork)
   if data.maxAllocationsPerUtxo == 0 then throw .noMaxAllocationsPerUtxo
   let dir ← Lifecycle.onFs (Backup.lockWalletDir data.dataDir d.multisigDirName true)
-  Lifecycle.onFs do
-    FsM.io (·.createDirAll (join dir assetsDir))
-    FsM.io (·.createDirAll (join dir mediaDirName))
-    FsM.io (·.touch (join dir logFile))
-    FsM.io (·.createDirAll (join dir hubOpsDir))
-  let _ ← Net.ofResult (k.checkNewWallet data)
-  modify fun world => { world with fs := { world.fs with locks := world.fs.locks ++ [dir] } }
-  return dir
+  Lifecycle.newLocked data (.multisig k d) dir
 
 /-- `restore_backup(backup_path, password, target_dir)` on the world's file system; the log is
 named by the world's clock. -/

@@ -59,6 +59,13 @@ def behind : World := rewriteDb closed1 dir1 (recorded (migrationNames.take 12))
 def caughtUp : Wallet × World := opened (Wallet.new dataOf k1) behind
 #guard caughtUp.1.db.migrations == migrationNames
 #guard (storedIn caughtUp.2 dir1).map (·.db.migrations) == some migrationNames
+-- `MultisigWallet::new` on an existing directory runs them too
+def msBehind : World := rewriteDb msClosed msDir (recorded (migrationNames.take 12))
+#guard ((msKeys.newWallet msData).exec msBehind).1.map (·.db.migrations) == .ok migrationNames
+#guard (storedIn ((msKeys.newWallet msData).exec msBehind).2 msDir).map (·.db.migrations)
+  == some migrationNames
+#guard errorOf (msKeys.newWallet msData) (rewriteDb msClosed msDir
+  (recorded (migrationNames ++ [future]))) == some newerErr
 -- `load` runs them as `new` does
 #guard (opened (Wallet.load "/data" fp1 none) behind).1.db.migrations == migrationNames
 
@@ -141,7 +148,7 @@ def closedS : World := aliceS.close e1.2.1
 def legacyS : World := rewriteDb closedS aliceDir (recorded (before proxyV1))
 -- opened again, both sends have failed, at the time of the upgrade; the other transfers keep
 -- their status and the kinds stay
-def upgradedS : Wallet × World := opened (Wallet.new aliceS.data aliceS.keys) legacyS
+def upgradedS : Wallet × World := opened (Wallet.new aliceS.data aliceS.keys.singlesig?.get!) legacyS
 #guard (batchOf upgradedS.1 t1).map (fun b => (b.status, b.updatedAt)) ==
   some (.failed, legacyS.now)
 #guard (batchOf upgradedS.1 t2).map (fun b => (b.status, b.updatedAt)) ==
@@ -166,7 +173,7 @@ def bobS : Wallet := rcv2.1
 def bobDir : String := bobS.walletDir
 def legacyB : World :=
   rewriteDb (bobS.close e1.2.1) bobDir (recorded (before proxyV1))
-def upgradedB : Wallet × World := opened (Wallet.new bobS.data bobS.keys) legacyB
+def upgradedB : Wallet × World := opened (Wallet.new bobS.data bobS.keys.singlesig?.get!) legacyB
 def rcvBatches (w : Wallet) : List (Option TransferStatus) :=
   [rcv1.2.batchTransferIdx, rcv2.2.batchTransferIdx].map fun i => (w.db.batch? i).map (·.status)
 #guard rcvBatches bobS == [some .waitingCounterparty, some .waitingCounterparty]
@@ -175,7 +182,7 @@ def onB : Wallet × Online × Result Unit := upgradedB.1.goOnline upgradedB.2
 def refreshedB : Wallet := ((onB.1.refresh upgradedB.2 onB.2.1).toOption.map (·.1)).getD default
 #guard rcvBatches refreshedB == [some .failed, some .failed]
 -- with its record complete, the begun send stays initiated and ends
-def reopenedS : Wallet × World := opened (Wallet.new aliceS.data aliceS.keys) closedS
+def reopenedS : Wallet × World := opened (Wallet.new aliceS.data aliceS.keys.singlesig?.get!) closedS
 #guard (batchOf reopenedS.1 t2).map (·.status) == some .initiated
 
 /-! ## Transitions of old outgoing transfers -/
@@ -190,7 +197,7 @@ def noTransitions (w : Wallet) : Wallet :=
 #guard !((kinds (noTransitions aliceS) e1.2.1).toOption.any (·.contains .inflation))
 -- opened again, the migration gives each the transition it had
 def backfilled : Wallet × World :=
-  opened (Wallet.new aliceS.data aliceS.keys) (rewriteDb closedS aliceDir noTransitions)
+  opened (Wallet.new aliceS.data aliceS.keys.singlesig?.get!) (rewriteDb closedS aliceDir noTransitions)
 #guard kinds backfilled.1 backfilled.2 == kinds aliceS e1.2.1
 #guard backfilled.1.db.assetTransfers.map (·.transitionType) ==
   aliceS.db.assetTransfers.map (·.transitionType)
@@ -377,8 +384,8 @@ def stashS : MemStashV0 := dumpStash aliceS.stock
 def stateS : MemStateV0 := dumpState aliceS.stock
 def indexS : MemIndexV0 := dumpIndex aliceS.stock
 def legacyStash : World := withStore stashS stateS indexS
-def openS (world : World) : Wallet × World := opened (Wallet.new aliceS.data aliceS.keys) world
-def errS (world : World) : Option Error := errorOf (Wallet.new aliceS.data aliceS.keys) world
+def openS (world : World) : Wallet × World := opened (Wallet.new aliceS.data aliceS.keys.singlesig?.get!) world
+def errS (world : World) : Option Error := errorOf (Wallet.new aliceS.data aliceS.keys.singlesig?.get!) world
 -- opened, the wallet has its stash back: the assets, balances and transfers of the wallet whose
 -- stash stayed in the database
 def fromStash : Wallet × World := openS legacyStash
@@ -449,7 +456,7 @@ def straySecret : SecretSeal := default
     s!"legacy RGB index has no contract for operation {strayOp} of secret seal {straySecret}")
 -- a failed migration commits nothing and keeps the store; the next open migrates it
 def failedS : World :=
-  ((Wallet.new aliceS.data aliceS.keys).exec (withStore bareStash stateS indexS)).2
+  ((Wallet.new aliceS.data aliceS.keys.singlesig?.get!).exec (withStore bareStash stateS indexS)).2
 #guard failedS.fs.exists_ rgbDirS
 #guard (storedIn failedS aliceDir).map (·.stock.geneses.isEmpty) == some true
 def retried : World := { failedS with

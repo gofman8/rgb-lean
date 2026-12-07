@@ -51,7 +51,7 @@ def sendToBob (dryRun : Bool) : Result (Wallet × SendBeginResult) :=
 #guard (alice5.send world2 aliceO [(usdt, [toBob])] false 1 1 (world2.now + 3600)).map (·.2.2)
   == .ok TransferScenario.ended.2.2
 -- it needs a wallet that can sign, then the wallet's session
-#guard (({ alice5 with keys := { alice5.keys with mnemonic := none } } : Wallet).send world2
+#guard (({ alice5 with keys := alice5.keys.withoutMnemonic } : Wallet).send world2
     aliceO [(usdt, [toBob])] false 1 1 (world2.now + 3600)).map (·.2.2) == .error .watchOnly
 #guard (alice5.send world2 ⟨aliceO.id + 1⟩ [(usdt, [toBob])] false 1 1 (world2.now + 3600)).map
   (·.2.2) == .error .cannotChangeOnline

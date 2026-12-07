@@ -104,7 +104,7 @@ def world1 : World := { created.2.1 with chain := created.2.1.chain.mine }
 def again : Wallet × Online × Result Unit := alice3.goOnline { world1 with now := world1.now + 5 }
 #guard again.2.1 == onl && again.1.checkOnline onl == .ok ()
 -- a watch-only wallet cannot sign
-#guard ({ alice2 with keys := { alice2.keys with mnemonic := none } }.createUtxos world0 onl false)
+#guard ({ alice2 with keys := alice2.keys.withoutMnemonic }.createUtxos world0 onl false)
   matches .error .watchOnly
 
 /-! ## Issuance -/

@@ -25,7 +25,7 @@ def bnbWorld : World :=
   { chain := ((({} : Chain).fund fundScript 5000 1).1.fund fundScript 1120 2).1, now := 1700000000 }
 def bnbOn : Wallet × Online × Result Unit := alice1.goOnline bnbWorld
 /-- Alice without her mnemonic: a watch-only wallet. -/
-def wo : Wallet := { alice2 with keys := { alice2.keys with mnemonic := none } }
+def wo : Wallet := { alice2 with keys := alice2.keys.withoutMnemonic }
 /-- The TXID of a begin's PSBT. -/
 def txidOf (r : Result (Wallet × Psbt)) : Result Txid := r.map (·.2.txid)
 /-- The types of a wallet's pending vanilla transactions. -/

@@ -67,7 +67,7 @@ def signed0 : Psbt := (alice.signPsbt (.ok p0)).toOption.get!
 #guard alice.signPsbt (.ok { p0 with tx := { p0.tx with witness := [some sig0] } }) ==
   .error (.invalidPsbt psbtDataError)
 /-- Alice, watch-only. -/
-def aliceWatch : Wallet := { alice with keys := { alice.keys with mnemonic := none } }
+def aliceWatch : Wallet := { alice with keys := alice.keys.withoutMnemonic }
 -- a watch-only wallet signs nothing and cannot finalize
 #guard (aliceWatch.signPsbt (.ok p0)).map (·.inputs.map (·.finalWitness)) == .ok [none]
 #guard (aliceWatch.signPsbt (.ok p0)).map (·.inputs.map (·.tapKeySig)) == .ok [none]

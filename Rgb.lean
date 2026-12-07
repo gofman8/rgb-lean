@@ -84,6 +84,7 @@ import Rgb.Examples.Invoice
 import Rgb.Properties.Evm
 import Rgb.Lib.Keys
 import Rgb.Lib.Backup
+import Rgb.Lib.MultisigKeys
 import Rgb.Lib.Multisig
 import Rgb.Examples.Multisig
 import Rgb.Lib.ProxyCrypto

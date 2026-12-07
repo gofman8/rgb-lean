@@ -101,7 +101,7 @@ def sigLoaded : Wallet × World :=
 def kSeg : Keys := generateKeys .regtest .segwitV0 8
 def seg : Wallet × World := opened (Wallet.new dataOf (.fromKeys kSeg)) disk
 #guard (opened (Wallet.load "/data" kSeg.masterFingerprint none) (seg.1.close seg.2)).1.keys
-  == .fromKeysNoMnemonic kSeg
+  == .singlesig (.fromKeysNoMnemonic kSeg)
 -- the mnemonic comes and goes across opens, also for a wallet created watch-only
 def watchOnly1 : Wallet × World := opened (Wallet.load "/data" fp1 none) closed1
 #guard watchOnly1.1.keys.watchOnly
@@ -109,7 +109,7 @@ def watchOnly1 : Wallet × World := opened (Wallet.load "/data" fp1 none) closed
 def kWo : Keys := generateKeys .regtest .taproot 9
 def wo : Wallet × World := opened (Wallet.new dataOf (.fromKeysNoMnemonic kWo)) disk
 #guard (opened (Wallet.load "/data" kWo.masterFingerprint (some kWo.mnemonic))
-  (wo.1.close wo.2)).1.keys == .fromKeys kWo
+  (wo.1.close wo.2)).1.keys == .singlesig (.fromKeys kWo)
 -- `new` changes the settings not fixed at creation and writes them to the manifest
 def data3 : WalletData := { dataOf with maxAllocationsPerUtxo := 3, supportedSchemas := [.nia] }
 def updated : Wallet × World := opened (Wallet.new data3 { k1 with mnemonic := none }) closed1
@@ -449,7 +449,7 @@ def onRest : Wallet × Online × Result Unit := restoredA.1.goOnline restoredA.2
 -- state is not found back
 def recWorld : World := { world1 with fs := ({} : Backup.Fs).mkdirAll "/recover" }
 def recovered : Wallet × World :=
-  opened (Wallet.new { dataOf with dataDir := "/recover" } alice4.keys) recWorld
+  opened (Wallet.new { dataOf with dataDir := "/recover" } alice4.keys.singlesig?.get!) recWorld
 def onRec : Wallet × Online × Result Unit := recovered.1.goOnline recovered.2
 def colored (w : Wallet) : List Unspent :=
   (w.listUnspents).filter (·.utxo.colorable)
@@ -471,16 +471,42 @@ def msData : WalletData := dataOf [.nia]
 def msKeys : MultisigKeys :=
   ⟨[.ofKeys (generateKeys .regtest .taproot 11), .ofKeys (generateKeys .regtest .taproot 12)],
     2, 2⟩
-def ms0 : Result String × World := (msKeys.newWallet msData).exec disk
-def msDir : String := ms0.1.toOption.getD ""
+def ms0 : Result Wallet × World := (msKeys.newWallet msData).exec disk
+def msDir : String := (ms0.1.map (·.walletDir)).toOption.getD ""
 
 -- the directory its descriptors name, locked: a second instance is refused until it is dropped
-#guard ms0.2.fs.children msDir == ["assets", "hub_ops", "log", "media_files", "wallet.lock"]
+#guard ms0.2.fs.children msDir
+  == ["assets", "hub_ops", "log", "media_files", "rgb_lib_db", "wallet.lock"]
+#guard msDir == "/data/" ++ (msKeys.buildDescriptors .regtest).toOption.get!.multisigDirName
 #guard errorOf (msKeys.newWallet msData) ms0.2 == some (.walletAlreadyOpen msDir)
 #guard errorOf (msKeys.newWallet msData) (Lifecycle.release msDir ms0.2) == none
 -- the allocation cap is checked before the lock, and before any file is written
 #guard ((msKeys.newWallet { msData with maxAllocationsPerUtxo := 0 }).exec disk).2.fs == disk.fs
 #guard errorOf (msKeys.newWallet { msData with maxAllocationsPerUtxo := 0 }) ms0.2
   == some .noMaxAllocationsPerUtxo
+-- address reuse is refused first, an invalid threshold before the allocation cap
+def msNoCap : WalletData := { msData with maxAllocationsPerUtxo := 0 }
+#guard errorOf (msKeys.newWallet { msNoCap with addressReuseVanilla := true }) disk
+  == some (.unsupportedAddressReuse "multisig wallets don't support it")
+#guard errorOf ({ msKeys with thresholdColored := 3 }.newWallet msNoCap) disk
+  == some (.invalidMultisigThreshold 3 2)
+-- BDK refuses repeated keys once the directory is made, the schemas come after
+def msRepeated : MultisigKeys := ⟨msKeys.cosigners.take 1 ++ msKeys.cosigners.take 1, 1, 1⟩
+#guard errorOf (msRepeated.newWallet { msData with supportedSchemas := [] }) disk
+  == some (.internal repeatedKeysError)
+#guard errorOf (msKeys.newWallet { msData with supportedSchemas := [] }) disk
+  == some .noSupportedSchemas
+-- the wallet keeps the group keys and their descriptors, signs nothing and refuses mints
+#guard ms0.1.map (fun w => (w.keys, w.keys.watchOnly, w.acceptsReceivedMints, w.isMultisig))
+  == .ok (.multisig msKeys (msKeys.buildDescriptors .regtest).toOption.get!, true, false, true)
+-- every cosigner derives the same scripts, whatever its data directory
+def msOther : Result Wallet × World := (msKeys.newWallet { msData with dataDir := "/other" }).exec
+  { disk with fs := disk.fs.mkdirAll "/other" }
+#guard (msOther.1.map (·.coloredScript 3)) == ms0.1.map (·.coloredScript 3)
+#guard (msOther.1.map (·.walletDir)) == .ok ("/other/" ++ msDir.drop 6)
+-- dropped, the directory opens again with the wallet's database
+def msClosed : World := ms0.1.toOption.get!.close ms0.2
+#guard (msClosed.fs.locks.contains msDir, ms0.2.fs.locks.contains msDir) == (false, true)
+#guard ((msKeys.newWallet msData).exec msClosed).1.map (·.db.migrations) == .ok migrationNames
 
 end Rgb.Examples.LifecycleScenario

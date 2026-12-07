@@ -3,6 +3,7 @@ import Rgb.Lib.Bdk
 import Rgb.Lib.Evm
 import Rgb.Lib.Indexer
 import Rgb.Lib.Keys
+import Rgb.Lib.MultisigKeys
 import Rgb.Lib.SchemaMap
 import Rgb.Lib.Proxy
 import Rgb.Lib.Recipient
@@ -131,9 +132,58 @@ structure Received where
   status : Status
   deriving Repr, Inhabited
 
+/-- The keys of a wallet: a singlesig wallet's, or a multisig wallet's group keys with the
+descriptors `MultisigWallet::new` built from them. -/
+inductive WalletKeys where
+  | singlesig (k : SinglesigKeys)
+  | multisig (k : MultisigKeys) (descriptors : WalletDescriptors)
+  deriving DecidableEq, Repr, Inhabited
+
+namespace WalletKeys
+
+/-- What names the wallet directory and seeds the wallet's scripts: the master fingerprint, or
+the directory name of a multisig wallet's descriptors, the same for every cosigner. -/
+def masterFingerprint : WalletKeys → String
+  | .singlesig k => k.masterFingerprint
+  | .multisig _ d => d.multisigDirName
+
+/-- A multisig wallet's descriptors are taproot. -/
+def witnessVersion : WalletKeys → WitnessVersion
+  | .singlesig k => k.witnessVersion
+  | .multisig .. => .taproot
+
+/-- A multisig wallet holds no private key: it signs nothing. -/
+def watchOnly : WalletKeys → Bool
+  | .singlesig k => k.watchOnly
+  | .multisig .. => true
+
+/-- The keychain of the vanilla side; a multisig wallet's scripts are named by the default one. -/
+def vanillaKeychain : WalletKeys → Nat
+  | .singlesig k => k.vanillaKeychain
+  | .multisig .. => keychainBtc
+
+/-- The keys without the mnemonic, as the database keeps them. -/
+def withoutMnemonic : WalletKeys → WalletKeys
+  | .singlesig k => .singlesig { k with mnemonic := none }
+  | k => k
+
+/-- The keys of a singlesig wallet. -/
+def singlesig? : WalletKeys → Option SinglesigKeys
+  | .singlesig k => some k
+  | .multisig .. => none
+
+/-- The group keys of a multisig wallet. -/
+def multisig? : WalletKeys → Option MultisigKeys
+  | .multisig k _ => some k
+  | .singlesig _ => none
+
+end WalletKeys
+
+instance : Coe SinglesigKeys WalletKeys := ⟨.singlesig⟩
+
 structure Wallet where
   data : WalletData
-  keys : SinglesigKeys
+  keys : WalletKeys
   db : Db := {}
   stock : Stock := {}
   /-- Scripts revealed on the colored keychain (BDK's last revealed index plus one). -/
@@ -484,7 +534,10 @@ def create (data : WalletData) (keys : SinglesigKeys) : Result Wallet := do
     if let some s := data.supportedSchemas.find? (!·.allowedOnMainnet) then
       throw (.cannotUseSchemaOnMainnet s)
   let stock := data.supportedSchemas.foldl (fun st s => st.importSchema s.rules) ({} : Stock)
-  return { data, keys, stock }
+  return { data, keys := .singlesig keys, stock }
+
+/-- Whether the wallet is a multisig wallet (`MultisigWallet`). -/
+def isMultisig (w : Wallet) : Bool := w.keys.multisig?.isSome
 
 def chainNet (w : Wallet) : ChainNet := w.data.bitcoinNetwork.chainNet
 
