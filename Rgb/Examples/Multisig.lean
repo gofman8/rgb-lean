@@ -87,6 +87,26 @@ def k1m : Keys := (restoreKeys .mainnet k1.mnemonic .taproot).toOption.getD defa
 #guard (Xpub.parse? k1m.accountXpubColored).map (·.key)
   != (Xpub.parse? k1.accountXpubColored).map (·.key)
 
+/-- Text of the account xprv, the account xpub and the master fingerprint of `k1`'s mnemonic. -/
+def accountData (network : BitcoinNetwork) (mnemonic : String) (colored : Bool) :
+    Result (String × String × String) :=
+  (getAccountData network mnemonic colored .taproot).map fun (x, p, f) =>
+    (x.toString, p.toString, f)
+-- each side's account keys are those the wallet's keys hold; the xprv is the xpub's node
+#guard (accountData .regtest k1.mnemonic true).map (·.2)
+  == .ok (k1.accountXpubColored, k1.masterFingerprint)
+#guard (accountData .regtest k1.mnemonic false).map (·.2.1) == .ok k1.accountXpubVanilla
+#guard (accountData .regtest k1.mnemonic true).map (fun (x, p, _) =>
+  ((x.take 4).toString, (x.drop 4).toString == (p.drop 4).toString)) == .ok ("tprv", true)
+-- mainnet keys take the main prefixes
+#guard (accountData .mainnet k1.mnemonic true).map (fun (x, p, _) => ((x.take 4).toString, p))
+  == .ok ("xprv", k1m.accountXpubColored)
+-- a phrase that does not parse
+#guard accountData .regtest "" true == .error (.invalidMnemonic
+  "mnemonic has an invalid word count: 0. Word count must be 12, 15, 18, 21, or 24")
+#guard accountData .regtest lastFlipped false
+  == .error (.invalidMnemonic "the mnemonic has an invalid checksum")
+
 /-! ### Key checks of `Wallet::new` -/
 
 def ss1 : SinglesigKeys := .fromKeys k1

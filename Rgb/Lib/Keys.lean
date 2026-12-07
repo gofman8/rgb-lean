@@ -176,6 +176,18 @@ def keyText (prefix_ : String) (k : UInt64) : String := prefix_ ++ Hex.ofNat k.t
 /-- Xpub text (`Display`). -/
 def Xpub.toString (x : Xpub) : String := keyText x.kind.pubPrefix x.key
 
+/-- An extended private key: network kind and key (the key of its node, which its xpub shares). -/
+structure Xpriv where
+  kind : NetworkKind
+  key : UInt64
+  deriving DecidableEq, Repr, Inhabited
+
+/-- Xpriv text (`Display`). -/
+def Xpriv.toString (x : Xpriv) : String := keyText x.kind.prvPrefix x.key
+
+/-- The public key of an extended private key (`Xpub::from_priv`). -/
+def Xpriv.xpub (x : Xpriv) : Xpub := ⟨x.kind, x.key⟩
+
 /-- Parse an xpub (`Xpub::from_str`): `xpub` or `tpub` then 16 lowercase hex digits. -/
 def Xpub.parse? (s : String) : Option Xpub :=
   let cs := s.toList
@@ -237,10 +249,25 @@ structure Keys where
   witnessVersion : WitnessVersion := .taproot
   deriving DecidableEq, Repr, Inhabited
 
-/-- Account key of mnemonic words (`get_account_data`). -/
+/-- Account private key of mnemonic words (`derive_account_xprv_from_mnemonic`). -/
+def accountXpriv (network : BitcoinNetwork) (words : List String) (colored : Bool)
+    (wv : WitnessVersion) : Xpriv :=
+  ⟨.ofNetwork network, deriveKey (Bip39.seed words) (accountPath wv (coinType network colored))⟩
+
+/-- Account public key of mnemonic words. -/
 def accountXpub (network : BitcoinNetwork) (words : List String) (colored : Bool)
     (wv : WitnessVersion) : Xpub :=
-  ⟨.ofNetwork network, deriveKey (Bip39.seed words) (accountPath wv (coinType network colored))⟩
+  (accountXpriv network words colored wv).xpub
+
+/-- `get_account_data`: the account xprv and xpub of a mnemonic on the colored or the vanilla
+side, and the master fingerprint; a phrase that does not parse fails with `invalidMnemonic`. -/
+def getAccountData (network : BitcoinNetwork) (mnemonic : String) (colored : Bool)
+    (wv : WitnessVersion) : Result (Xpriv × Xpub × String) :=
+  match Bip39.parse mnemonic with
+  | .error e => .error (.invalidMnemonic e.message)
+  | .ok words =>
+    let x := accountXpriv network words colored wv
+    .ok (x, x.xpub, fingerprintString (fingerprint (masterKey (Bip39.seed words))))
 
 /-- Keys of parsed mnemonic words; `mnemonic` is the text the words came from. -/
 def Keys.ofWords (network : BitcoinNetwork) (mnemonic : String) (words : List String)
