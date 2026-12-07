@@ -6,7 +6,7 @@ import Rgb.Examples.Transfer
 
 `send_btc` and `drain_to`, begun and ended: the inputs a begin reserves, dry runs, BDK's coin
 selection, drains that spend reserved inputs, ends that refuse another operation's PSBT; the
-wallet's transactions as `list_transactions` shows them.
+wallet's transactions as `list_transactions` shows them; PSBTs as `inspect_psbt` shows them.
 -/
 
 namespace Rgb.Examples.VanillaScenario
@@ -241,5 +241,45 @@ def listed (w : Wallet) (c : Chain) : List (TransactionType × Nat × Nat × Nat
 -- a coinbase pays no fee
 #guard listed cbAddr.2 cbMined.1
   == [(.incoming, 50000, 0, 0, some 2), (.incoming, 100000, 0, 0, some 1)]
+
+/-! ## inspect_psbt -/
+
+/-- The PSBT of the pending create-UTXOs: each input with the output it spends. -/
+def cuPsbt : Psbt := Psbt.ofTx world0.chain pendingUtxos.2
+def cuSeen : PsbtInspection := (alice2.inspectPsbt (.ok cuPsbt)).toOption.get!
+-- its input and its six outputs are Alice's: five colored ones, then the vanilla change
+#guard cuSeen.txid == pendingUtxos.2.txid
+#guard cuSeen.inputs.map (fun i => (i.outpoint, i.amountSat, i.isMine))
+  == [((pendingUtxos.2.inputs.headD default).prevout, 100000, true)]
+#guard cuSeen.outputs.map (fun o => (o.amountSat, o.isOpReturn, o.isMine, o.address.isSome))
+  == (List.replicate 5 (1000, false, true, true)) ++ [(94673, false, true, true)]
+#guard (cuSeen.totalInputSat, cuSeen.totalOutputSat, cuSeen.feeSat, cuSeen.signatureCount,
+  cuSeen.sizeVbytes) == (100000, 99673, 327, 0, 327)
+-- another wallet owns none of them
+#guard (TransferScenario.bob1.inspectPsbt (.ok cuPsbt)).map
+  (fun i => i.inputs.any (·.isMine) || i.outputs.any (·.isMine)) == .ok false
+-- an RGB send's PSBT: its OP_RETURN output first, without an address
+#guard (TransferScenario.alice5.inspectPsbt (.ok (Psbt.ofTx TransferScenario.world2.chain
+    TransferScenario.begun.2.tx))).map (·.outputs.map fun o =>
+    (o.address.isSome, o.amountSat, o.isOpReturn, o.isMine))
+  == .ok [(false, 0, true, false), (true, 1787, false, true)]
+-- the text must parse, then every input must carry the output it spends
+#guard (alice2.inspectPsbt (.error psbtParseError)).map (·.txid)
+  == .error (.invalidPsbt psbtParseError)
+#guard (alice2.inspectPsbt (.ok { cuPsbt with inputs := [{}] })).map (·.txid)
+  == .error (.psbtInspection "cannot inspect non-segwit PSBT")
+-- signatures of every input are counted, refused past the `u16` bound after the input checks
+def sig : TxSig := ⟨fundAddr.1, pendingUtxos.2.txid⟩
+def signedBy (n m : Nat) (spent : Option TxOut := some ⟨100000, fundAddr.1⟩) : Psbt :=
+  { cuPsbt with inputs := [{ witnessUtxo := spent, partialSigs := List.replicate n sig
+                             tapScriptSigs := List.replicate m sig }] }
+#guard (alice2.inspectPsbt (.ok (signedBy 1 0))).map (·.signatureCount) == .ok 1
+#guard (alice2.inspectPsbt (.ok (signedBy 40000 25535))).map (·.signatureCount) == .ok 65535
+#guard (alice2.inspectPsbt (.ok (signedBy 40000 25536))).map (·.signatureCount)
+  == .error .tooManySignaturesInPsbt
+#guard (alice2.inspectPsbt (.ok (signedBy 65536 0 none))).map (·.signatureCount)
+  == .error (.psbtInspection "cannot inspect non-segwit PSBT")
+-- the fee is 0 when the outputs hold more than the inputs
+#guard (alice2.inspectPsbt (.ok (signedBy 0 0 (some ⟨1000, fundAddr.1⟩)))).map (·.feeSat) == .ok 0
 
 end Rgb.Examples.VanillaScenario

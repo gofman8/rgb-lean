@@ -6,6 +6,7 @@ import Rgb.Lib.Proxy
 import Rgb.Lib.Recipient
 import Rgb.Invoice.Invoice
 import Rgb.Ops.Stock
+import Rgb.Bitcoin.Psbt
 
 /-!
 # The rgb-lib wallet
@@ -221,6 +222,9 @@ def isColored (w : Wallet) (s : Script) : Bool :=
 
 def isVanilla (w : Wallet) (s : Script) : Bool :=
   (List.range (w.vanillaNext + indexerStopGap)).any fun i => w.vanillaScript i == s
+
+/-- A script of either keychain of the wallet (BDK's `is_mine`). -/
+def isMine (w : Wallet) (s : Script) : Bool := w.isVanilla s || w.isColored s
 
 /-- Derivation index of a colored script of the wallet. -/
 def coloredIndex? (w : Wallet) (s : Script) : Option Nat :=
@@ -493,9 +497,8 @@ first: the mempool's from the last, then each block's from the highest block, a 
 transactions from the last. The type is the first that matches: a drain, a create-UTXOs, the TXID
 of a batch transfer (an incoming one too), a send-BTC, else incoming. A coinbase pays no fee. -/
 def listTransactions (w : Wallet) (c : Chain) : List Transaction :=
-  let mine (s : Script) : Bool := w.isVanilla s || w.isColored s
   let spent (o : Outpoint) : Option Nat :=
-    (c.output? o).bind fun out => if mine out.script then some out.value.toNat else none
+    (c.output? o).bind fun out => if w.isMine out.script then some out.value.toNat else none
   let rows (t : WalletTransactionType) : List Txid :=
     (w.db.walletTransactions.filter (·.type == t)).map (·.txid)
   let batchTxids := w.db.batchTransfers.filterMap (·.txid)
@@ -509,12 +512,37 @@ def listTransactions (w : Wallet) (c : Chain) : List Transaction :=
     c.blocks.reverse.flatMap fun b => b.txs.reverse.map (·, some ⟨b.height, b.timestamp⟩)
   newest.filterMap fun (tx, time) =>
     let sentSats := tx.inputs.filterMap (spent ·.prevout)
-    let ownOuts := tx.outputs.filter (mine ·.script)
+    let ownOuts := tx.outputs.filter (w.isMine ·.script)
     if sentSats.isEmpty && ownOuts.isEmpty then none
     else some { transactionType := kind tx.txid, txid := tx.txid
                 received := (ownOuts.map (·.value.toNat)).sum, sent := sentSats.sum
                 fee := if tx.isCoinbase then 0 else c.inputValue tx - tx.totalOut
                 confirmationTime := time }
+
+/-- `psbt_signature_count`: the ECDSA and taproot script-path signatures of every input, refused
+past the `u16` bound. -/
+def psbtSignatureCount (p : Psbt) : Result Nat :=
+  let n := (p.inputs.map fun i => i.partialSigs.length + i.tapScriptSigs.length).sum
+  if n > Bound.u16 then .error .tooManySignaturesInPsbt else .ok n
+
+/-- `inspect_psbt` (a parsed PSBT, or the text of its parse error): every input must carry the
+output it spends, in input order; outputs with their address (none for `OP_RETURN`), script and
+amount; whether the wallet owns each; the totals, fee, signature count and size. -/
+def inspectPsbt (w : Wallet) (psbt : Except String Psbt) : Result PsbtInspection := do
+  let p ← psbt.mapError .invalidPsbt
+  let mut inputs : List PsbtInputInfo := []
+  for (pin, i) in p.inputs.zip p.tx.inputs do
+    let some u := pin.witnessUtxo | throw (.psbtInspection "cannot inspect non-segwit PSBT")
+    inputs := inputs ++ [⟨i.prevout, u.value.toNat, w.isMine u.script⟩]
+  let outputs := p.tx.outputs.map fun o =>
+    { address := if o.script.isOpReturn then none else o.script.address? w.data.bitcoinNetwork
+      scriptPubkeyHex := o.script.hex, amountSat := o.value.toNat
+      isOpReturn := o.script.isOpReturn, isMine := w.isMine o.script : PsbtOutputInfo }
+  let totalIn := (inputs.map (·.amountSat)).sum
+  let totalOut := (outputs.map (·.amountSat)).sum
+  return { txid := p.tx.txid, inputs, outputs, totalInputSat := totalIn, totalOutputSat := totalOut
+           feeSat := totalIn - totalOut, signatureCount := ← psbtSignatureCount p
+           sizeVbytes := p.tx.vsize }
 
 /-- Kind of a transfer as `list_transfers` shows it: an incoming one by its recipient type, an
 outgoing one by the transition its operation recorded. -/

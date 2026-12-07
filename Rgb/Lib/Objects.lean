@@ -205,6 +205,36 @@ structure Unspent where
   pendingBlinded : Nat
   deriving DecidableEq, Repr, Inhabited
 
+/-- An input of an inspected PSBT (`PsbtInputInfo`). -/
+structure PsbtInputInfo where
+  outpoint : Outpoint
+  amountSat : Nat
+  isMine : Bool
+  deriving DecidableEq, Repr, Inhabited
+
+/-- An output of an inspected PSBT (`PsbtOutputInfo`). -/
+structure PsbtOutputInfo where
+  /-- None for an `OP_RETURN` output. -/
+  address : Option String
+  scriptPubkeyHex : String
+  amountSat : Nat
+  isOpReturn : Bool
+  isMine : Bool
+  deriving DecidableEq, Repr, Inhabited
+
+/-- What `inspect_psbt` shows of a PSBT (`PsbtInspection`). -/
+structure PsbtInspection where
+  txid : Txid
+  inputs : List PsbtInputInfo
+  outputs : List PsbtOutputInfo
+  totalInputSat : Nat
+  totalOutputSat : Nat
+  /-- Inputs less outputs, 0 when the outputs hold more. -/
+  feeSat : Nat
+  signatureCount : Nat
+  sizeVbytes : Nat
+  deriving DecidableEq, Repr, Inhabited
+
 /-- Height and time of the block that confirms a transaction (`BlockTime`). -/
 structure BlockTime where
   height : Nat

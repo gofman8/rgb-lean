@@ -60,6 +60,15 @@ def Script.isTaproot : Script → Bool
   | .p2tr _ => true
   | _ => false
 
+/-- A signature over transaction `txid` by the key controlling the single-key `script`
+(symbolic). -/
+structure TxSig where
+  script : Script
+  txid : Txid
+  deriving DecidableEq, Ord, Hashable, Repr, Inhabited
+
+instance : Encode TxSig := ⟨fun s => encField (encode s.script ++ encode s.txid)⟩
+
 structure TxIn where
   prevout : Outpoint
   sequence : UInt32 := 0xFFFFFFFD

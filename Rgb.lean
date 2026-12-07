@@ -4,6 +4,7 @@ import Rgb.Core.Collections
 import Rgb.Bitcoin.Tx
 import Rgb.Bitcoin.Chain
 import Rgb.Bitcoin.Merkle
+import Rgb.Bitcoin.Psbt
 import Rgb.Stl.Types
 import Rgb.Stl.Value
 import Rgb.Consensus.Ids
