@@ -36,12 +36,12 @@ def narrowAssignment (schema : Option AssetSchema) (a : Assignment) : Result Ass
   | .fungible n, none => .ok (.fungible n)
   | _, none => .error .invalidAssignment
 
-/-- `check_transport_endpoints`: no empty string, at most 3. -/
-def checkTransportEndpoints (eps : List String) : Result Unit := do
+/-- `check_transport_endpoints`: no empty string, at most `max`. -/
+def checkTransportEndpoints (max : Nat) (eps : List String) : Result Unit := do
   if eps.any (·.isEmpty) then
     throw (.invalidTransportEndpoints "transport endpoints cannot be empty strings")
-  if eps.length > maxTransportEndpoints then
-    throw (.invalidTransportEndpoints "library supports at max 3 transport endpoints")
+  if eps.length > max then
+    throw (.invalidTransportEndpoints s!"library supports at max {max} transport endpoints")
 
 /-- The proxy URL of each `rpc://` or `rpcs://` endpoint (`convert_transport_endpoints`). -/
 def proxyUrls (eps : List String) : Result (List String) :=
@@ -167,7 +167,7 @@ def receiveStep (w : Wallet) (witness : Bool) (assetId : Option String)
       pure (some a.schema, some c)
     | none => pure (none, none))
   let urls ← Net.ofResult (if outOfBand then pure [] else do
-    checkTransportEndpoints endpoints
+    checkTransportEndpoints w.maxTransportEndpoints endpoints
     if endpoints.eraseDups.length != endpoints.length then
       throw (.invalidTransportEndpoints "no duplicate transport endpoints allowed")
     proxyUrls endpoints)

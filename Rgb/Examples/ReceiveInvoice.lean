@@ -223,9 +223,11 @@ def walletReceive (s : Option AssetSchema) (a : Assignment) :
 #guard AssetSchema.all.all fun s =>
   ((fiveSchemas.blindReceive fiveW (some (assetOf s)) .any (fiveW.now + 86400)).toOption.bind
     fun r => invData r.2.2).map (·.assetSchema) == some (some s)
--- the endpoints keep their order; the unreachable one is skipped (blind_receive.rs:366-384)
+/-- Bob with the transport endpoint limit raised to 3, as rgb-lib's tests raise it. -/
+def bobMany : Wallet := { bob1 with maxTransportEndpoints := 3 }
+-- the endpoints keep their order; the unreachable one is skipped
 #guard [[endpoint, "rpcs://other.test"], ["rpcs://other.test", endpoint]].all fun eps =>
-  ((bob1.blindReceive wp none (.fungible 5) exp eps (online := some bobO)).toOption.bind
+  ((bobMany.blindReceive wp none (.fungible 5) exp eps (online := some bobO)).toOption.bind
     fun r => invData r.2.2).map (·.transportEndpoints) == some eps
 -- an asset id that is no contract id panics (offline.rs:1464)
 def renamed : Wallet :=

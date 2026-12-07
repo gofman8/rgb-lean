@@ -55,7 +55,7 @@ def parseRecipient (w : Wallet) (now : Nat) (schema : AssetSchema) (r : Recipien
   if net != w.chainNet then throw .invalidRecipientNetwork
   let (endpoints, publicKey, invoiceExpiration) ← (do
     if r.transportEndpoints.isEmpty then pure ([], none, none) else
-    checkTransportEndpoints r.transportEndpoints
+    checkTransportEndpoints w.maxTransportEndpoints r.transportEndpoints
     let urls ← proxyUrls r.transportEndpoints
     let some pkHex := r.publicKey | throw (.invalidPubkey "missing recipient public key")
     let some pk := Hex.toBytes? pkHex

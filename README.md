@@ -93,7 +93,7 @@ that the model does not check (see Model simplifications).
 | ticker / unicode ticker (BFA) / name / details | 1–8 / 1–8 chars / 1–40 / 1–255 bytes | `Stl.Types` |
 | precision / attachments of a token / reject list URL | 0–18 / at most 20 / 1–8 000 | `Stl.Types` |
 | allocations per UTXO | `min(max_allocations_per_utxo, 65 535)` | `Lib.Objects` |
-| transport endpoints of a receive or recipient | at most 3 | `Lib.Constants` |
+| transport endpoints of an invoice or recipient | at most 1 (rgb-lib's tests raise it, a field of the wallet) | `Lib.Constants`, `Lib.Wallet` |
 | invoice and operation expiration | at most 10 years ahead; an operation at least 300 s ahead and 600 s before the earliest invoice it pays | `Lib.Constants`, `Lib.Send` |
 | fee rate | at least 1 sat/vB, `rate × 250` fits `u64` | `Lib.Vanilla` |
 | outputs of a transaction | at most 21 million bitcoin together | `Bitcoin.Chain` |

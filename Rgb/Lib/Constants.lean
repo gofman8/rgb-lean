@@ -25,8 +25,9 @@ def confirmationMarginSecs : Nat := 86400
 def maxPowDifficulty : Nat := 28
 /-- Most attachments of a UDA token. -/
 def maxAttachments : Nat := 20
-/-- Most transport endpoints of a receive or a recipient. -/
-def maxTransportEndpoints : Nat := 3
+/-- Most transport endpoints of an invoice or a recipient: each proxy enforces an invoice's quota
+on its own, so with more the invoice could take more transfers than its quota. -/
+def maxTransportEndpoints : Nat := 1
 /-- Token index of every UDA the wallet issues. -/
 def udaFixedIndex : Nat := 0
 /-- Prefix of asset ids. -/

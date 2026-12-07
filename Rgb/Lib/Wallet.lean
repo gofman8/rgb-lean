@@ -145,6 +145,9 @@ structure Wallet where
   /-- Proxy releases run once the changes of the operation are saved (`on_commit`): the proxy
   URL, the transfer id, the recipient key and whether the transfer is deleted. -/
   releases : List (String × String × ProxyCrypto.SecretKey × Bool) := []
+  /-- Most transport endpoints of an invoice or a recipient (`max_transport_endpoints`); rgb-lib's
+  tests raise it (`mock_max_transport_endpoints`). -/
+  maxTransportEndpoints : Nat := Rgb.Lib.maxTransportEndpoints
   deriving Repr, Inhabited
 
 /-- What wallet operations act on: the chain, the time, the EVM chain behind each RPC URL, the

@@ -437,11 +437,27 @@ def tryReceive (w : Wallet) (world : World) (eps : List String) (o : Option Onli
 def wDrain : World := withServer wp ((proxyOf wp).configure fun c => { c with draining := true })
 -- the only proxy is draining
 #guard (tryReceive bob1 wDrain [endpoint]).map (·.2.2.recipientId) == .error .proxyDraining
--- a draining proxy is skipped when another one takes the invoice
-#guard (tryReceive bob1 (wDrain.withProxy (Proxy.Server.init shortUrl world2.now))
+/-- Bob with the transport endpoint limit raised to 3, as rgb-lib's tests raise it. -/
+def bob3 : Wallet := { bob1 with maxTransportEndpoints := 3 }
+-- a receive takes one transport endpoint
+#guard (tryReceive bob1 wp [endpoint, shortEndpoint]).map (·.2.2.recipientId)
+  == .error (.invalidTransportEndpoints "library supports at max 1 transport endpoints")
+#guard (tryReceive bob3 wp [endpoint, shortEndpoint, "rpc://a.test", "rpc://b.test"]).map
+    (·.2.2.recipientId)
+  == .error (.invalidTransportEndpoints "library supports at max 3 transport endpoints")
+-- a witness receive too, once online
+#guard (bob1.witnessReceive wp none (.fungible 1) exp [endpoint, shortEndpoint]
+    (online := some bobO)).map (·.2.2.recipientId)
+  == .error (.invalidTransportEndpoints "library supports at max 1 transport endpoints")
+-- and a recipient of a send
+#guard (aliceBegin alice5 wR [{ toBobP with transportEndpoints := [endpoint, shortEndpoint] }]).map
+    (·.2.txid)
+  == .error (.invalidTransportEndpoints "library supports at max 1 transport endpoints")
+-- with more, a draining proxy is skipped when another one takes the invoice
+#guard (tryReceive bob3 (wDrain.withProxy (Proxy.Server.init shortUrl world2.now))
   [endpoint, shortEndpoint]) matches .ok _
 -- the endpoints of a receive are distinct
-#guard (tryReceive bob1 wp [endpoint, endpoint]).map (·.2.2.recipientId)
+#guard (tryReceive bob3 wp [endpoint, endpoint]).map (·.2.2.recipientId)
   == .error (.invalidTransportEndpoints "no duplicate transport endpoints allowed")
 -- and JSON-RPC ones
 #guard (tryReceive bob1 wp [url]).map (·.2.2.recipientId) == .error .unsupportedTransportType
@@ -471,7 +487,7 @@ def bobAuth : Wallet × Online × Result Unit :=
 #guard (tryReceive bobAuth.1 wAuth [authEndpoint] (some bobAuth.2.1)) matches .ok _
 /-- Bob's receive through the proxy, then the authenticated one without its key. -/
 def failedBoth : Result (Wallet × ReceiveData) × World :=
-  (bob1.receiveStep false none (.fungible 1) exp [endpoint, authEndpoint]
+  (bob3.receiveStep false none (.fungible 1) exp [endpoint, authEndpoint]
     (online := some bobO)).exec (wp.withProxy (proxyOf wAuth authUrl))
 -- the second proxy refuses: the receive fails, and the first proxy keeps the reservation
 #guard failedBoth.1.map (·.2.recipientId) == .error (.proxy "Missing: signature")
@@ -824,10 +840,10 @@ def wTwo : World :=
   (wp.withProxy (Proxy.Server.init shortUrl world2.now)).withProxy
     (Proxy.Server.init sndUrl world2.now)
 def rTwo : Wallet × World × ReceiveData :=
-  (bob1.blindReceive wTwo none (.fungible 600) exp [endpoint, shortEndpoint]
+  (bob3.blindReceive wTwo none (.fungible 600) exp [endpoint, shortEndpoint]
     (online := some bobO)).toOption.get!
 def begunTwo : Wallet × PendingOp :=
-  (aliceBegin alice5 rTwo.2.1
+  (aliceBegin { alice5 with maxTransportEndpoints := 2 } rTwo.2.1
     [{ toProxy rTwo.2.2 600 with transportEndpoints := [endpoint, shortEndpoint] }]
     (senderEndpoint := some sndEndpoint)).toOption.get!
 /-- The endpoints of the send's transfer after an end with the first proxy draining. -/
