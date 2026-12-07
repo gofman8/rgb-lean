@@ -59,6 +59,8 @@ def behind : World := rewriteDb closed1 dir1 (recorded (migrationNames.take 12))
 def caughtUp : Wallet × World := opened (Wallet.new dataOf k1) behind
 #guard caughtUp.1.db.migrations == migrationNames
 #guard (storedIn caughtUp.2 dir1).map (·.db.migrations) == some migrationNames
+-- `load` runs them as `new` does
+#guard (opened (Wallet.load "/data" fp1 none) behind).1.db.migrations == migrationNames
 
 /-! ## Data migrations -/
 
