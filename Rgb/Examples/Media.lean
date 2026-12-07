@@ -140,6 +140,10 @@ def withProxies (world : World) (f : Proxy.Server → Proxy.Server) : World :=
   (·.2.2.length) == .error .proxyTooManyMedia
 #guard (sendU (withProxies rU.2.1 fun s => { s with info := { s.info with maxMedia := none } })).map
   (·.2.2.length) == .error .noValidTransportEndpoint
+-- a media the proxy refuses fails the send: this one advertises more than it accepts
+#guard (sendU (withProxies rU.2.1 fun s =>
+    { s.configure fun c => { c with maxMedia := 1 } with info := s.info })).map (·.2.2.length)
+  == .error .proxyTooManyMedia
 -- a media file missing from the sender's media directory fails the send
 #guard (sendU { rU.2.1 with fs := {} }).map (·.2.2.length)
   == .error (.io "No such file or directory (os error 2)")
@@ -186,6 +190,8 @@ def consO : Consignment :=
 /-- The statuses Bob's provision of it gives, with the media files given. -/
 def providedO (paths : List String) : Result (List (Nat × RefreshedTransfer) × Backup.Fs) :=
   (rO.1.provideOutOfBandConsignment wU bobO consO paths).map fun (_, world, out) => (out, world.fs)
+-- the files given are read first: a missing one fails the provision
+#guard (providedO ["/src/none"]).map (·.1) == .error (.io "No such file or directory (os error 2)")
 -- without its media the consignment is refused, failing the receive; with it, it is accepted
 #guard (providedO []).map (·.1) == .ok [(rO.2.batchTransferIdx, ⟨some .failed, none⟩)]
 #guard (providedO ["/src/qrcode.png"]).map (·.1)
