@@ -132,6 +132,10 @@ structure DagNode where
   spent : List (Opout × OpId)
   deriving DecidableEq, Repr, Inhabited
 
+/-- Add an operation to the DAG unless it is there (`register_op`). -/
+def registerDagOp (d : List DagNode) (o : OpId) : List DagNode :=
+  if d.any (·.opid == o) then d else d ++ [⟨o, []⟩]
+
 /-- A witness waiting for layer-1 resolution (`PendingWitness`). -/
 structure PendingWitness where
   bundleId : BundleId
@@ -258,7 +262,7 @@ def contractGlobal (st : ValidatorState) (s : Schema) (t : GlobalStateType) :
     (sorted.reverse.take d.globalStateSchema.maxItems).map (·.value)
 
 def registerOp (st : ValidatorState) (opid : OpId) : ValidatorState :=
-  { st with dag := st.dag.map fun d => if d.any (·.opid == opid) then d else d ++ [⟨opid, []⟩] }
+  { st with dag := st.dag.map (registerDagOp · opid) }
 
 /-- Record the revealed outputs of an operation (`process_assignments`); a
 concealed seal makes its output unspendable in this consignment. -/
@@ -398,12 +402,12 @@ def validateTransition (rules : SchemaRules) (contractId : ContractId) (bundle :
   let (claims, st') ← validateState rules contractId (.transition t) (some tx.txid) prev st
   return { st' with claims := st'.claims ++ claims }
 
-/-- Add a transition's spent opouts to the DAG (`connect_transition`). -/
+/-- Add a transition and its spent opouts to the DAG (`connect_transition`); each spent opout
+registers the operation that created it (`connect_input`). -/
 def connectTransition (d : List DagNode) (kt : KnownTransition) : List DagNode :=
-  let spent := kt.transition.inputs.toList.map fun i => (i, i.op)
-  if d.any (·.opid == kt.opid) then
-    d.map fun n => if n.opid == kt.opid then { n with spent := n.spent ++ spent } else n
-  else d ++ [⟨kt.opid, spent⟩]
+  kt.transition.inputs.toList.foldl (init := registerDagOp d kt.opid) fun d i =>
+    (registerDagOp d i.op).map fun n =>
+      if n.opid == kt.opid then { n with spent := n.spent ++ [(i, i.op)] } else n
 
 /-- The data validation reads from a consignment (`ConsignmentApi`): genesis and,
 per witness bundle, the bundle, its anchor, the witness transaction and an

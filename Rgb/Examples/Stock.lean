@@ -9,7 +9,8 @@ composition, acceptance, and what a reorganisation does to visible state; the se
 witnesses and SPV proofs a stash keeps; the order of a stored and a composed bundle.
 Then: ancestors spending several outputs of one parent, merge-revealed copies, stale
 consignments, invalidation of later descendants, SPV proofs a composition retrieves,
-bundles of one height, revalidation, fascia bundles out of order, and contract state.
+bundles of one height, revalidation, transfers under a named witness and their DAG, fascia
+bundles out of order, and contract state.
 -/
 
 namespace Rgb.Examples.StockScenario
@@ -424,6 +425,43 @@ def p2 : Stock :=
 -- an update that makes no witness valid leaves `pa` invalid; one making its witness valid does not
 #guard (p2.updateWitnesses rPb).1.invalidOps.contains pa.id
 #guard !((p2.updateWitnesses (knowing [gv1, gva, gvb, fp, fpRbf])).1.invalidOps.contains pa.id)
+
+/-! ## A transfer under a named witness -/
+
+/-- The bundle of `pa` and `pb` under two tentative witnesses. -/
+def twoW : Stock := withFascias [gv1, gva, gvb, fp, fpRbf]
+/-- The bundles of a transfer of output 1 of `out`, named `w`, by their witnesses. -/
+def underW (st : Stock) (out : Txid) (w : Option Txid) : Except StockError (List Txid) :=
+  (st.transfer cid [⟨out, 1⟩] [] [] w).map fun (c, _) => c.bundles.map (·.witnessId)
+-- named, the bundle goes under that witness and its seals resolve against it; ancestors keep
+-- their own witnesses (`consignment_carries_the_requested_witness`)
+#guard [fp, fpRbf].all fun f =>
+  underW twoW f.witnessId (some f.witnessId)
+    == .ok [gv1.witnessId, gva.witnessId, gvb.witnessId, f.witnessId] &&
+  ((twoW.transfer cid [⟨f.witnessId, 1⟩] [] [] (some f.witnessId)).map fun (c, _) =>
+    ((c.assignmentsTo [] [⟨f.witnessId, 1⟩]).map (·.witnessId)).eraseDups) == .ok [some f.witnessId]
+-- unnamed, the bundle goes under its best witness, the smaller txid of two tentative ones
+def bestP : Txid :=
+  if compare fp.witnessId fpRbf.witnessId == .lt then fp.witnessId else fpRbf.witnessId
+#guard underW twoW fpRbf.witnessId none == underW twoW bestP (some bestP)
+-- a named witness anchoring none of the requested bundles leaves them out, inputs too
+#guard ((twoW.transfer cid [] [] [pa.id] (some gva.witnessId)).map (·.1.bundles.length)) == .ok 0
+#guard ((twoW.transfer cid [] [] [pa.id, va.id] (some gva.witnessId)).map
+  (·.1.bundles.map (·.witnessId))) == .ok [gv1.witnessId, gva.witnessId]
+-- an archived named witness is refused
+def twoWa : Stock := (twoW.updateWitnesses (knowing [gv1, gva, gvb, fp])).1
+#guard twoWa.ord? fpRbf.witnessId == some .archived
+#guard underW twoWa fpRbf.witnessId (some fpRbf.witnessId) == .error .absentValidWitness
+#guard underW twoWa fp.witnessId (some fp.witnessId)
+  == .ok [gv1.witnessId, gva.witnessId, gvb.witnessId, fp.witnessId]
+-- the DAG of the composed history: genesis registered, each transition connected once
+#guard ((twoW.transferWithDag cid [⟨fp.witnessId, 1⟩] [] [] (some fp.witnessId)).map (·.2.1))
+  == .ok [⟨genesis.id, []⟩, ⟨v1.id, [(spendGenesis, genesis.id)]⟩,
+    ⟨va.id, [(⟨v1.id, osAsset, 0⟩, v1.id)]⟩, ⟨vb.id, [(⟨v1.id, osAsset, 1⟩, v1.id)]⟩,
+    ⟨pa.id, [(⟨va.id, osAsset, 0⟩, va.id)]⟩, ⟨pb.id, [(⟨vb.id, osAsset, 0⟩, vb.id)]⟩]
+-- the DAG of a transfer from a fascia: its bundle after the stash's
+#guard ((withFascias [gv1, gva, gvb]).transferFromFasciaWithDag cid [⟨fp.witnessId, 1⟩] [] []
+  fp).map (·.2.1.map (·.opid)) == .ok [genesis.id, v1.id, va.id, vb.id, pa.id, pb.id]
 
 /-! ## Fascia bundles out of order -/
 

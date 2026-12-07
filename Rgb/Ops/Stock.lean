@@ -548,46 +548,48 @@ structure Composition where
 
 /-- Compose an operation's transition (`consign_operations`, `consign_bundles`): the first
 operation of a bundle selects the bundle's best valid witness, a later one is revealed in it.
-Returns the transition's inputs. -/
-def compose (s : Stock) (cid : ContractId) (acc : Composition) (o : OpId) :
-    Except StockError (Composition × List OpId) := do
+With a `named` witness the bundle does not have, the operation is skipped (none); a bundle that
+has it is anchored by it alone. Returns the transition's inputs. -/
+def compose (s : Stock) (cid : ContractId) (acc : Composition) (o : OpId)
+    (named : Option Txid := none) : Except StockError (Option (Composition × List OpId)) := do
   let some bid := s.bundleOf? o | throw (.inconsistency (.opBundleAbsent o))
   let some b := s.bundle? bid | throw (.inconsistency (.bundleAbsent bid))
   let some t := b.transition? o | throw (.concealed bid o)
   let inputs := t.inputs.toList.map (·.op)
+  let ids := s.witnessIdsOf bid
+  if ids.isEmpty then throw (.inconsistency (.bundleWitnessUnknown bid))
+  if named.any (!ids.contains ·) then return none
   match acc.bundles.find? (·.1 == bid) with
   | some (_, wb, _) =>
     let (rb, _) ← (wb.bundle.revealTransition t).mapError fun _ => .unrelatedTransition o
     let reveal (e : BundleId × WitnessBundle × Nat) : BundleId × WitnessBundle × Nat :=
       if e.1 == bid then (bid, { e.2.1 with bundle := rb }, e.2.2) else e
-    return ({ acc with bundles := acc.bundles.map reveal }, inputs)
+    return some ({ acc with bundles := acc.bundles.map reveal }, inputs)
   | none =>
-    let ids := s.witnessIdsOf bid
-    if ids.isEmpty then throw (.inconsistency (.bundleWitnessUnknown bid))
-    let (w, ord) ← s.selectValidWitness ids
+    let (w, ord) ← s.selectValidWitness (named.map ([·]) |>.getD ids)
     let wb ← s.witnessBundle cid bid o w
     let pending := wb.spvProof.isNone && (ord matches .mined _)
     let pendingSpv := if pending then acc.pendingSpv ++ [w] else acc.pendingSpv
-    return ({ bundles := acc.bundles ++ [(bid, wb, ordHeight ord)], pendingSpv }, inputs)
+    return some ({ bundles := acc.bundles ++ [(bid, wb, ordHeight ord)], pendingSpv }, inputs)
 
 /-- The stack's top operation that is neither genesis nor `seen`, and the stack below it. -/
 def popUnseen (gid : OpId) (seen : List OpId) : List OpId → Option (OpId × List OpId)
   | [] => none
   | o :: rest => if o == gid || seen.contains o then popUnseen gid seen rest else some (o, rest)
 
-/-- Compose the `start` operations in order, then their ancestors (`consign_operations`,
-`consign_bundles`): inputs go on a stack (top first), and each operation the stack holds is
-composed once. -/
-def composeAll (s : Stock) (cid : ContractId) (init : Composition) (start stack : List OpId) :
-    Except StockError Composition := do
+/-- Compose the `start` operations in order, under the `named` witness when there is one, then
+their ancestors under their best witnesses (`consign_operations`, `consign_bundles`): inputs go
+on a stack (top first), and each operation the stack holds is composed once. -/
+def composeAll (s : Stock) (cid : ContractId) (init : Composition) (start stack : List OpId)
+    (named : Option Txid := none) : Except StockError Composition := do
   let gid : OpId := ⟨cid.d⟩
   let mut acc := init
   let mut stack := stack
   for o in start do
     if o == gid then continue
-    let (acc', inputs) ← s.compose cid acc o
-    acc := acc'
-    stack := inputs.reverse ++ stack
+    if let some (acc', inputs) ← s.compose cid acc o named then
+      acc := acc'
+      stack := inputs.reverse ++ stack
   -- each step composes a stored operation not seen yet, or fails
   let mut seen : List OpId := []
   for _ in [0:s.opBundle.length + 1] do
@@ -595,9 +597,9 @@ def composeAll (s : Stock) (cid : ContractId) (init : Composition) (start stack 
     | none => break
     | some (o, rest) =>
       seen := seen ++ [o]
-      let (acc', inputs) ← s.compose cid acc o
-      acc := acc'
-      stack := inputs.reverse ++ rest
+      if let some (acc', inputs) ← s.compose cid acc o then
+        acc := acc'
+        stack := inputs.reverse ++ rest
   return acc
 
 /-- Order composed bundles (`order_bundles`): by height, then bundle id; each goes after the
@@ -645,22 +647,42 @@ def storeSpvProofs (s : Stock) (proofs : RetrievedSpvProofs) : Stock :=
 /-- Compose a consignment (`consign`): the operations assigning to `outputs` or
 `secrets`, the requested `opids`, and all their ancestors, each in a bundle
 anchored by its best valid witness, ordered by height, bundle id and dependency.
-With a resolver, the SPV proofs the stash lacks for mined witnesses are attached
-and returned. -/
+With a `witness` named, the requested operations of bundles it does not anchor are left out
+and the others are anchored by it. With a resolver, the SPV proofs the stash lacks for mined
+witnesses are attached and returned. -/
 def consign (s : Stock) (cid : ContractId) (outputs : List Outpoint) (secrets : List SecretSeal)
-    (opids : List OpId) (transfer : Bool) (spv : Option SpvResolver := none) :
-    Except StockError (Consignment × RetrievedSpvProofs) := do
+    (opids : List OpId) (transfer : Bool) (spv : Option SpvResolver := none)
+    (witness : Option Txid := none) : Except StockError (Consignment × RetrievedSpvProofs) := do
   let some g := s.genesis? cid | throw (.inconsistency (.contractAbsent cid))
   for o in outputs do
     if !(s.outpointOpouts.any fun (c, op, _) => c == cid && op == o) then
       throw (.inconsistency (.outpointUnknown o cid))
   let fromOutputs := (s.outpointOpouts.filter fun (c, o, _) => c == cid && outputs.contains o).map (·.2.2.op)
   let fromSecrets := (s.secretOpouts.filter fun (c, sec, _) => c == cid && secrets.contains sec).map (·.2.2.op)
-  let acc ← s.composeAll cid {} (opids ++ fromOutputs ++ fromSecrets).eraseDups []
+  let acc ← s.composeAll cid {} (opids ++ fromOutputs ++ fromSecrets).eraseDups [] witness
   if (s.rules? g.schemaId).isNone then throw (.schemaNotImported g.schemaId)
   let bundles ← s.orderBundles acc.bundles
   let c : Consignment := { transfer, genesis := g, bundles := if transfer then bundles else [] }
   return attachSpvProofs c acc.pendingSpv spv
+
+/-- The DAG of a composed history (`build_ops_dag`): genesis, then each known transition of the
+bundles in order, connected once. -/
+def buildOpsDag (g : Genesis) (bundles : List WitnessBundle) : List DagNode :=
+  (bundles.flatMap (·.bundle.knownTransitions)).foldl connectTransition [⟨g.id, []⟩]
+
+/-- A transfer consignment (`transfer`), under the named witness when there is one. -/
+def transfer (s : Stock) (cid : ContractId) (outputs : List Outpoint) (secrets : List SecretSeal)
+    (opids : List OpId) (witness : Option Txid) (spv : Option SpvResolver := none) :
+    Except StockError (Consignment × RetrievedSpvProofs) :=
+  s.consign cid outputs secrets opids true spv witness
+
+/-- A transfer consignment with the DAG of its operations (`transfer_with_dag`). -/
+def transferWithDag (s : Stock) (cid : ContractId) (outputs : List Outpoint)
+    (secrets : List SecretSeal) (opids : List OpId) (witness : Option Txid)
+    (spv : Option SpvResolver := none) :
+    Except StockError (Consignment × List DagNode × RetrievedSpvProofs) :=
+  (s.transfer cid outputs secrets opids witness spv).map fun (c, p) =>
+    (c, buildOpsDag c.genesis c.bundles, p)
 
 /-- The contract consignment of a contract (`export_contract`). -/
 def exportContract (s : Stock) (cid : ContractId) : Except StockError Consignment :=
@@ -705,6 +727,14 @@ def transferFromFascia (s : Stock) (cid : ContractId) (outputs : List Outpoint)
   if (s.rules? g.schemaId).isNone then throw (.schemaNotImported g.schemaId)
   let bundles ← s.orderBundles acc.bundles
   return attachSpvProofs { transfer := true, genesis := g, bundles } acc.pendingSpv spv
+
+/-- `transferFromFascia` with the DAG of its operations (`transfer_from_fascia_with_dag`). -/
+def transferFromFasciaWithDag (s : Stock) (cid : ContractId) (outputs : List Outpoint)
+    (secrets : List SecretSeal) (opids : List OpId) (f : Fascia)
+    (spv : Option SpvResolver := none) :
+    Except StockError (Consignment × List DagNode × RetrievedSpvProofs) :=
+  (s.transferFromFascia cid outputs secrets opids f spv).map fun (c, p) =>
+    (c, buildOpsDag c.genesis c.bundles, p)
 
 end Stock
 
