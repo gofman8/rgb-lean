@@ -9,11 +9,13 @@ one symbolic text per id, made of URI-safe characters, that reads back to the sa
 * a contract id is `rgb:` and the eight hex digits of the asset id (`assetIdContract`);
 * a schema id of rgb-lib's five schemas is its Baid64 text, with an optional `rgb:sch:` and its
   mnemonic;
-* a concealed seal is `utxob:` and the hex of its digest's text;
-* a witness output is `wvout:` and the hex of its address type byte and its symbolic hash or key.
+* a concealed seal is `utxob:` and the hex of its digest's text, the prefix optional on read;
+* a witness output is `wvout:` and the hex of its address type byte and its symbolic hash or key,
+  the prefix optional on read.
 
-The model keeps no address type for external scripts (`Script.other`), so they have no witness
-output: `Script.pay2Vout?` is none for them, where rgb-lib reads every standard script.
+An external script (`Script.other`) has a witness output only when its text is the kind and hex
+`Pay2Vout.script` writes; other external scripts have none, where rgb-lib reads every standard
+script.
 -/
 
 namespace Rgb.Lib
@@ -70,11 +72,17 @@ def schemaIdOfText? (s : String) : Option SchemaId :=
     a.bareSchemaId == bare && mnemonic.all (· == a.schemaMnemonic)
   (AssetSchema.all.find? ok).map (·.schema.schemaId)
 
-/-- `SecretSeal::from_str`: `utxob:` and the hex of a digest's text. -/
+/-- `SecretSeal::from_str`: the hex of a digest's text, after an optional `utxob:`. A witness
+output's payload, which starts with its address type byte, is no seal, as Baid64 refuses its
+length. -/
 def walletSeal? (s : String) : Option SecretSeal :=
-  match splitLastColon s with
-  | some ("utxob", body) => (digestOfHex? body).map (⟨·⟩)
-  | _ => none
+  let body : Option String := match splitLastColon s with
+    | some ("utxob", b) => some b
+    | some _ => none
+    | none => some s
+  body.bind fun b => match Hex.toBytes? b with
+    | some (t :: _) => if 1 ≤ t.toNat && t.toNat ≤ 5 then none else (digestOfHex? b).map (⟨·⟩)
+    | _ => none
 
 /-- The hash or key of an address payload. -/
 def payloadBody : Rgb.Invoice.AddressPayload → Bytes
@@ -100,15 +108,8 @@ def walletVout? (s : String) : Except String Pay2Vout :=
       | _ => .error ("invalid Baid64 payload - " ++ (Pay2VoutError.invalidAddressType t).message)
     | _ => .error s!"invalid length of identifier {s}."
 
-/-- `AddressPayload::from_script`: a wallet key's output holds the key's symbolic name or digest
-text; `OP_RETURN` and external scripts (no address type kept) have none. -/
-def _root_.Rgb.Script.pay2Vout? : Script → Option Pay2Vout
-  | .p2wpkh k => some ⟨.wpkh (Bytes.ofString k)⟩
-  | .p2tr d => some ⟨.tr ⟨Bytes.ofString (digestText d)⟩⟩
-  | .opReturn _ | .other _ => none
-
-/-- `Pay2Vout::to_script`: the inverse of `Script.pay2Vout?` on wallet payloads; any other
-payload is an external script named by its kind and hex (`pkh:…`, `sh:…`, `wpkh:…`, …). -/
+/-- `Pay2Vout::to_script`: a wallet payload is its key's script; any other payload is an
+external script named by its kind and hex (`pkh:…`, `sh:…`, `wpkh:…`, …). -/
 def _root_.Rgb.Invoice.Pay2Vout.script (p : Pay2Vout) : Script :=
   let ext (kind : String) := Script.other (kind ++ ":" ++ Hex.ofBytes (payloadBody p.payload))
   match p.payload with
@@ -121,6 +122,21 @@ def _root_.Rgb.Invoice.Pay2Vout.script (p : Pay2Vout) : Script :=
   | .tr k => match (String.fromUTF8? ⟨k.bytes.toArray⟩).bind digestOfText? with
     | some d => .p2tr d
     | none => ext "tr"
+
+/-- `AddressPayload::from_script`, the inverse of `Pay2Vout.script`: a wallet key's output holds
+the key's symbolic name or digest text, an external script its payload's kind and hex as
+`Pay2Vout.script` writes them; `OP_RETURN` and other scripts have none. -/
+def _root_.Rgb.Script.pay2Vout? : Script → Option Pay2Vout
+  | .p2wpkh k => some ⟨.wpkh (Bytes.ofString k)⟩
+  | .p2tr d => some ⟨.tr ⟨Bytes.ofString (digestText d)⟩⟩
+  | .opReturn _ => none
+  | .other t =>
+    let payload? : Option Rgb.Invoice.AddressPayload := match t.splitOn ":" with
+      | [k, h] => (Hex.toBytes? h).bind fun b => match k with
+        | "pkh" => some (.pkh b) | "sh" => some (.sh b) | "wpkh" => some (.wpkh b)
+        | "wsh" => some (.wsh b) | "tr" => some (.tr ⟨b⟩) | _ => none
+      | _ => none
+    (payload?.map (⟨·⟩)).filter (·.script == .other t)
 
 /-- The codec of the wallets' invoices and recipient ids. -/
 def walletCodec : IdCodec where

@@ -249,10 +249,11 @@ that the model does not check (see Model simplifications).
   refuses one, where BDK refuses an input it cannot satisfy.
 - Ids in invoices and recipient ids use the wallets' symbolic text: a contract id
   as its asset id text, a concealed seal or witness output as hex of its symbolic
-  data with a required `utxob:`/`wvout:` prefix, rgb-lib's schemas by their Baid64
-  ids. A schema id rgb-lib does not know is refused as no schema id (`invalidSchemaId`),
-  where rgb-lib refuses it as unknown (`unknownRgbSchema`). External scripts have no
-  address payload, so their recipient id is an `internal` error.
+  data with an optional `utxob:`/`wvout:` prefix (as Baid64), rgb-lib's schemas by their
+  Baid64 ids. A schema id rgb-lib does not know is refused as no schema id
+  (`invalidSchemaId`), where rgb-lib refuses it as unknown (`unknownRgbSchema`). An external
+  script has an address payload only when its text is the kind and hex a witness output's
+  script is written with; for any other its recipient id is an `internal` error.
 - Fee estimates are exact rationals, where rgb-lib computes an `f64`.
 - Strict types are represented by the standard types themselves; a value
   conforms to a semantic type when it is of that type and within its bounds.

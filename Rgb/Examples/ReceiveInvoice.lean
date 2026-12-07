@@ -68,6 +68,16 @@ def wpkhB : Beneficiary := .witnessVout (.p2wpkh "fp/colored/3")
 #guard (Script.opReturn none).pay2Vout?.isNone && (Script.other "x").pay2Vout?.isNone
 #guard Rgb.Invoice.Pay2Vout.script ⟨.pkh (List.replicate 20 1)⟩
   == .other ("pkh:" ++ Hex.ofBytes (List.replicate 20 1))
+-- the `utxob:` and `wvout:` prefixes are optional, as in Baid64
+#guard Beneficiary.parse ("bcrt:" ++ (invoice.recipientId.drop 11).toString)
+  == Beneficiary.parse invoice.recipientId
+#guard Beneficiary.parse ("bcrt:" ++ (rw.2.2.recipientId.drop 11).toString)
+  == Beneficiary.parse rw.2.2.recipientId
+-- a witness output's payload is no seal, under `utxob:` too
+def voutHex : String := (rw.2.2.recipientId.drop 11).toString
+#guard (Rgb.Invoice.XChainNet.parseBeneficiary walletCodec ("bcrt:utxob:" ++ voutHex)).map
+    (·.chainNet)
+  == .error (.beneficiary s!"invalid human-readable prefix in utxob:{voutHex} (wvout is expected).")
 -- any error is an invalid recipient id
 #guard Beneficiary.parse "bcrt:utxob:zz" == .error .invalidRecipientId
 -- the seal is tried first, then the witness output, whose error the parser keeps
@@ -89,6 +99,15 @@ def wpkhB : Beneficiary := .witnessVout (.p2wpkh "fp/colored/3")
 #guard scriptBufFromRecipientId "" == .error .invalidRecipientId
 #guard recipientIdFromScriptBuf (.opReturn none) .regtest
   == .error (.internal "script without an address payload")
+-- a P2PKH, a P2SH and a P2WSH recipient id go to an external script and back
+#guard ["01" ++ Hex.ofBytes (List.replicate 20 0xab), "02" ++ Hex.ofBytes (List.replicate 20 0xcd),
+    "04" ++ Hex.ofBytes (List.replicate 32 0xef)].all fun body =>
+  let rid := "bcrt:wvout:" ++ body
+  ((scriptBufFromRecipientId rid).bind fun s => match s with
+    | some s => recipientIdFromScriptBuf s .regtest
+    | none => .error .invalidRecipientId) == .ok rid
+-- an external script with another text has no address payload
+#guard (Script.other "pkh:zz").pay2Vout?.isNone && (Script.other "wpkh:6b").pay2Vout?.isNone
 
 /-! ## The builder -/
 
