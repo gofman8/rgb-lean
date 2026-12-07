@@ -245,8 +245,9 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
   when the rest does not cover them; lists that cannot be read; a receiver refusing
   a transfer whose history the list rejects unless an allowed opout shields it, out
   of band and through a proxy, where the sender reads the NACK; a list the receiver
-  cannot read (a URL not served, a chain without an RPC URL) failing the refresh of
-  the transfer, which waits; sends from a received allocation with its history
+  cannot read (a URL not served, a chain without an RPC URL, no contract at its
+  address) failing the refresh of the transfer, which waits; an RPC URL on another
+  chain refused going online; sends from a received allocation with its history
   rejected, allowed or beside a rejected one; a BFA mint refused when checked,
   accepted once checked, once its lock is recorded or first seen finalized.
 - `Invoice`: amounts and allocations as text, the test invoices of

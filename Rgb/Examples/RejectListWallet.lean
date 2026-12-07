@@ -283,6 +283,12 @@ def bobIdx : Nat := rcvRl.2.2.batchTransferIdx
 def bobRefuses : Refreshed :=
   refreshed rcvRl.1 (withLedger mRl.2.1 (ledgerRl 50 45 rejectMinted)) bobMO
 #guard reported bobRefuses bobIdx == some ⟨some .failed, none⟩
+-- with no contract at the list's address on his chain he cannot read the list: his refresh
+-- fails and the mint waits, unchecked
+def bobNoCode : Refreshed := refreshed rcvRl.1 (withLedger mRl.2.1 (ledgerAt 50 45)) bobMO
+def noCode : Error := .network s!"no contract at the reject list address {rlHex}"
+#guard reported bobNoCode bobIdx == some ⟨none, some (reprStr noCode)⟩ &&
+  (bobNoCode.1.getReceivedMint rcvRl.2.2.recipientId).isEmpty
 -- a mint he checked before the list rejected it completes: its lock may have been made
 def bobChecks : Refreshed := refreshed rcvRl.1 (withLedger mRl.2.1 (ledgerRl 50 45 [])) bobMO
 #guard reported bobChecks bobIdx == some ⟨none, none⟩ &&
@@ -346,5 +352,8 @@ def bobUrl : Wallet × Online × Result Unit :=
 -- online with the chain, he accepts it
 #guard reported (refreshed bobUrl.1 bobNoUrl.2.1 bobUrl.2.1) bobMr.2.2.batchTransferIdx
   == some ⟨some .waitingConfirmations, none⟩
+-- an RPC URL configured for a chain its node is not on is refused going online
+#guard (bob1.goOnline wRl0 (evmChains := [(2, ⟨evmUrl, 5, 100⟩)])).2.2
+  == .error (.evmChainIdMismatch 2 1)
 
 end Rgb.Examples.RejectListWalletScenario
