@@ -172,6 +172,22 @@ structure ValidConsignment where
   status : Status
   deriving DecidableEq, Repr, Inhabited
 
+/-- A consignment that passed phase 1, with what phase 2 still has to resolve
+(`PendingConsignment`). -/
+structure PendingConsignment where
+  consignment : Consignment
+  pending : PendingValidation
+  deriving DecidableEq, Repr, Inhabited
+
+/-- Phase 1 keeping the consignment (`Consignment::validate_deterministic`). -/
+def Consignment.validatePending (c : Consignment) (expectTransfer : Bool) (rules : SchemaRules)
+    (cfg : ValidationConfig) : Except ValidationError PendingConsignment :=
+  (c.validateDeterministic expectTransfer rules cfg).map (⟨c, ·⟩)
+
+/-- The valid consignment once everything is resolved (`PendingConsignment::finalize`). -/
+def PendingConsignment.finalize (p : PendingConsignment) : ValidConsignment :=
+  ⟨p.consignment, p.pending.finalize⟩
+
 /-- Full validation (`Consignment::validate`): phase 1, then every witness
 resolved, then refused if a routine pushed a claim (claims need the two-phase API). -/
 def Consignment.validate (c : Consignment) (expectTransfer : Bool) (rules : SchemaRules) (r : Resolver)

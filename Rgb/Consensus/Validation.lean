@@ -431,80 +431,169 @@ structure ConsensusInput where
   bundles : List (TransitionBundle × Anchor × Tx × Option SpvProof)
   deriving Repr, Inhabited
 
-/-- Phase 1 (`Validator::validate_deterministic`). -/
+/-- Phase 1 under way (`Validator`): the rules, the contract, the bundles left and the state. -/
+structure Validator where
+  rules : SchemaRules
+  contractId : ContractId
+  chainNet : ChainNet
+  safeHeight : Option Nat
+  bundles : List (TransitionBundle × Anchor × Tx × Option SpvProof)
+  st : ValidatorState
+  deriving Inhabited
+
+/-- A witness phase 2 waits on, with what resolving it needs (`WitnessTask`). -/
+structure WitnessTask where
+  bundleId : BundleId
+  txid : Txid
+  spvProof : Option SpvProof
+  layer1 : Layer1
+  deriving DecidableEq, Repr, Inhabited
+
+namespace Validator
+
+/-- Begin phase 1 (`Validator::start`): the chain net, then genesis. -/
+def start (rules : SchemaRules) (c : ConsensusInput) (cfg : ValidationConfig) :
+    Except ValidationError Validator := do
+  let g := c.genesis
+  if g.chainNet != cfg.chainNet then
+    throw (.invalidConsignment (.contractChainNetMismatch cfg.chainNet))
+  if rules.schema.schemaId != g.schemaId then
+    throw (.invalidConsignment (.schemaMismatch g.schemaId rules.schema.schemaId))
+  let st0 : ValidatorState := { dag := if cfg.buildOpsDag then some [] else none }
+  let (claims, stG) ← (validateState rules g.contractId (.genesis g) none {} st0).mapError
+    .invalidConsignment
+  return { rules, contractId := g.contractId, chainNet := g.chainNet, safeHeight := cfg.safeHeight
+           bundles := c.bundles, st := { (stG.processAssignments (.genesis g) none) with claims } }
+
+/-- Validate the next bundle and give the task of its witness (`next_bundle`); none once every
+bundle was visited. A witness is recorded once, with the first bundle's SPV proof. -/
+def nextBundle (v : Validator) : Except ValidationError (Validator × Option WitnessTask) := do
+  match v.bundles with
+  | [] => return (v, none)
+  | (bundle, anchor, tx, spv) :: rest =>
+    let txid := tx.txid
+    let mut st := v.st
+    if !(st.witnesses.any (·.1 == txid)) then
+      st := { st with witnesses := st.witnesses ++ [(txid, ⟨bundle.bundleId, spv, none⟩)] }
+    for kt in bundle.knownTransitions do
+      st ← (validateTransition v.rules v.contractId bundle tx anchor kt st).mapError
+        .invalidConsignment
+      st := st.processAssignments (.transition kt.transition) (some txid)
+      st := { st with dag := st.dag.map (connectTransition · kt) }
+    return ({ v with bundles := rest, st }, some ⟨bundle.bundleId, txid, spv, v.chainNet.layer1⟩)
+
+/-- End phase 1 (`finish`): validate the bundles not visited yet, then the pending validation. -/
+def finish (v : Validator) : Except ValidationError PendingValidation := do
+  let mut v := v
+  for _ in [0:v.bundles.length] do
+    v := (← v.nextBundle).1
+  let ws := v.st.witnesses.mergeSort fun a b => compare a.1 b.1 != .gt
+  return { opsDag := v.st.dag, chainNet := v.chainNet, safeHeight := v.safeHeight
+           witnesses := ws, pendingClaims := (OrdSet.ofList v.st.claims).toList }
+
+end Validator
+
+/-- Phase 1 at once (`Validator::validate_deterministic`): `start`, then `finish`. -/
 def validateDeterministic (rules : SchemaRules) (c : ConsensusInput) (cfg : ValidationConfig) :
     Except ValidationError PendingValidation :=
-  let g := c.genesis
-  let cid := g.contractId
-  let wrap {α : Type} (r : Except Failure α) : Except ValidationError α := r.mapError .invalidConsignment
-  do
-    if g.chainNet != cfg.chainNet then throw (.invalidConsignment (.contractChainNetMismatch cfg.chainNet))
-    if rules.schema.schemaId != g.schemaId then
-      throw (.invalidConsignment (.schemaMismatch g.schemaId rules.schema.schemaId))
-    let st0 : ValidatorState := { dag := if cfg.buildOpsDag then some [] else none }
-    let (claims, stG) ← wrap (validateState rules cid (.genesis g) none {} st0)
-    let mut st := { (stG.processAssignments (.genesis g) none) with claims := claims }
-    for (bundle, anchor, tx, spv) in c.bundles do
-      let txid := tx.txid
-      if !(st.witnesses.any (·.1 == txid)) then
-        st := { st with witnesses := st.witnesses ++ [(txid, ⟨bundle.bundleId, spv, none⟩)] }
-      for kt in bundle.knownTransitions do
-        st ← wrap (validateTransition rules cid bundle tx anchor kt st)
-        st := st.processAssignments (.transition kt.transition) (some txid)
-        st := { st with dag := st.dag.map (connectTransition · kt) }
-    let ws := st.witnesses.mergeSort fun a b => compare a.1 b.1 != .gt
-    return { opsDag := st.dag, chainNet := cfg.chainNet, safeHeight := cfg.safeHeight
-             witnesses := ws, pendingClaims := (OrdSet.ofList st.claims).toList }
+  Validator.start rules c cfg >>= Validator.finish
 
 /-! ## Phase 2 -/
 
-namespace PendingValidation
+/-- The answer for one task, with any warning raised getting it (`WitnessResolution`). -/
+structure WitnessResolution where
+  txid : Txid
+  ord : WitnessOrd
+  warning : Option Warning
+  deriving DecidableEq, Repr, Inhabited
 
-/-- Resolve one witness: a valid SPV proof gives its mined position without
-asking the resolver; otherwise the resolver must find it and not archive it. -/
-def resolveTask (r : Resolver) (l : Layer1) (txid : Txid) (w : PendingWitness) :
-    Except ValidationError (WitnessOrd × Option Warning) := do
+/-- Whether a recorded witness is within the safe height (`WitnessSafety`). -/
+inductive WitnessSafety where
+  | safe
+  /-- Mined above the safe height, or not mined (`Unsafe`). -/
+  | notSafe
+  deriving DecidableEq, Repr
+
+/-- A resolver whose chain net was checked; it refuses an answer about another txid
+(`CheckedWitnessResolver`). Only `PendingValidation.checkResolver` makes one. -/
+structure CheckedResolver where
+  inner : Resolver
+
+def CheckedResolver.resolveWitness (r : CheckedResolver) (t : Txid) :
+    Except WitnessResolverError WitnessStatus :=
+  match r.inner.resolveWitness t with
+  | .ok (.resolved tx ord) =>
+    if tx.txid != t then .error (.idMismatch tx.txid t) else .ok (.resolved tx ord)
+  | other => other
+
+/-- Resolve one witness (`WitnessTask::resolve`): a valid SPV proof gives its mined position
+without asking the resolver, an invalid one is a warning; otherwise the resolver must find it
+and not archive it. -/
+def WitnessTask.resolve (w : WitnessTask) (r : CheckedResolver) :
+    Except ValidationError WitnessResolution := do
   let mut warning : Option Warning := none
   if let some p := w.spvProof then
-    match r.getBlockHeader p.blockHeight with
+    match r.inner.getBlockHeader p.blockHeight with
     | .ok h =>
-      match p.verifiedPos txid h l with
-      | .ok (some pos) => return (.mined pos, none)
-      | _ => warning := some (.invalidSpvProof w.bundleId txid)
+      match p.verifiedPos w.txid h w.layer1 with
+      | .ok (some pos) => return ⟨w.txid, .mined pos, none⟩
+      | _ => warning := some (.invalidSpvProof w.bundleId w.txid)
     | .error .notSupported => pure ()
     | .error e => throw (.resolverError e)
-  match r.resolveWitness txid with
+  match r.resolveWitness w.txid with
   | .error e => throw (.resolverError e)
-  | .ok .unresolved => throw (.invalidConsignment (.sealNoPubWitness w.bundleId txid))
-  | .ok (.resolved tx ord) =>
-    if tx.txid != txid then throw (.resolverError (.idMismatch tx.txid txid))
-    if ord == .archived then throw (.invalidConsignment (.sealNoPubWitness w.bundleId txid))
-    return (ord, warning)
+  | .ok (.resolved _ ord) =>
+    if ord == .archived then throw (.invalidConsignment (.sealNoPubWitness w.bundleId w.txid))
+    return ⟨w.txid, ord, warning⟩
+  | .ok .unresolved => throw (.invalidConsignment (.sealNoPubWitness w.bundleId w.txid))
 
-/-- Record a witness status; with a safe height, a witness mined above it or not
-mined is unsafe history (`resolve_witness`). -/
-def recordWitness (pv : PendingValidation) (txid : Txid) (ord : WitnessOrd) (warning : Option Warning) :
-    Except ValidationError PendingValidation := do
-  let some (_, w) := pv.witnesses.find? (·.1 == txid) | throw (.unknownWitness txid)
-  if ord == .archived then throw (.invalidConsignment (.sealNoPubWitness w.bundleId txid))
-  let witnesses := pv.witnesses.map fun (t, p) => if t == txid then (t, { p with ord := some ord }) else (t, p)
-  let unsafeNew := match pv.safeHeight, ord with
-    | some sh, .mined pos => if pos.height > sh then [(pos.height, txid)] else []
-    | some _, _ => [(0, txid)]
-    | none, _ => []
-  return { pv with witnesses, unsafeHistory := pv.unsafeHistory ++ unsafeNew
-                   warnings := pv.warnings ++ warning.toList }
+namespace PendingValidation
+
+/-- A task per witness without an answer, in txid order (`unresolved_witnesses`). -/
+def unresolvedWitnesses (pv : PendingValidation) : List WitnessTask :=
+  pv.witnesses.filterMap fun (t, w) =>
+    if w.ord.isNone then some ⟨w.bundleId, t, w.spvProof, pv.chainNet.layer1⟩ else none
+
+/-- Check a resolver's chain net once (`check_resolver`). -/
+def checkResolver (pv : PendingValidation) (r : Resolver) :
+    Except ValidationError CheckedResolver :=
+  match r.checkChainNet pv.chainNet with
+  | .error e => .error (.resolverError e)
+  | .ok () => .ok ⟨r⟩
+
+/-- Record an answer (`resolve_witness`): an archived witness is refused after it is recorded;
+with a safe height, a witness mined above it or not mined joins the unsafe history and is
+unsafe. Returns the validation after the call, which keeps a refused answer, and the result. -/
+def resolveWitness (pv : PendingValidation) (res : WitnessResolution) :
+    PendingValidation × Except ValidationError WitnessSafety :=
+  match pv.witnesses.find? (·.1 == res.txid) with
+  | none => (pv, .error (.unknownWitness res.txid))
+  | some (_, w) =>
+    let pv := { pv with witnesses := pv.witnesses.map fun (t, p) =>
+      if t == res.txid then (t, { p with ord := some res.ord }) else (t, p) }
+    if res.ord == .archived then
+      (pv, .error (.invalidConsignment (.sealNoPubWitness w.bundleId res.txid)))
+    else
+      let unsafeAt := match pv.safeHeight, res.ord with
+        | some sh, .mined pos => if pos.height > sh then some pos.height else none
+        | some _, _ => some 0
+        | none, _ => none
+      let unsafeHistory := match unsafeAt with
+        | some h => if pv.unsafeHistory.contains (h, res.txid) then pv.unsafeHistory
+          else pv.unsafeHistory ++ [(h, res.txid)]
+        | none => pv.unsafeHistory
+      ({ pv with unsafeHistory, warnings := pv.warnings ++ res.warning.toList },
+        .ok (if unsafeAt.isSome then .notSafe else .safe))
 
 /-- Resolve every unresolved witness, in ascending txid order (`resolve_all`). -/
 def resolveAll (pv : PendingValidation) (r : Resolver) : Except ValidationError PendingValidation := do
-  match r.checkChainNet pv.chainNet with
-  | .error e => throw (.resolverError e)
-  | .ok () => pure ()
+  let cr ← pv.checkResolver r
   let mut pv := pv
-  for (txid, w) in pv.witnesses do
-    if w.ord.isNone then
-      let (ord, warning) ← resolveTask r pv.chainNet.layer1 txid w
-      pv ← pv.recordWitness txid ord warning
+  for task in pv.unresolvedWitnesses do
+    let res ← task.resolve cr
+    let (pv', safety) := pv.resolveWitness res
+    let _ ← safety
+    pv := pv'
   return pv
 
 /-- The claims still to confirm, in `Claim` order (`unresolved_claims`). -/

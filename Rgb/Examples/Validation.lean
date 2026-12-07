@@ -285,6 +285,57 @@ def wbBadSpv : WitnessBundle :=
   == .ok ([(wb1.tx.txid, .mined ⟨.bitcoin, 3, 1700001200⟩)],
       [.invalidSpvProof wb1.bundle.bundleId wb1.tx.txid])
 
+/-! ## Bundle by bundle -/
+
+def input1 : ConsensusInput := (transferOf [wb1]).toConsensusInput
+def started : Except ValidationError Validator := Validator.start niaRules input1 cfg
+def step1 : Except ValidationError (Validator × Option WitnessTask) := started.bind (·.nextBundle)
+-- the walk gives the task of each bundle's witness, then none, again harmlessly
+#guard step1.map (·.2) == .ok (some ⟨wb1.bundle.bundleId, wb1.tx.txid, none, .bitcoin⟩)
+#guard (step1.bind (·.1.nextBundle)).map (·.2) == .ok none
+-- finishing part way or at once gives the pending validation of the whole phase
+#guard step1.bind (·.1.finish) == validateDeterministic niaRules input1 cfg
+#guard started.bind Validator.finish == validateDeterministic niaRules input1 cfg
+-- start refuses another chain net; a bad transition fails at its bundle
+#guard (Validator.start niaRules input1 { cfg with chainNet := .bitcoinMainnet }).map (fun _ => ())
+  == .error (.invalidConsignment (.contractChainNetMismatch .bitcoinMainnet))
+#guard ((Validator.start niaRules (transferOf [badMpc]).toConsensusInput cfg).bind
+  (·.nextBundle)).map (·.2) == (validateT [badMpc]).map (fun _ => none)
+
+/-- Phase 1 of the transfer with a safe height below the witness. -/
+def pv1 : PendingValidation :=
+  (validateDeterministic niaRules input1 { cfg with safeHeight := some 2 }).toOption.get!
+def task1 : WitnessTask := pv1.unresolvedWitnesses.head!
+def res1 : WitnessResolution :=
+  ((pv1.checkResolver (mined.resolver .bitcoinRegtest)).bind task1.resolve).toOption.get!
+-- one task per unresolved witness; its resolution
+#guard pv1.unresolvedWitnesses == [⟨wb1.bundle.bundleId, wb1.tx.txid, none, .bitcoin⟩]
+#guard res1 == ⟨wb1.tx.txid, .mined ⟨.bitcoin, 3, 1700001200⟩, none⟩
+-- recorded: unsafe above the safe height, and the task leaves the list
+#guard (pv1.resolveWitness res1).2 == .ok .notSafe
+#guard (pv1.resolveWitness res1).1.unresolvedWitnesses == []
+-- safe at the safe height or without one; unsafe when not mined
+#guard ({ pv1 with safeHeight := some 3 }.resolveWitness res1).2 == .ok .safe
+#guard ({ pv1 with safeHeight := none }.resolveWitness res1).2 == .ok .safe
+#guard (pv1.resolveWitness { res1 with ord := .tentative }).2 == .ok .notSafe
+-- an archived answer is refused, and recorded all the same
+#guard (pv1.resolveWitness { res1 with ord := .archived }).2
+  == .error (.invalidConsignment (.sealNoPubWitness wb1.bundle.bundleId wb1.tx.txid))
+#guard (pv1.resolveWitness { res1 with ord := .archived }).1.unresolvedWitnesses == []
+-- an answer about a witness the validation does not wait on
+#guard (pv1.resolveWitness { res1 with txid := noDbc.tx.txid }).2
+  == .error (.unknownWitness noDbc.tx.txid)
+-- a checked resolver refuses an answer about another transaction; one on another net is refused
+#guard ((pv1.checkResolver (answering noDbc.tx .tentative)).bind task1.resolve)
+  == .error (.resolverError (.idMismatch noDbc.tx.txid wb1.tx.txid))
+#guard ((pv1.checkResolver (chain.resolver .bitcoinMainnet)).map fun _ => ())
+  == .error (.resolverError .wrongChainNet)
+-- a pending consignment resolved and finalized is the validated consignment
+#guard ((transferOf [wb1]).validatePending true niaRules cfg).bind (fun p =>
+    (p.pending.resolveAll (mined.resolver .bitcoinRegtest)).map fun pv =>
+      ({ p with pending := pv } : PendingConsignment).finalize)
+  == (transferOf [wb1]).validate true niaRules (mined.resolver .bitcoinRegtest) cfg
+
 /-! ## Strict values -/
 
 def png : MediaType := ⟨"image", some "png", none⟩
