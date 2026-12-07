@@ -1,9 +1,12 @@
 import Rgb.Lib.Contracts
 import Rgb.Lib.Operations
 import Rgb.Examples.Transfer
+import Rgb.Examples.Operations2
 
 /-!
-# Contract import and export, out-of-band consignment files, fee estimation
+# Contract import and export, out-of-band consignment files, fee estimation, fasciae
+
+A wallet inspects the fascia of its own operation: inputs from its stash, outputs it owns.
 
 Then an IFA asset imported or received: what its row shows, and its known circulating supply as
 transfers with inflations in their history arrive.
@@ -91,6 +94,71 @@ def provided (w : Wallet) (o : Online) (p : String) : Result (List (Nat × Refre
 -- the file is loaded before any receive is matched
 #guard provided bob1 bobO "/in/notes.txt" == .error (.invalidFilePath "/in/notes.txt")
 #guard provided bob1 bobO "/in/transfer.rgb" matches .error (.cannotProvideOutOfBandConsignment _)
+
+/-! ## A wallet's fascia inspection -/
+
+/-- The fascia of Alice's send to Bob, in a file, and the PSBT of its transaction. -/
+def sendFascia : Fascia := begun.2.fascia.getD default
+def fasciaFile (f : Fascia) : NoWallet.FasciaFile := .file 2000 (some f) false
+/-- `w`'s inspection of the PSBT of `tx` on `c` with the fascia `f` its transaction replaces. -/
+def inspectAs (w : Wallet) (c : Chain) (tx : Tx) (f : Fascia := sendFascia)
+    (psbt : Option Psbt := none) : Result NoWallet.RgbInspection :=
+  w.inspectFascia (.ok (psbt.getD (Psbt.ofTx c tx))) "op.fascia"
+    (fasciaFile { f with sealWitness.tx := tx }) none 4096 4
+/-- Inputs and outputs of each transition: opout index, input, assignment; concealed, ours. -/
+def seen (r : Result NoWallet.RgbInspection) :=
+  r.map fun i => i.operations.map fun o => o.transitions.map fun t =>
+    (t.inputs.map fun x => (x.opout.index, x.vin, x.assignment),
+     t.outputs.map fun x => (x.isConcealed, x.isOurs))
+-- the stash resolves both inputs; Alice owns the change, not Bob's concealed seal
+#guard seen (inspectAs alice5 world2.chain begun.2.tx)
+  == .ok [[([(0, some 1, some (.fungible 600)), (1, some 0, some (.fungible 400))],
+      [(true, some false), (false, some true)])]]
+-- without a wallet the same fascia resolves no input and tells no owner
+#guard seen (NoWallet.inspectFascia (.ok begun.2.tx) "op.fascia" (fasciaFile sendFascia) none
+    4096 4 .regtest)
+  == .ok [[([(0, none, none), (1, none, none)], [(true, none), (false, none)])]]
+-- every input must carry the output it spends, and be the wallet's
+#guard (inspectAs alice5 world2.chain begun.2.tx (psbt := some { Psbt.ofTx world2.chain begun.2.tx
+    with inputs := [{}, {}] })).map (·.txid)
+  == .error (.rgbInspection "RGB-related PSBTs require segwit")
+#guard (inspectAs bob2 world2.chain begun.2.tx).map (·.txid)
+  == .error (.rgbInspection "found a PSBT input that does not belong to this wallet")
+-- a transaction spending other UTXOs of the wallet leaves the bundle's inputs unknown
+def unallocated : List Outpoint :=
+  ((alice5.listUnspents).filter (·.rgbAllocations.isEmpty)).map (·.utxo.outpoint)
+def otherInputs : Tx :=
+  { begun.2.tx with inputs := (unallocated.take 2).map (⟨·, 0xFFFFFFFD⟩) }
+def usdtCid : ContractId := (alice5.contractIdOf? usdt).getD default
+/-- The first input of the send's transition. -/
+def firstInput : Opout :=
+  ((sendFascia.bundles.find? usdtCid).bind fun b => b.knownTransitions.head?.bind fun kt =>
+    kt.transition.inputs.toList.head?).getD default
+#guard (inspectAs alice5 world2.chain otherInputs).map (·.txid)
+  == .error (.rgbInspection s!"bundle for contract {usdtCid}: unknown input {firstInput}")
+-- a spent output whose allocation the bundle does not spend is refused: it would be lost
+def burnTx : Tx := IfaOperations.burnBegun.2.tx
+def linkUtxo : Outpoint := ((IfaOperations.burnBegun.1.listUnspents.find? fun u =>
+  u.rgbAllocations.any (·.assignment == .linkRight)).map (·.utxo.outpoint)).getD default
+def burnPlusLink : Tx := { burnTx with inputs := burnTx.inputs ++ [⟨linkUtxo, 0xFFFFFFFD⟩] }
+def infCid : ContractId := (IfaOperations.burnBegun.1.contractIdOf? IfaOperations.inf).getD default
+#guard (inspectAs IfaOperations.burnBegun.1 IfaOperations.w1.chain burnPlusLink
+    (IfaOperations.burnBegun.2.fascia.getD default)).map (·.txid)
+  == .error (.rgbInspection (s!"bundle for contract {infCid}: stock contains 1 input(s) not " ++
+    s!"declared in bundle (malformed transfer?): {(IfaOperations.burnBegun.1.stock.allocationsAt
+      infCid [linkUtxo]).map (·.2.1)}"))
+-- with a P2TR output after the OP_RETURN one the commitment stays; before it, the opret proof
+-- does not verify (the with-wallet half of rgb-lib's ignored-commitment test)
+def withP2tr (i : Nat) : Tx :=
+  let o : TxOut := ⟨1000, bob1.coloredScript 3⟩
+  { begun.2.tx with outputs := begun.2.tx.outputs.take i ++ o :: begun.2.tx.outputs.drop i }
+#guard begun.2.tx.outputs.map (·.script.isOpReturn) == [true, false]
+#guard (inspectAs alice5 world2.chain (withP2tr 2)) matches .ok _
+#guard (inspectAs alice5 world2.chain (withP2tr 0)).map (·.txid) == .error (.rgbInspection
+  (s!"witness {(withP2tr 0).txid} doesn't commit to " ++
+    s!"{sendFascia.sealWitness.mpcBlock.commitment}: first taproot or OP_RETURN output of the " ++
+    "transaction can only host a tapret1st commitment, which doesn't match the method of the " ++
+    "proof."))
 
 -- fee estimation from Esplora's map: exact targets, interpolation, bounds
 def estimates : FeeEstimates := .esplora [(1, 20), (6, 10), (144, 2)]

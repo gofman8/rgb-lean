@@ -77,6 +77,41 @@ def provideOutOfBandConsignmentFile (w : Wallet) (world : World) (o : Online)
       | _ => none) | throw (.invalidFilePath consignmentPath)
   w.provideOutOfBandConsignment world o c
 
+/-- `inspect_fascia` of a wallet: the PSBT, then the fascia file; every PSBT input must carry the
+output it spends and pay the wallet. Each bundle's inputs resolve from the allocations the stash
+holds on the spent outputs, which the bundle must all spend; the asset's schema, from its
+genesis, checks the assignment types. An output is the wallet's when the witness output it names
+pays the wallet, the DB knows its UTXO, or the stash knows its concealed seal. -/
+def inspectFascia (w : Wallet) (psbt : Except String Psbt) (path : String)
+    (file : NoWallet.FasciaFile)
+    (entropy : Option UInt64) (maxFasciaSize maxBundles : Nat) : Result NoWallet.RgbInspection := do
+  let p ← psbt.mapError .invalidPsbt
+  let f ← NoWallet.fasciaFromFile path file maxFasciaSize
+  for i in p.inputs do
+    let some u := i.witnessUtxo | throw (.rgbInspection "RGB-related PSBTs require segwit")
+    if !w.isMine u.script then
+      throw (.rgbInspection "found a PSBT input that does not belong to this wallet")
+  let spent := p.tx.inputs.map (·.prevout)
+  let isOurs (bs : BuilderSeal GraphSeal) : Option Bool := some <| match bs with
+    | .revealed g => match g.txptr with
+      | .witnessTx => (p.tx.outputAt? g.vout).any (w.isMine ·.script)
+      | .txid t => (w.db.txo? ⟨t, g.vout⟩).isSome
+    | .concealed secret => w.stock.secretSeals.any (·.1 == secret)
+  NoWallet.fasciaInspection p.tx f entropy maxBundles fun cid bundle tx => do
+    let stockInputs := (w.stock.allocationsAt cid spent).map fun (o, op, st) =>
+      (op, (o, assignmentOf op st))
+    let declared := bundle.knownTransitions.flatMap (·.transition.inputs.toList)
+    let extra := (stockInputs.map (·.1)).filter (!declared.contains ·)
+    if !extra.isEmpty then
+      throw (.rgbInspection (s!"bundle for contract {cid}: stock contains {extra.length} " ++
+        s!"input(s) not declared in bundle (malformed transfer?): {extra}"))
+    let some g := w.stock.genesis? cid
+      | throw (.internal (reprStr (StockError.inconsistency (.contractAbsent cid))))
+    let some schema := AssetSchema.ofSchemaId? g.schemaId
+      | throw (.unknownRgbSchema (toString g.schemaId))
+    NoWallet.bundleInfo cid (some schema) g.chainNet bundle tx true true (stockInputs.lookup ·)
+      (fun _ => none) isOurs
+
 /-- Fee estimate in sat/vB for confirmation within `blocks` (`get_fee_estimation_impl`): the rate
 of Bitcoin Core or Electrum converted; from Esplora's map, an exact target or linear interpolation
 between the nearest targets around it. -/

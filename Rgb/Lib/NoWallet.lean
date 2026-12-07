@@ -687,9 +687,10 @@ def unsupportedAssignment (context : String) (schema : Option AssetSchema)
 
 /-- `outputs_info`: every assignment, refused when rgb-lib cannot show it or, with a known
 schema, the schema does not support it. A witness-output seal shows the witness TXID; a
-concealed seal shows the recipient id of its blinded receive. -/
+concealed seal shows the recipient id of its blinded receive; `isOurs` tells a seal's owner. -/
 def outputsInfo (context : String) (schema : Option AssetSchema) (a : Assignments GraphSeal)
-    (chainNet : ChainNet) (witness : Option Txid) (isTerminal : Option Bool) :
+    (chainNet : ChainNet) (witness : Option Txid) (isTerminal : Option Bool)
+    (isOurs : BuilderSeal GraphSeal → Option Bool := fun _ => none) :
     Except Error (List RgbOutputInfo) := do
   let mut out : List RgbOutputInfo := []
   for (ty, ta) in a.toList do
@@ -704,12 +705,12 @@ def outputsInfo (context : String) (schema : Option AssetSchema) (a : Assignment
             | .txid t => some t
             | .witnessTx => witness
           { txid := txid.map toString, vout := some s.vout.toNat, blinding := some s.blinding
-            assignment := asg, isConcealed := false, recipientId := none, isOurs := none
+            assignment := asg, isConcealed := false, recipientId := none, isOurs := isOurs bs
             isTerminal }
         | .concealed secret =>
           { txid := none, vout := none, blinding := none, assignment := asg, isConcealed := true
             recipientId := some (Rgb.Invoice.XChainNet.showBeneficiary walletCodec
-              ⟨chainNet, .blindedSeal secret⟩), isOurs := none, isTerminal }
+              ⟨chainNet, .blindedSeal secret⟩), isOurs := isOurs bs, isTerminal }
       out := out ++ [info]
   return out
 
@@ -751,11 +752,12 @@ def transitionMetadata (ctx : String) (t : MetaType) (v : MetaValue) :
 /-- `transition_info`: type, outputs, globals and metadata of a transition. -/
 def transitionInfo (cid : ContractId) (schema : Option AssetSchema) (t : Transition)
     (chainNet : ChainNet) (witness : Txid) (inputs : List RgbInputInfo)
-    (isTerminal : Option Bool) : Except Error RgbTransitionInfo := do
+    (isTerminal : Option Bool) (isOurs : BuilderSeal GraphSeal → Option Bool := fun _ => none) :
+    Except Error RgbTransitionInfo := do
   let ctx := s!"bundle for contract {cid}"
   let some ty := typeOfTransition? t.transitionType
     | throw (.rgbInspection s!"{ctx}: unknown transition type: {t.transitionType}")
-  let outputs ← outputsInfo ctx schema t.assignments chainNet (some witness) isTerminal
+  let outputs ← outputsInfo ctx schema t.assignments chainNet (some witness) isTerminal isOurs
   let mut globals : List TransitionGlobal := []
   for (gt, vals) in t.globals.toList do
     for v in vals do
@@ -781,7 +783,9 @@ def bundleOutput (b : TransitionBundle) (o : Opout) : Option (Outpoint × Assign
 def bundleInfo (cid : ContractId) (schema : Option AssetSchema) (chainNet : ChainNet)
     (bundle : TransitionBundle) (tx : Tx) (checkCommitments resolveInputs : Bool)
     (resolveInput : Opout → Option (Outpoint × Assignment))
-    (isTerminal : OpId → Option Bool) : Except Error RgbOperationInfo := do
+    (isTerminal : OpId → Option Bool)
+    (isOurs : BuilderSeal GraphSeal → Option Bool := fun _ => none) :
+    Except Error RgbOperationInfo := do
   let ctx := s!"bundle for contract {cid}"
   let opids := bundle.knownTransitions.map (·.opid)
   for (o, i) in opids.zipIdx do
@@ -816,7 +820,7 @@ def bundleInfo (cid : ContractId) (schema : Option AssetSchema) (chainNet : Chai
         | throw (.rgbInspection s!"{ctx}: unknown assignment type: {i.ty}")
       inputs := inputs ++ [⟨⟨toString i.op, ty, i.no.toNat⟩, vin, asg⟩]
     transitions := transitions ++
-      [← transitionInfo cid schema t chainNet tx.txid inputs (isTerminal kt.opid)]
+      [← transitionInfo cid schema t chainNet tx.txid inputs (isTerminal kt.opid) isOurs]
   return { assetId := toString cid, committedTransitionCount := bundle.inputMapOpids.size
            committedInputCount := bundle.inputMap.size, transitions }
 
@@ -1012,10 +1016,12 @@ def fasciaFromFile (path : String) (f : FasciaFile) (maxSize : Nat) : Except Err
       | some fa => if trailing then .error (.invalidFilePath path) else .ok fa
       | none => .error (.invalidFilePath path)
 
-/-- `fascia_inspection`: the MPC commitment rebuilt from the fascia's bundles alone must be the
-one the transaction carries, so the transaction commits to these bundles only. -/
+/-- `fascia_inspection`: each bundle inspected by `bundleOp`; the MPC commitment rebuilt from the
+fascia's bundles alone must be the one the transaction carries, so the transaction commits to
+these bundles only. -/
 def fasciaInspection (tx : Tx) (f : Fascia) (entropy : Option UInt64) (maxBundles : Nat)
-    (chainNet : ChainNet) : Except Error RgbInspection := do
+    (bundleOp : ContractId → TransitionBundle → Tx → Except Error RgbOperationInfo) :
+    Except Error RgbInspection := do
   if f.witnessId != tx.txid then
     throw (.rgbInspection s!"fascia witness ID {f.witnessId} does not match PSBT TXID {tx.txid}")
   let n := f.bundles.size
@@ -1023,7 +1029,7 @@ def fasciaInspection (tx : Tx) (f : Fascia) (entropy : Option UInt64) (maxBundle
     throw (.rgbInspection s!"fascia bundle count {n} exceeds the maximum of {maxBundles}")
   let mut ops : List RgbOperationInfo := []
   for (cid, b) in f.bundles.toList do
-    ops := ops ++ [← bundleInfo cid none chainNet b tx true false (fun _ => none) (fun _ => none)]
+    ops := ops ++ [← bundleOp cid b tx]
   let messages := OrdMap.ofList (f.bundles.toList.map fun (cid, b) => (cid, b.bundleId))
   let e ← match entropy, f.sealWitness.mpcBlock.entropy with
     | some g, some c =>
@@ -1053,7 +1059,8 @@ def inspectFascia (psbt : Except String Tx) (path : String) (file : FasciaFile)
     Except Error RgbInspection := do
   let tx ← psbt.mapError .invalidPsbt
   let f ← fasciaFromFile path file maxFasciaSize
-  fasciaInspection tx f entropy maxBundles network.chainNet
+  fasciaInspection tx f entropy maxBundles fun cid b tx =>
+    bundleInfo cid none network.chainNet b tx true false (fun _ => none) (fun _ => none)
 
 /-! ## SPV proofs -/
 
