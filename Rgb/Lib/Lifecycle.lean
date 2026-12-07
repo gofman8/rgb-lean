@@ -1,5 +1,6 @@
 import Rgb.Lib.ProxyClient
 import Rgb.Lib.Multisig
+import Rgb.Lib.Upgrade
 
 /-!
 # The wallet's lifecycle
@@ -84,6 +85,31 @@ def checkBdk (stored : Wallet) (data : WalletData) (keys : SinglesigKeys) : Resu
   if loaded.vanilla != expected.vanilla then
     throw (mismatch "Internal" loaded.vanilla expected.vanilla)
 
+/-- `setup_db`: the wallet the database file of `dir` holds, an empty database when there is
+none, with the migrations it lacks applied and committed; the legacy consignment files are
+renamed before the migration recording their extension. -/
+def setupDb (dir : String) (data : WalletData) (keys : SinglesigKeys) : Net Wallet := do
+  let stored ← match ← readDb dir with
+    | some s => pure s
+    | none => pure ({ data, keys, db := { migrations := [] } } : Wallet)
+  let pending ← Net.ofResult (Upgrade.pendingMigrations stored.db)
+  if pending.contains Upgrade.consignmentExtension then
+    onFs (Upgrade.renameLegacyConsignmentFiles dir)
+  let migrated := Upgrade.migrate (← Net.now) pending stored
+  if !pending.isEmpty then writeDb dir migrated
+  return migrated
+
+/-- `setup_bdk`: a stored changeset is checked against the network and descriptors; without one
+the wallet's BDK data is made and committed. -/
+def setupBdk (dir : String) (stored : Wallet) (data : WalletData) (keys : SinglesigKeys) :
+    Net Wallet := do
+  if stored.db.hasBdkChangeset then
+    Net.ofResult (checkBdk stored data keys)
+    return stored
+  let w := { stored with data, keys, db := { stored.db with hasBdkChangeset := true } }
+  writeDb dir w
+  return w
+
 /-- `new_locked`: the steps of `Wallet::new` after the directory lock, which a failure releases;
 the files written before it stay. The settings fixed at creation are checked before any reaches
 the database; a wallet without a manifest but with a database predates manifests and was created
@@ -105,13 +131,7 @@ def newLocked (data : WalletData) (keys : SinglesigKeys) (dir : String) : Net Wa
         throw (.walletSettingMismatch "address_reuse_vanilla" "false" "true")
       if data.addressReuseColoredAuto then
         throw (.walletSettingMismatch "address_reuse_colored_auto" "false" "true")
-  -- `setup_db`, `setup_bdk`
-  let base ← match ← readDb dir with
-    | some s => do Net.ofResult (checkBdk s data keys); pure s
-    | none => do
-      let w : Wallet := { data, keys }
-      writeDb dir w
-      pure w
+  let base ← setupBdk dir (← setupDb dir data keys) data keys
   -- `setup_rgb`
   if data.supportedSchemas.isEmpty then throw .noSupportedSchemas
   if data.bitcoinNetwork == .mainnet && !data.allowRecklessSchemas then

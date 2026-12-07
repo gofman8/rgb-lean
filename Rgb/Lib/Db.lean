@@ -82,6 +82,9 @@ structure DbTransfer where
   receiveDir : Option String := none
   /-- The receive amount policy of a receive; none for other transfers. -/
   receiveAmountPolicy : Option ReceiveAmountPolicy := none
+  /-- `transfer.incoming` of a database `m20260625_121819_incoming_rework` has not reached; that
+  migration moves it to the batch transfer. -/
+  incoming : Option Bool := none
   deriving DecidableEq, Repr, Inhabited
 
 /-- One allocation put on or taken off a TXO (`coloring`). -/
@@ -228,6 +231,19 @@ structure DbBackupInfo where
   lastProcessedOperationIdx : Option Nat := none
   deriving DecidableEq, Repr, Inhabited
 
+/-- rgb-lib's database migrations, in the order `Migrator` applies them. -/
+def migrationNames : List String :=
+  ["m20230608_071249_init_db", "m20251017_074408_asset_update",
+   "m20251105_132121_asset_update", "m20251215_124959_backup_info_update",
+   "m20260414_134758_add_reserved_txo", "m20260625_121819_incoming_rework",
+   "m20260727_115821_add_bdk_tables", "m20261019_120000_add_transfer_indexes",
+   "m20261020_093003_add_pending_witness_indexes", "m20261020_111428_reserved_txo_colored",
+   "m20261020_141856_add_rgb_storage_tables", "m20261020_142324_proxy_v1",
+   "m20261020_142840_asset_transfer_transition", "m20261020_143313_asset_links",
+   "m20261117_104500_asset_reject_list", "m20261117_160000_asset_bridge_location",
+   "m20261124_120000_consignment_extension", "m20261125_120000_invoice_reuse",
+   "m20261125_130000_transfer_recipient_id_index", "m20261126_120000_add_receive_amount_policy"]
+
 structure Db where
   next : Nat := 1
   txos : List DbTxo := []
@@ -246,6 +262,10 @@ structure Db where
   invoices : List DbInvoice := []
   pendingWitnessScripts : List Script := []
   backupInfo : DbBackupInfo := {}
+  /-- Versions of the applied migrations, in the order they were applied (`seaql_migrations`). -/
+  migrations : List String := migrationNames
+  /-- Whether the `bdk_*` tables hold BDK's changeset. -/
+  hasBdkChangeset : Bool := true
   deriving Repr, Inhabited
 
 namespace Db

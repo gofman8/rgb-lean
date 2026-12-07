@@ -89,6 +89,10 @@ def unsignedPsbtFile : String := "unsigned.psbt"
 def fasciaFile : String := "fascia"
 /-- Cache of the hub operations of a multisig wallet (`HUB_OPS_DIR`). -/
 def hubOpsDir : String := "hub_ops"
+/-- The extension received consignments had before `.rgb` (`LEGACY_RGB_BIN_EXTENSION`). -/
+def legacyRgbBinExtension : String := "rgbc"
+/-- The name sent consignments had before `consignmentFile` (`LEGACY_CONSIGNMENT_FILE`). -/
+def legacyConsignmentFile : String := "consignment_out"
 
 /-! ## Key derivation -/
 
