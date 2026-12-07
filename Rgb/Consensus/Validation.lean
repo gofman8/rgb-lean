@@ -215,13 +215,27 @@ inductive SchemaDefError where
   | schema (f : Failure)
   deriving DecidableEq, Repr
 
-/-- Build checked rules (`SchemaRules::with`): every routine's library is
-present, no library is unused, and the schema is consistent. -/
+/-- Reach libraries from a stack of ids, the top first, pushing the libraries each one calls
+(`SchemaRules::with`); an absent one is refused. -/
+def reach (scripts : List Lib) : Nat → List String → List String →
+    Except SchemaDefError (List String)
+  | _, [], reached => .ok reached
+  | 0, id :: _, _ => .error (.scriptAbsent id)
+  | fuel + 1, id :: stack, reached =>
+    if reached.contains id then reach scripts fuel stack reached
+    else match scripts.find? (·.id == id) with
+      | none => .error (.scriptAbsent id)
+      | some lib => reach scripts fuel (lib.libs.reverse ++ stack) (id :: reached)
+
+/-- Build checked rules (`SchemaRules::with`): every library the routines reach through call
+sites is present, depth first from the last routine; no other library is given; the schema is
+consistent. -/
 def make (s : Schema) (scripts : List Lib) : Except SchemaDefError SchemaRules := do
-  for l in s.libs do
-    if !(scripts.any (·.id == l)) then throw (.scriptAbsent l)
+  -- each step pops one id; every id pushed is a validator's or a call site's
+  let fuel := s.libSites.length + (scripts.map (·.libs.length)).sum + scripts.length + 1
+  let reached ← reach scripts fuel (s.libSites.map (·.lib)).reverse []
   for l in scripts do
-    if !(s.libs.contains l.id) then throw (.scriptExtraneous l.id)
+    if !(reached.contains l.id) then throw (.scriptExtraneous l.id)
   match verifySchema s with
   | .error f => throw (.schema f)
   | .ok () => return ⟨s, scripts⟩
@@ -347,12 +361,12 @@ def validateState (rules : SchemaRules) (contractId : ContractId) (op : Operatio
     | none => pure []
     | some site => match rules.scripts.find? (·.id == site.lib) with
       | none => throw (.missingScript opid site.lib)
-      | some lib =>
+      | some _ =>
         let ctx : VmContext := ⟨contractId, opid, op, witness, prev, st.contractGlobal s⟩
         let init : VmState := match op with
           | .transition t => ({} : VmState).set .a16 0 (some t.transitionType.v.toNat)
           | .genesis _ => {}
-        let r := lib.run site.offset ctx init
+        let r := runVm rules.scripts site ctx init
         if r.ok then pure r.claims else throw (.scriptFailure opid r.errno)
   -- evolve the contract state
   return (claims, { st with globals := st.globals ++ op.globalEntries witness })

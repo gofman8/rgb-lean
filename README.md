@@ -63,7 +63,7 @@ sealed with (`Lib.ProxyCrypto`, `Lib.Backup`); secrecy is assumed, not modelled.
 | Seals | `Consensus.Seal` | genesis and graph seals, witness-output seals, concealment |
 | Operations | `Consensus.Ids`, `Consensus.Operation`, `Consensus.Bundle` | genesis, transitions, assignments, global state, metadata, operation ids, transition bundles; disclosures of operations and bundles (`OpDisclose`, `BundleDisclosure`) and their disclose hashes |
 | Schemas | `Consensus.Schema`, `Consensus.Occurrences`, `Schemas.Numbers`, `Schemas.Standard` | schema structure, occurrences; NIA, CFA, UDA, IFA, BFA and PFA with their AluVM scripts written out instruction by instruction |
-| VM | `Consensus.Vm` | an interpreter of the RGB opcodes (`svs`, `sas`, `sps`, `ldg`, `ldc`, `ldm`, `vts`, `plc`, ...) and the AluVM base instructions the scripts use; error codes from `a8[0]`; the jump counter that bounds a run; bridge lock claims |
+| VM | `Consensus.Alu`, `Consensus.Vm` | AluVM as rgb-consensus builds it: integer, byte and string registers, `Number` layouts and their stores, the control flow, put, move, compare, arithmetic, bitwise, byte string and digest instructions with their sizes, complexity, `st0` and panics; the RGB opcodes (`svs`, `sas`, `sps`, `ldg`, `ldc`, `ldm`, `vts`, `plc`, ...); routines and calls between a schema's libraries; error codes from `a8[0]`; the jump counter and call stack that bound a run; bridge lock claims |
 | Commitments | `Commit.Mpc`, `Commit.Dbc` | multi-protocol commitment trees, proofs and the merkle blocks witnesses keep (cross-sections of concealed subtrees and revealed leaves: concealment down to chosen contracts, merges, proofs and known messages); opret and tapret commitments, each in the first `OP_RETURN` or taproot output when that output is of its kind; anchors; SPV proofs, refused through a node that is a transaction |
 | Builders | `Ops.Builder` | contract and transition builders: state named by its schema field, the strict-types check of global and metadata values, the state kind of each owned type, full inputs, values and types refused, assignments sorted by seal, the genesis validated on issue, the panics of a name or type the schema lacks |
 | Validation | `Consensus.Validation`, `Consensus.Resolver` | both validation phases with every failure and warning (those that never arise are marked); witness resolvers |
@@ -89,7 +89,8 @@ that the model does not check (see Model simplifications).
 | a structured value, a metadata value | at most 65 535 bytes, strict-encoded | `Consensus.Operation`, `Stl.Value`, `Ops.Builder` |
 | issuer identity | 1 to 4 096 printable ASCII chars | `Consensus.Operation` (stated) |
 | fungible amounts | `u64`, every output at least 1 | `Consensus.Vm` |
-| jumps of a validation routine | at most 65 535 | `Consensus.Vm` |
+| jumps, calls and `exec`s of a validation routine / open calls | at most 65 535 / at most 65 535 | `Consensus.Alu` |
+| a string register / integer and byte registers | at most 65 535 bytes / 32 per width | `Consensus.Alu` |
 | MPC tree depth / cofactor attempts per depth | 0 to 31, built from 3 by default / 500 | `Commit.Mpc` |
 | ticker / unicode ticker (BFA) / name / details | 1–8 / 1–8 chars / 1–40 / 1–255 bytes | `Stl.Types` |
 | precision / attachments of a token / reject list URL | 0–18 / at most 20 / 1–8 000 | `Stl.Types` |
@@ -273,9 +274,10 @@ that the model does not check (see Model simplifications).
   fails with `cyclicGraph`. Unchecked too: an MPC proof path of at most 31 hashes, a
   `u16` cofactor and a `u32` position; an SPV proof path of at most 32 hashes, a block
   height of at least 1 and a `u32` position.
-- The VM runs the instructions the standard scripts use (no `routine` or `call`); an
-  entry or a jump into the middle of an instruction fails, where AluVM decodes from
-  that byte.
+- The VM has no float registers or instructions. An entry or a jump into the middle of
+  an instruction fails, where AluVM decodes from that byte. Digest instructions write
+  stand-in bytes built on the model's digests. A routine that makes AluVM panic fails
+  with its error code, where rgb-lib's process aborts.
 - An issuance whose name or reject list URL holds an ASCII control character returns an
   `internal` error where rgb-lib's contract builder panics.
 - A PSBT flags at most one opret host and no tapret host; a commit that fails leaves

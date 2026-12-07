@@ -90,6 +90,54 @@ private theorem forIn_throw_ok {α ε : Type} {xs : List α} {p : α → Bool} {
       | head => simpa using ha
       | tail _ hx => exact ih h x hx
 
+/-- A reach that succeeds reaches every id on its stack, keeps every id reached before, and adds
+only ids of given libraries. -/
+theorem SchemaRules.reach_ok {scripts : List Lib} :
+    ∀ {fuel : Nat} {stack reached res : List String},
+    SchemaRules.reach scripts fuel stack reached = .ok res →
+    (∀ x ∈ stack, x ∈ res) ∧ (∀ x ∈ reached, x ∈ res) ∧
+      (∀ x ∈ res, x ∈ reached ∨ (scripts.find? (·.id == x)).isSome) := by
+  intro fuel
+  induction fuel with
+  | zero =>
+    intro stack reached res h
+    cases stack with
+    | nil =>
+      simp only [SchemaRules.reach, Except.ok.injEq] at h; subst h
+      exact ⟨by simp, fun _ hx => hx, fun _ hx => Or.inl hx⟩
+    | cons id _ => simp [SchemaRules.reach] at h
+  | succ fuel ih =>
+    intro stack reached res h
+    cases stack with
+    | nil =>
+      simp only [SchemaRules.reach, Except.ok.injEq] at h; subst h
+      exact ⟨by simp, fun _ hx => hx, fun _ hx => Or.inl hx⟩
+    | cons id stack =>
+      simp only [SchemaRules.reach] at h
+      split at h
+      · rename_i hc
+        obtain ⟨h1, h2, h3⟩ := ih h
+        refine ⟨?_, h2, h3⟩
+        intro x hx
+        rcases List.mem_cons.mp hx with rfl | hx
+        · exact h2 x (by simpa using hc)
+        · exact h1 x hx
+      · split at h
+        · cases h
+        · rename_i lib hf
+          obtain ⟨h1, h2, h3⟩ := ih h
+          refine ⟨?_, fun x hx => h2 x (List.mem_cons_of_mem _ hx), ?_⟩
+          · intro x hx
+            rcases List.mem_cons.mp hx with rfl | hx
+            · exact h2 x List.mem_cons_self
+            · exact h1 x (List.mem_append_right _ hx)
+          · intro x hx
+            rcases h3 x hx with hr | hs
+            · rcases List.mem_cons.mp hr with rfl | hr
+              · exact Or.inr (by simp [hf])
+              · exact Or.inl hr
+            · exact Or.inr hs
+
 /-- Rules that `SchemaRules.make` builds hold the library of every routine of their schema, so
 the validator finds each routine's library and never fails with `missingScript`. -/
 theorem SchemaRules.make_finds_routines {s : Schema} {scripts : List Lib} {r : SchemaRules}
@@ -103,10 +151,11 @@ theorem SchemaRules.make_finds_routines {s : Schema} {scripts : List Lib} {r : S
     · cases h
     · cases h; rfl
   subst hr
-  have hl : site.lib ∈ s.libs := by
-    simp only [Schema.libs, List.mem_eraseDups, List.mem_map]
+  have hl : site.lib ∈ (s.libSites.map (·.lib)).reverse := by
+    simp only [List.mem_reverse, List.mem_map]
     exact ⟨site, hs, rfl⟩
-  simpa [List.find?_isSome, List.any_eq_true] using forIn_throw_ok h1 site.lib hl
+  obtain ⟨h1, -, h3⟩ := SchemaRules.reach_ok h1
+  simpa using h3 _ (h1 _ hl)
 
 /-- Revealing a seal inside a bundle keeps the bundle id. -/
 theorem TransitionBundle.revealSeal_bundleId (b : TransitionBundle) (s : GraphSeal) :

@@ -1,23 +1,19 @@
-import Rgb.Consensus.Schema
+import Rgb.Consensus.Alu
 
 /-!
 # The validation VM
 
-Schema validation routines are AluVM code: the AluVM base instructions plus the
-RGB contract opcodes. The model interprets the instructions the standard schemas
-use, with their exact semantics:
+Schema validation routines are AluVM code (`Instr<RgbIsa>`): the AluVM instruction groups of
+`Rgb.Consensus.Alu` plus the RGB contract opcodes, run over the schema's libraries (`Vm::exec`):
 
-* registers `a8`, `a16`, `a32`, `a64` hold numbers or nothing, `s16` holds bytes;
-  every register starts empty and the status flag `st0` starts true;
-* RGB opcodes that fail stop the VM at once with `st0 = false`;
-* every taken jump counts in `cy0`, and the jump past `u16::MAX` fails: validation sets no
-  complexity limit, so this is the only bound on a run;
-* the routine's result is `st0`, and its error code is whatever `a8[0]` holds at
-  the end (`ScriptFailure(opid, a8[0], None)`).
+* the RGB opcodes read the operation and the contract state; one that fails stops the VM at once
+  with `st0 = false`;
+* `call` and `exec` continue in another library of the schema; a library that is absent fails;
+* the routine's result is `st0`, and its error code is whatever `a8[0]` holds at the end
+  (`ScriptFailure(opid, a8[0], None)`); a run that panics in AluVM fails the same way.
 
-Code addresses are byte offsets, computed from each instruction's encoded size,
-so the routines in `Rgb.Schemas.Standard` keep the entry offsets and jump targets of
-`rgb-schemas`.
+Code addresses are byte offsets, computed from each instruction's encoded size, so the routines in
+`Rgb.Schemas.Standard` keep the entry offsets and jump targets of `rgb-schemas`.
 -/
 
 namespace Rgb
@@ -107,41 +103,11 @@ structure VmContext where
   none when the schema has no such type. -/
   contractGlobal : GlobalStateType → Option (List RevealedData)
 
-/-! ## Instructions -/
 
-/-- Register banks. -/
-inductive Bank where
-  | a8 | a16 | a32 | a64
-  deriving DecidableEq, Repr, Inhabited
+/-! ## RGB opcodes -/
 
-def Bank.bits : Bank → Nat
-  | .a8 => 8 | .a16 => 16 | .a32 => 32 | .a64 => 64
-
-inductive Instr where
-  /-- `put aN[i],v` -/
-  | put (b : Bank) (i v : Nat)
-  /-- `test`: continue if `st0`, else fail. -/
-  | test
-  /-- `ret`: stop with `st0`. -/
-  | ret
-  | jmp (off : Nat)
-  /-- `jif off`: jump if `st0`. -/
-  | jif (off : Nat)
-  /-- `ifz aN[i]`: `st0 := aN[i] = 0` (set and zero). -/
-  | ifz (b : Bank) (i : Nat)
-  /-- `inv st0` -/
-  | inv
-  /-- `eq.n aN[i],aN[j]`: `st0 :=` both set and equal. -/
-  | eqn (b : Bank) (i j : Nat)
-  /-- `cpy aN[i],aN[j]` -/
-  | cpy (b : Bank) (i j : Nat)
-  /-- `add.uc aN[s],aN[d]`: `aN[d] := aN[s] + aN[d]`, checked. -/
-  | addUc (b : Bank) (s d : Nat)
-  /-- `sub.uc aN[s],aN[d]`: `aN[d] := aN[s] - aN[d]`, checked. -/
-  | subUc (b : Bank) (s d : Nat)
-  /-- `extr s16[k],aN[d],a16[o]`: read a little-endian number at offset `a16[o]`; a read
-  past the end keeps the bytes it has and clears `st0`, a complete one leaves `st0`. -/
-  | extr (k : Nat) (b : Bank) (d o : Nat)
+/-- The RGB contract opcodes (`ContractOp`). -/
+inductive ContractOp where
   /-- `cnp t,a16[r]`: number of inputs of type `t`. -/
   | cnp (t : AssignmentType) (r : Nat)
   /-- `cns t,a16[r]`: number of outputs of type `t`. -/
@@ -172,18 +138,109 @@ inductive Instr where
   | vts (s : Nat)
   /-- `plc a64[a],a64[b]`: push a lock claim of `a64[a]` before block `a64[b]`. -/
   | plc (a b : Nat)
-  /-- A reserved or unknown opcode: fail. -/
-  | fail
   deriving DecidableEq, Repr, Inhabited
 
+namespace ContractOp
+
 /-- Encoded size in bytes. -/
-def Instr.size : Instr → Nat
-  | .put .. => 4 | .test | .ret | .inv | .fail => 1 | .jmp _ | .jif _ => 3 | .ifz .. => 2
-  | .eqn .. | .cpy .. | .addUc .. | .subUc .. | .extr .. => 3
+def size : ContractOp → Nat
   | .cnp .. | .cns .. | .cng .. | .cnc .. => 4
   | .ldp .. | .lds .. | .ldf .. | .ldg .. | .ldc .. | .ldm .. => 4
   | .svs _ | .sas _ | .sps _ => 3
   | .vts _ | .plc .. => 2
+
+def complexity : ContractOp → Nat
+  | .cnp .. | .cns .. | .cng .. | .cnc .. => 2
+  | .ldp .. | .lds .. | .ldf .. | .ldg .. | .ldc .. => 8
+  | .ldm .. => 6
+  | .svs _ | .sas _ | .sps _ | .plc .. => 20
+  | .vts _ => 512
+
+end ContractOp
+
+/-! ## Instructions -/
+
+/-- An instruction (`Instr<RgbIsa>`), by group in the decoder's order. -/
+inductive Instr where
+  | ctrlOp (op : ControlFlowOp)
+  | putOp (op : PutOp)
+  | moveOp (op : MoveOp)
+  | cmpOp (op : CmpOp)
+  | arithOp (op : ArithmeticOp)
+  | bitOp (op : BitwiseOp)
+  | bytesOp (op : BytesOp)
+  | digestOp (op : DigestOp)
+  | rgbOp (op : ContractOp)
+  /-- An opcode that names no instruction: AluVM's reserved codes, and the extension codes RGB
+  leaves undefined (`blake3` and the curve codes, built without `secp256k1`, among them). -/
+  | reserved (code : UInt8)
+  | nop
+  deriving DecidableEq, Repr, Inhabited
+
+namespace Instr
+
+/-- Encoded size in bytes. -/
+def size : Instr → Nat
+  | .ctrlOp op => op.size | .putOp op => op.size | .moveOp op => op.size | .cmpOp op => op.size
+  | .arithOp op => op.size | .bitOp op => op.size | .bytesOp op => op.size
+  | .digestOp op => op.size | .rgbOp op => op.size | .reserved _ | .nop => 1
+
+/-- Complexity added to `ca0` (`InstructionSet::complexity`). -/
+def complexity : Instr → Nat
+  | .ctrlOp _ | .putOp _ => 2 | .moveOp _ | .cmpOp _ | .arithOp _ | .bitOp _ | .nop => 1
+  | .bytesOp _ => 5 | .digestOp _ => 100 | .rgbOp op => op.complexity | .reserved _ => Bound.u64
+
+/-! Assembly names of the instructions the scripts use. -/
+
+/-- `put aN[i],v` -/
+def put (b : RegA) (i v : Nat) : Instr := .putOp (.putA b i (some v))
+/-- `test`: continue if `st0`, else fail. -/
+def test : Instr := .ctrlOp .test
+/-- `ret`: return, or stop with `st0` when no call is open. -/
+def ret : Instr := .ctrlOp .ret
+def fail : Instr := .ctrlOp .fail
+def jmp (pos : Nat) : Instr := .ctrlOp (.jmp pos)
+/-- `jif pos`: jump if `st0`. -/
+def jif (pos : Nat) : Instr := .ctrlOp (.jif pos)
+def routine (pos : Nat) : Instr := .ctrlOp (.routine pos)
+def call (site : LibSite) : Instr := .ctrlOp (.call site)
+def exec (site : LibSite) : Instr := .ctrlOp (.exec site)
+/-- `ifz aN[i]`: `st0 := aN[i] = 0` (set and zero). -/
+def ifz (b : RegA) (i : Nat) : Instr := .cmpOp (.ifzA b i)
+/-- `inv st0` -/
+def inv : Instr := .cmpOp .stInv
+/-- `eq.n aN[i],aN[j]`: `st0 :=` both set and equal. -/
+def eqn (b : RegA) (i j : Nat) : Instr := .cmpOp (.eqA false b i j)
+/-- `cpy aN[i],aN[j]` -/
+def cpy (b : RegA) (i j : Nat) : Instr := .moveOp (.cpyA b i b j)
+/-- `add.uc aN[s],aN[d]`: `aN[d] := aN[s] + aN[d]`, checked. -/
+def addUc (b : RegA) (s d : Nat) : Instr := .arithOp (.addA {} b s d)
+/-- `sub.uc aN[s],aN[d]`: `aN[d] := aN[s] - aN[d]`, checked. -/
+def subUc (b : RegA) (s d : Nat) : Instr := .arithOp (.subA {} b s d)
+/-- `extr s16[k],aN[d],a16[o]`: a little-endian number at offset `a16[o]`. -/
+def extr (k : Nat) (b : RegA) (d o : Nat) : Instr := .bytesOp (.extr k (.a b) d o)
+def cnp (t : AssignmentType) (r : Nat) : Instr := .rgbOp (.cnp t r)
+def cns (t : AssignmentType) (r : Nat) : Instr := .rgbOp (.cns t r)
+def cng (t : GlobalStateType) (r : Nat) : Instr := .rgbOp (.cng t r)
+def cnc (t : GlobalStateType) (r : Nat) : Instr := .rgbOp (.cnc t r)
+def ldp (t : AssignmentType) (i s : Nat) : Instr := .rgbOp (.ldp t i s)
+def lds (t : AssignmentType) (i s : Nat) : Instr := .rgbOp (.lds t i s)
+def ldf (t : AssignmentType) (i d : Nat) : Instr := .rgbOp (.ldf t i d)
+def ldg (t : GlobalStateType) (i s : Nat) : Instr := .rgbOp (.ldg t i s)
+def ldc (t : GlobalStateType) (i s : Nat) : Instr := .rgbOp (.ldc t i s)
+def ldm (t : MetaType) (s : Nat) : Instr := .rgbOp (.ldm t s)
+def svs (t : AssignmentType) : Instr := .rgbOp (.svs t)
+def sas (t : AssignmentType) : Instr := .rgbOp (.sas t)
+def sps (t : AssignmentType) : Instr := .rgbOp (.sps t)
+def vts (s : Nat) : Instr := .rgbOp (.vts s)
+def plc (a b : Nat) : Instr := .rgbOp (.plc a b)
+
+/-- Libraries the instruction continues in. -/
+def target? : Instr → Option String
+  | .ctrlOp (.call site) | .ctrlOp (.exec site) => some site.lib
+  | _ => none
+
+end Instr
 
 /-- An AluVM library: id and code. -/
 structure Lib where
@@ -197,52 +254,58 @@ def Lib.offsets (l : Lib) : List Nat :=
 
 def Lib.byteLen (l : Lib) : Nat := (l.code.map Instr.size).sum
 
+/-- The libraries the code calls or enters (`LibSeg`): ordered by id, each once. -/
+def Lib.libs (l : Lib) : List String :=
+  (l.code.filterMap Instr.target?).eraseDups.mergeSort fun a b => a < b || a == b
+
 /-! ## Machine state -/
 
-structure VmState where
-  a8 : Nat → Option Nat := fun _ => none
-  a16 : Nat → Option Nat := fun _ => none
-  a32 : Nat → Option Nat := fun _ => none
-  a64 : Nat → Option Nat := fun _ => none
-  s16 : Nat → Option Bytes := fun _ => none
-  st0 : Bool := true
-  /-- Taken jumps (`cy0`, a `u16`); AluVM counts calls here too, which no modelled
-  instruction makes. -/
-  cy0 : Nat := 0
+/-- AluVM's registers and the claims the routine pushes. -/
+structure VmState extends CoreRegs where
   claims : List Claim := []
+  deriving Inhabited
 
 namespace VmState
 
-def get (s : VmState) : Bank → Nat → Option Nat
-  | .a8, i => s.a8 i | .a16, i => s.a16 i | .a32, i => s.a32 i | .a64, i => s.a64 i
+def get (s : VmState) (b : RegA) (i : Nat) : Option Nat := s.getA b i
 
-def set (s : VmState) (b : Bank) (i : Nat) (v : Option Nat) : VmState :=
-  let upd (f : Nat → Option Nat) : Nat → Option Nat := fun j => if j == i then v else f j
-  match b with
-  | .a8 => { s with a8 := upd s.a8 } | .a16 => { s with a16 := upd s.a16 }
-  | .a32 => { s with a32 := upd s.a32 } | .a64 => { s with a64 := upd s.a64 }
+def set (s : VmState) (b : RegA) (i : Nat) (v : Option Nat) : VmState :=
+  { s with toCoreRegs := s.toCoreRegs.setA b i v }
 
 def setS (s : VmState) (i : Nat) (v : Bytes) : VmState :=
-  { s with s16 := fun j => if j == i then some v else s.s16 j }
+  { s with toCoreRegs := s.toCoreRegs.setS16 i (some v) }
 
 end VmState
 
-/-- Result of one instruction: continue at an offset, or stop with the state. -/
+/-- Result of one instruction: continue at an offset or in a library, stop with the state, or
+the AluVM panic that ends a run. -/
 inductive Step where
   | next (s : VmState)
   | jump (s : VmState) (off : Nat)
+  | call (s : VmState) (site : LibSite)
   | stop (s : VmState)
+  | panic
+
+/-- The state a step continues with. -/
+def Step.state : Step → VmState
+  | .next s | .jump s _ | .call s _ | .stop s => s
+  | .panic => {}
 
 /-- Fail: `st0 := false` and halt. -/
 def VmState.halt (s : VmState) : Step := .stop { s with st0 := false }
 
-/-- Take a jump (`CoreRegs::jmp`): count it in `cy0`; the jump past `u16::MAX` fails. -/
-def VmState.takeJump (s : VmState) (off : Nat) : Step :=
-  if s.cy0 < Bound.u16 then .jump { s with cy0 := s.cy0 + 1 } off else s.halt
+/-- The step of an AluVM instruction on this state's registers. -/
+def VmState.lift (s : VmState) : AluStep → Step
+  | .next r => .next { s with toCoreRegs := r }
+  | .jump r p => .jump { s with toCoreRegs := r } p
+  | .call r site => .call { s with toCoreRegs := r } site
+  | .stop r => .stop { s with toCoreRegs := r }
+  | .panic => .panic
 
 /-- Checked sum of `u64` values. -/
 def sumU64 (l : List Nat) : Option Nat :=
-  l.foldl (fun acc x => acc.bind fun a => if a + x ≤ Bound.u64 then some (a + x) else none) (some 0)
+  l.foldl (fun acc x => acc.bind fun a => if a + x ≤ Bound.u64 then some (a + x) else none)
+    (some 0)
 
 /-- Fungible amounts of a state list; none if a state is not fungible. -/
 def fungibleAmounts (l : List RevealedState) : Option (List Nat) :=
@@ -254,7 +317,8 @@ namespace VmContext
 
 def prev (c : VmContext) (t : AssignmentType) : List RevealedState := (c.prevState.find? t).getD []
 
-def own? (c : VmContext) (t : AssignmentType) : Option (TypedAssigns GraphSeal) := c.op.assignments.find? t
+def own? (c : VmContext) (t : AssignmentType) : Option (TypedAssigns GraphSeal) :=
+  c.op.assignments.find? t
 
 def ownStates (c : VmContext) (t : AssignmentType) : List RevealedState :=
   ((c.own? t).map fun ta => ta.items.map (·.2)).getD []
@@ -270,38 +334,8 @@ def outAmounts (c : VmContext) (t : AssignmentType) : Option (List Nat) :=
 
 end VmContext
 
-/-- Execute one instruction. -/
-def exec (ctx : VmContext) (s : VmState) : Instr → Step
-  | .put b i v => if v < 2 ^ b.bits then .next (s.set b i (some v)) else .next { s with st0 := false }
-  | .test => if s.st0 then .next s else s.halt
-  | .ret => .stop s
-  | .jmp off => s.takeJump off
-  | .jif off => if s.st0 then s.takeJump off else .next s
-  | .ifz b i => .next { s with st0 := s.get b i == some 0 }
-  | .inv => .next { s with st0 := !s.st0 }
-  | .eqn b i j => .next { s with st0 := match s.get b i, s.get b j with
-      | some x, some y => x == y
-      | _, _ => false }
-  | .cpy b i j => .next { (s.set b j (s.get b i)) with st0 := true }
-  | .addUc b src d =>
-    let r := match s.get b src, s.get b d with
-      | some x, some y => if x + y < 2 ^ b.bits then some (x + y) else none
-      | _, _ => none
-    .next { (s.set b d r) with st0 := r.isSome }
-  | .subUc b src d =>
-    let r := match s.get b src, s.get b d with
-      | some x, some y => if y ≤ x then some (x - y) else none
-      | _, _ => none
-    .next { (s.set b d r) with st0 := r.isSome }
-  | .extr k b d o =>
-    let w := b.bits / 8
-    match s.s16 k, s.a16 o with
-    | some bytes, some off =>
-      if off ≥ bytes.length then .next { (s.set b d none) with st0 := false }
-      else
-        let v := Bytes.leValue ((bytes.drop off).take w)
-        .next { (s.set b d (some v)) with st0 := s.st0 && off + w ≤ bytes.length }
-    | _, _ => .next { (s.set b d none) with st0 := false }
+/-- Execute an RGB opcode. -/
+def ContractOp.exec (ctx : VmContext) (s : VmState) : ContractOp → Step
   | .cnp t r => .next (s.set .a16 r (some (ctx.prev t).length))
   | .cns t r => .next (s.set .a16 r (some (ctx.ownStates t).length))
   | .cng t r =>
@@ -370,38 +404,96 @@ def exec (ctx : VmContext) (s : VmState) : Instr → Step
       if amt == 0 then s.halt
       else .next { s with claims := s.claims ++ [.lock ctx.opid w amt.toUInt64 bb.toUInt64] }
     | _, _, _ => s.halt
-  | .fail => s.halt
 
-/-- Result of a routine: `st0`, the error code in `a8[0]` and the pushed claims. -/
+/-- Execute one instruction at `site`. -/
+def exec (ctx : VmContext) (site : LibSite) (s : VmState) : Instr → Step
+  | .ctrlOp op => s.lift (op.eval s.toCoreRegs site)
+  | .putOp op => .next { s with toCoreRegs := op.eval s.toCoreRegs }
+  | .moveOp op => s.lift (op.eval s.toCoreRegs)
+  | .cmpOp op => s.lift (op.eval s.toCoreRegs)
+  | .arithOp op => s.lift (op.eval s.toCoreRegs)
+  | .bitOp op => s.lift (op.eval s.toCoreRegs)
+  | .bytesOp op => s.lift (op.eval s.toCoreRegs)
+  | .digestOp op => s.lift (op.eval s.toCoreRegs)
+  | .rgbOp op => op.exec ctx s
+  | .reserved _ => s.halt
+  | .nop => .next s
+
+/-! ## Running a routine -/
+
+/-- Result of a routine: `st0`, the error code in `a8[0]`, the pushed claims, and whether AluVM
+panicked (a panicked run is not `ok`). -/
 structure VmResult where
   ok : Bool
   errno : Option UInt8
   claims : List Claim
+  panicked : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
-/-- Run a library from a byte offset (`exec_with_id`). An entry or a jump at or past the end
-of the code fails; running off the end acts as `ret`. An entry or a jump inside an instruction
-fails too, where AluVM decodes from that byte. -/
+/-- A library ready to run: its instruction at each byte offset and its byte length. -/
+structure LoadedLib where
+  id : String
+  at? : Array (Option Instr)
+  len : Nat
+
+def Lib.load (l : Lib) : LoadedLib :=
+  ⟨l.id, (l.code.zip l.offsets).foldl (fun a (i, o) => a.setIfInBounds o (some i))
+    (.replicate l.byteLen none), l.byteLen⟩
+
+/-- Where the machine continues: a library site to enter, or an offset in a running library. -/
+inductive VmPos where
+  | site (site : LibSite)
+  | at (lib : LoadedLib) (pc : Nat)
+
+/-- Add an instruction's complexity to `ca0` (`acc_complexity`): false, with `st0 := false`, once
+it reaches the limit `cl0`. -/
+def VmState.accComplexity (s : VmState) (c : Nat) : VmState × Bool :=
+  let s := { s with ca0 := min (s.ca0 + c) Bound.u64 }
+  match s.cl0 with
+  | some l => if s.ca0 ≥ l then ({ s with st0 := false }, false) else (s, true)
+  | none => (s, true)
+
+/-- The run loop of `Vm::exec` and `exec_with_id`. -/
+def runLoop (libs : List LoadedLib) (ctx : VmContext) : Nat → VmPos → VmState → VmResult
+  | 0, _, s => finish { s with st0 := false }
+  | fuel + 1, .site site, s => match libs.find? (·.id == site.lib) with
+    | some lib => if site.offset < lib.len then runLoop libs ctx fuel (.at lib site.offset) s
+      else finish { s with st0 := false }
+    | none => finish { s with st0 := false }
+  | fuel + 1, .at lib pc, s =>
+    -- running off the end acts as `ret`
+    if pc ≥ lib.len then match s.cs0 with
+      | back :: rest => runLoop libs ctx fuel (.site back) { s with cs0 := rest }
+      | [] => finish s
+    else match (lib.at?[pc]?).join with
+      | none => finish { s with st0 := false }
+      | some instr => match exec ctx ⟨lib.id, pc⟩ s instr with
+        | .panic => ⟨false, (s.a8 0).map Nat.toUInt8, s.claims, true⟩
+        | step =>
+          match step.state.accComplexity instr.complexity, step with
+          | (s, false), _ => finish s
+          | (s, true), .next _ => runLoop libs ctx fuel (.at lib (pc + instr.size)) s
+          | (s, true), .jump _ off =>
+            if off < lib.len then runLoop libs ctx fuel (.at lib off) s
+            else finish { s with st0 := false }
+          | (s, true), .call _ site => runLoop libs ctx fuel (.site site) s
+          | (s, true), _ => finish s
+where
+  finish (s : VmState) : VmResult := ⟨s.st0, (s.a8 0).map Nat.toUInt8, s.claims, false⟩
+
+/-- Run from `entry` over the libraries `libs` (`Vm::exec`), with an empty call stack. A site whose
+library is absent, or whose offset is at or past the end of the code, fails; so does an entry or a
+jump inside an instruction, where AluVM decodes from that byte. -/
+def runVm (libs : List Lib) (entry : LibSite) (ctx : VmContext) (init : VmState := {}) :
+    VmResult :=
+  -- a run ends after at most `u16::MAX` counted transfers and as many returns, and between two of
+  -- them executes each instruction of a library at most once: this fuel never ends a run
+  let longest := (libs.map (·.code.length)).foldl max 0
+  runLoop (libs.map Lib.load) ctx ((2 * Bound.u16 + 3) * (longest + 2)) (.site entry)
+    { init with cs0 := [] }
+
+/-- Run one library from a byte offset. -/
 def Lib.run (lib : Lib) (entry : Nat) (ctx : VmContext) (init : VmState := {}) : VmResult :=
-  let offs := lib.offsets
-  let len := lib.byteLen
-  let finish (s : VmState) : VmResult := ⟨s.st0, (s.a8 0).map Nat.toUInt8, s.claims⟩
-  let fail (s : VmState) : VmResult := finish { s with st0 := false }
-  let rec go (fuel pc : Nat) (s : VmState) : VmResult :=
-    match fuel with
-    | 0 => fail s
-    | fuel + 1 =>
-      if pc ≥ len then finish s
-      else match offs.idxOf? pc with
-        | none => fail s
-        | some i => match lib.code[i]? with
-          | none => finish s
-          | some instr => match exec ctx s instr with
-            | .next s' => go fuel (pc + instr.size) s'
-            | .jump s' off => if off ≥ len then fail s' else go fuel off s'
-            | .stop s' => finish s'
-  -- between two jumps a run executes each instruction at most once, and `cy0` allows at most
-  -- `u16::MAX` jumps: this fuel never ends a run
-  if entry ≥ len then fail init else go ((Bound.u16 + 1) * (lib.code.length + 1)) entry init
+  runVm [lib] ⟨lib.id, entry⟩ ctx init
 
 end Rgb

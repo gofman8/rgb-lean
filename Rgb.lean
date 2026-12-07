@@ -14,6 +14,7 @@ import Rgb.Consensus.Resolver
 import Rgb.Consensus.Validation
 import Rgb.Consensus.Occurrences
 import Rgb.Consensus.Schema
+import Rgb.Consensus.Alu
 import Rgb.Consensus.Vm
 import Rgb.Properties.Seals
 import Rgb.Examples.Chain
