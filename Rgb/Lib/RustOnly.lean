@@ -41,7 +41,7 @@ abbrev AssetBeneficiariesMap := List (ContractId × List (BuilderSeal GraphSeal)
 structure UpdateRes where
   succeeded : Nat
   failed : List (Txid × String)
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Inhabited
 
 /-- `check_proxy_url`: `check_proxy` of the proxy at `url`, its information dropped. -/
 def checkProxyUrl (world : World) (url : String) : Result Unit :=

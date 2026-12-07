@@ -345,7 +345,8 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
   out of the bounds of its types, which no loader reads; an indexer given that does not answer
   or serves another network.
 - `RustOnly`: a PSBT Alice built colored (its taproot output puts the `OP_RETURN` first and shifts
-  the vouts; a UDA on P2WPKH outputs with a nonce; an `OP_RETURN` already there), every refusal
+  the vouts; a UDA on P2WPKH outputs with a nonce; an `OP_RETURN` already there; two contracts in
+  one commitment), every refusal
   in rgb-lib's order; consumed, and its consignment accepted off-chain by Bob (a vout paying
   nothing, the offline, txid, file, schema and validation refusals, the reject list on what he
   receives) and saved as an asset (a known one breaking the unique index); the fascia of a

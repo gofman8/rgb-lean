@@ -255,6 +255,11 @@ def worldB : World := { worldM with chain := worldM.chain.mine }
 #guard (updateWitnesses aliceF worldB aliceO 0 []).map (fun (w, r) => (r, w.stock.ord? txidC)) ==
   .ok (⟨1, []⟩, (worldB.chain.resolver .bitcoinRegtest).resolveWitness txidC |>.toOption.map
     WitnessStatus.witnessOrd)
+-- a mined witness below `afterHeight` is not asked about again
+def aliceMined : Wallet := ((updateWitnesses aliceF worldB aliceO 0 []).toOption.get!).1
+def worldB2 : World := { worldB with chain := worldB.chain.mine }
+#guard (updateWitnesses aliceMined worldB2 aliceO 6 []).map (·.2) == .ok ⟨0, []⟩
+#guard (updateWitnesses aliceMined worldB2 aliceO 5 []).map (·.2) == .ok ⟨1, []⟩
 -- an indexer that does not answer: the witness keeps its status and is reported
 def worldX : World := worldB.dropIndexer defaultIndexerUrl
 #guard (updateWitnesses aliceF worldX aliceO 0 []).map (fun (w, r) =>
@@ -286,6 +291,7 @@ def signedD : Except String Psbt := aliceDC.signed donBegun.2.psbt
 def donEnded : Result (Wallet × World × OperationResult) :=
   sendEndDbUpdateOnly aliceDC world2 aliceO signedD
 
+#guard aliceDF.stock.ord? donTx == some .tentative
 #guard (donBegun.1.sentConsignmentAt? usdt donTx).isNone
 #guard (aliceDC.sentConsignmentAt? usdt donTx).map (·.bundles.map (·.witnessId)) == some [donTx]
 -- broadcast, waiting for confirmations, with the begin's batch and entropy
@@ -333,6 +339,8 @@ def worldV : World :=
     chain := { world2.chain with mempool := [mkTx [] [⟨700, alice5.vanillaScript 1⟩]] } }
 #guard vanillaOf (listUnspentsVanilla alice5 worldV aliceO 1 false) == .ok [vanilla5]
 #guard (vanillaOf (listUnspentsVanilla alice5 worldV aliceO 0 false)).map (·.length) == .ok 2
+-- a skipped sync leaves BDK's view as it was
+#guard vanillaOf (listUnspentsVanilla alice5 worldV aliceO 0 true) == .ok [vanilla5]
 -- the sync needs the session; skipped, no check, but an offline wallet panics on confirmations
 #guard vanillaOf (listUnspentsVanilla aliceOff world2 ⟨9⟩ 1 false) == .error .offline
 #guard vanillaOf (listUnspentsVanilla aliceOff world2 ⟨9⟩ 0 true) == .ok [vanilla5]
@@ -377,6 +385,14 @@ def rjConsumed : Wallet × Psbt × List Consignment :=
     (info (m := [(0, 30)]) (c := rjCid))).toOption.get!
 def rjTxid : Txid := rjConsumed.2.1.tx.txid
 def rjCons : Consignment := rjConsumed.2.2.headD default
+-- two contracts in one coloring: a bundle each, one commitment, the seals by contract id
+def both : Result (Psbt × Fascia × AssetBeneficiariesMap) :=
+  colorPsbt aliceRl (aliceRl.psbtOf (mkTx [o600, o30Utxo] [⟨500, bobScript⟩]))
+    { assetInfoMap := OrdMap.ofList [(rjCid, ⟨OrdMap.ofList [(0, 30)], some 7⟩),
+        (cid, ⟨OrdMap.ofList [(0, 600)], some 7⟩)], staticBlinding := some 7 }
+#guard both.map (fun (_, f, b) => (f.bundles.keys, b.map (·.1))) ==
+  .ok ([cid, rjCid].mergeSort (compare · · != .gt), [cid, rjCid].mergeSort (compare · · != .gt))
+#guard both.map (fun (p, _, _) => p.tx.outputs.map (·.script.isOpReturn)) == .ok [true, false]
 /-- What Bob receives. -/
 def received : Opout :=
   ⟨((rjCons.bundles.headD default).bundle.knownTransitions.headD default).opid, Schemas.osAsset, 0⟩
