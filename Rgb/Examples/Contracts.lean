@@ -3,7 +3,7 @@ import Rgb.Lib.Operations
 import Rgb.Examples.Transfer
 
 /-!
-# Contract import and export, fee estimation
+# Contract import and export, out-of-band consignment files, fee estimation
 
 Then an IFA asset imported or received: what its row shows, and its known circulating supply as
 transfers with inflations in their history arrive.
@@ -13,24 +13,83 @@ namespace Rgb.Examples.ContractsScenario
 
 open Rgb Rgb.Lib Rgb.Examples.WalletScenario Rgb.Examples.TransferScenario
 
-def exported : Consignment := (alice5.exportContract usdt).toOption.get!
+def exported : Consignment := (alice5.contractConsignment usdt).toOption.get!
+/-- The world with the directory `/exports`, and Alice's contract exported there. -/
+def wDir : World := { world2 with fs := world2.fs.mkdirAll "/exports" }
+def exportedTo : World × String := (alice5.exportContract wDir usdt "/exports").toOption.get!
+def exportPath : String := exportedTo.2
 
--- the exported contract is genesis only
+-- the exported contract is genesis only, in a file named by the asset id without its prefix
 #guard !exported.transfer && exported.bundles.isEmpty
--- Bob imports it: the asset is known, with no balance
-def bobImported : Wallet := (bob1.importContract world2.now exported).toOption.get!
+#guard exportPath == "/exports/" ++ (usdt.drop 4).toString ++ ".rgb"
+#guard (exportedTo.1.fs.get? exportPath)
+  == some (.rgb (exported.save false) (Wallet.contractFileSize exported))
+-- an export never overwrites a file; a trailing `/` names the same directory
+#guard (alice5.exportContract exportedTo.1 usdt "/exports").map (·.2)
+  == .error (.fileAlreadyExists exportPath)
+#guard (alice5.exportContract wDir usdt "/exports/").map (·.2) == .ok exportPath
+-- the asset is checked first, then a destination that is not a directory
+#guard (bob1.exportContract wDir "rgb:none" "/nowhere").map (·.2)
+  == .error (.assetNotFound "rgb:none")
+#guard (alice5.exportContract wDir usdt "/nowhere").map (·.2)
+  == .error (.invalidFilePath "/nowhere")
+#guard (alice5.exportContract exportedTo.1 usdt exportPath).map (·.2)
+  == .error (.invalidFilePath exportPath)
+-- Bob imports it from that path: the asset is known, with no balance
+def bobImported : Wallet := (bob1.importContract exportedTo.1 exportPath).toOption.get!
 #guard (bobImported.listAssets).map (fun a => (a.assetId, a.balance)) == [(usdt, ⟨0, 0, 0⟩)]
--- importing twice, a transfer consignment, an unknown asset to export
-#guard (bobImported.importContract world2.now exported) matches .error (.assetAlreadyKnown _)
-#guard (bob1.importContract world2.now { exported with transfer := true }) matches .error (.invalidContract _)
-#guard (bob1.exportContract "rgb:none") matches .error (.assetNotFound _)
+#guard (bobImported.importContract exportedTo.1 exportPath) matches .error (.assetAlreadyKnown _)
+/-- The exported world with node `n` at path `p`. -/
+def withNode (p : String) (n : Backup.Node) : World :=
+  { exportedTo.1 with fs := exportedTo.1.fs.write p n }
+/-- What an import of the file at `p` holding `n` fails with, if it does. -/
+def importErr (p : String) (n : Backup.Node) : Option Error :=
+  match bob1.importContract (withNode p n) p with
+  | .error e => some e
+  | .ok _ => none
+-- the path must open as a regular file, of at most 16 MiB, then load as a contract
+#guard (bob1.importContract exportedTo.1 "/exports/none.rgb").map (·.coloredNext)
+  == .error (.invalidFilePath "/exports/none.rgb")
+#guard (bob1.importContract exportedTo.1 "/exports").map (·.coloredNext)
+  == .error (.invalidFilePath "/exports")
+#guard importErr "/big.rgb" (.rgb (exported.save false) (maxContractSize + 1))
+  == some (.fileTooLarge "/big.rgb" maxContractSize)
+#guard importErr "/max.rgb" (.rgb (exported.save false) maxContractSize) == none
+#guard importErr "/notes.txt" (.file "a contract") == some (.invalidContract "/notes.txt")
+-- the size is checked before the contents; a transfer container is not a contract
+#guard importErr "/big.txt" (.rgb (exported.save true) (maxContractSize + 1))
+  == some (.fileTooLarge "/big.txt" maxContractSize)
+#guard importErr "/t.rgb" (.rgb (exported.save true) 100) == some (.invalidContract "/t.rgb")
+-- a contract container holding a transfer consignment loads, and validation refuses it
+#guard importErr "/c.rgb" (.rgb ({ exported with transfer := true }.save false) 100)
+  matches some (.consignmentValidationFailed _)
 -- a contract of another network is refused by validation
 def mainnetWallet : Wallet :=
   (Wallet.create { dataOf [.nia] with bitcoinNetwork := .mainnet } (keysOf "m" .mainnet))
     |>.toOption.get!
-#guard (mainnetWallet.importContract world2.now exported) matches .error (.consignmentValidationFailed _)
--- a contract larger than 16 MiB is refused before reading it
-#guard (bob1.importContract world2.now exported (size := 16 * 1024 * 1024 + 1)) matches .error (.fileTooLarge _ _)
+#guard (mainnetWallet.importContract exportedTo.1 exportPath)
+  matches .error (.consignmentValidationFailed _)
+
+/-! ## Out-of-band consignment files -/
+
+/-- Alice's transfer consignment to Bob, her contract and a text file, where Bob reads them. -/
+def oobWorld : World :=
+  let fs := world2.fs.write "/in/transfer.rgb" (.rgb (consignment.save true) 1000)
+  let fs := fs.write "/in/contract.rgb" (.rgb (exported.save false) 100)
+  { world2 with fs := fs.write "/in/notes.txt" (.file "hello") }
+/-- What providing the file at `p` to Bob's wallet `w` reports, or its error. -/
+def provided (w : Wallet) (o : Online) (p : String) : Result (List (Nat × RefreshedTransfer)) :=
+  (w.provideOutOfBandConsignmentFile oobWorld o p).map (·.2.2)
+-- from a file, the receive goes as with the consignment itself
+#guard provided bob2 bobO "/in/transfer.rgb" == .ok bobGot.2.2
+-- online first; then a file that loads as a transfer consignment: not a missing file, a
+-- directory, bytes that do not decode or a contract
+#guard provided bob2 ⟨0⟩ "/none" == .error .cannotChangeOnline
+#guard ["/none", "/in", "/in/notes.txt", "/in/contract.rgb"].all fun p =>
+  provided bob2 bobO p == .error (.invalidFilePath p)
+-- the file is loaded before any receive is matched
+#guard provided bob1 bobO "/in/notes.txt" == .error (.invalidFilePath "/in/notes.txt")
+#guard provided bob1 bobO "/in/transfer.rgb" matches .error (.cannotProvideOutOfBandConsignment _)
 
 -- fee estimation from Esplora's map: exact targets, interpolation, bounds
 def estimates : FeeEstimates := .esplora [(1, 20), (6, 10), (144, 2)]
@@ -57,8 +116,8 @@ def estimates : FeeEstimates := .esplora [(1, 20), (6, 10), (144, 2)]
 #guard alice5.getFeeEstimation ⟨0⟩ estimates 3 == .error .cannotChangeOnline
 
 -- importing a contract makes a backup required
-#guard (bob1.importContract (world2.now + 9) exported).map (·.db.backupInfo.lastOperationTimestamp)
-  == .ok (world2.now + 9)
+#guard (bob1.importContract { exportedTo.1 with now := world2.now + 9 } exportPath).map
+  (·.db.backupInfo.lastOperationTimestamp) == .ok (world2.now + 9)
 -- BDK finalizes a PSBT when every input is final, so one with no input
 #guard Wallet.finalizePsbt (mkTx [] []) == .ok (mkTx [] [])
 
@@ -79,10 +138,10 @@ def aliceInf : Wallet × DbAsset :=
   ((inflatedIfa.1.refresh wInf aliceO).toOption.get!.1.issueAssetIfa wInf.now "KID" "Child" 0 [5] []
     (linkedFrom := some ifaId)).toOption.get!
 /-- The genesis-only consignment of an asset of Alice's. -/
-def contractOf (id : String) : Consignment := (aliceInf.1.exportContract id).toOption.get!
+def contractOf (id : String) : Consignment := (aliceInf.1.contractConsignment id).toOption.get!
 def bobIfa : Wallet :=
-  ((bob1.importContract world2.now (contractOf ifaId)).toOption.get!.importContract world2.now
-    (contractOf aliceInf.2.id)).toOption.get!
+  ((bob1.importLoadedContract world2.now (contractOf ifaId)).toOption.get!.importLoadedContract
+    world2.now (contractOf aliceInf.2.id)).toOption.get!
 -- imported, the asset shows its max supply, its initial supply as circulating, its reject list
 #guard ((bobIfa.listAssets [.ifa]).map fun a =>
     (a.maxSupply, a.knownCirculatingSupply, a.rejectList))

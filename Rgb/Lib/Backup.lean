@@ -1,5 +1,6 @@
 import Rgb.Lib.Db
 import Rgb.Lib.Keys
+import Rgb.Ops.Container
 
 /-!
 # rgb-lib wallet directories and backups
@@ -222,6 +223,8 @@ inductive Node where
   | file (content : String)
   /-- A backup file: a zip of `backup.enc` and `backup.pub_data`, either may miss. -/
   | backup (enc : Option (List SealedChunk)) (pubData : Option PubDataText)
+  /-- An RGB container file of `size` bytes. -/
+  | rgb (f : ContainerFile) (size : Nat)
   deriving DecidableEq, Repr, Inhabited
 
 /-- Nodes by absolute path, written without a trailing `/`, and the wallet directories whose
@@ -323,13 +326,13 @@ def openFile (fs : Fs) (p : String) : Except String Unit :=
   else .ok ()
 
 /-- Text of a file (`read_to_string`): `none` when it is missing; a directory is `Is a
-directory`, a backup file is not UTF-8. -/
+directory`, a backup file or an RGB file is not UTF-8. -/
 def readText (fs : Fs) (p : String) : Except String (Option String) :=
   match fs.get? p with
   | none => .ok none
   | some .dir => .error isADirectory
   | some (.file t) => .ok (some t)
-  | some (.backup _ _) => .error notUtf8
+  | some (.backup _ _) | some (.rgb _ _) => .error notUtf8
 
 /-- Create a file if missing and keep an existing one (the lock file, a log). -/
 def touch (fs : Fs) (p : String) : Except String Fs := do
@@ -612,7 +615,8 @@ def recordOperation (fs : Fs) (walletDir : String) (now : Nat) (opIdx : Option N
 
 /-- Entries of a wallet directory archive (`zip_dir` keeping the directory's name): the
 directory first, then what is below it in path order, without the log files, the top-level
-lock file and restore marker (ASCII case ignored) and the retired RGB store. -/
+lock file and restore marker (ASCII case ignored), the retired RGB store and the binary backup
+and RGB files, which the model's text entries cannot hold. -/
 def zipDir (fs : Fs) (walletDir : String) : List Entry :=
   let base := baseName walletDir
   let dirLen := (norm walletDir).length
@@ -623,7 +627,7 @@ def zipDir (fs : Fs) (walletDir : String) : List Entry :=
     | (q, .dir) => some { name := rel q ++ "/" }
     | (q, .file c) =>
       if baseName q == logFile || runtime q then none else some { name := rel q, content := some c }
-    | (_, .backup _ _) => none
+    | (_, .backup _ _) | (_, .rgb _ _) => none
   let kept := (fs.below walletDir).filter fun (q, _) =>
     !(((rel q).splitOn "/").contains rgbRuntimeDeletingDir)
   if base == rgbRuntimeDeletingDir then [] else { name := base ++ "/" } :: kept.filterMap entry

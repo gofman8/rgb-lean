@@ -336,7 +336,7 @@ def reusedW : Wallet × World × ReceiveData :=
 /-! ## A NACK of an invalid consignment fails the send -/
 
 def bobKnows : Wallet :=
-  (bob1.importContract world2.now (alice5.exportContract usdt).toOption.get!).toOption.get!
+  (bob1.importLoadedContract world2.now (alice5.contractConsignment usdt).toOption.get!).toOption.get!
 def rn : Wallet × World × ReceiveData :=
   (bobKnows.blindReceive wp (some usdt) (.fungible 10) exp [endpoint]
     (online := some bobO)).toOption.get!
@@ -644,7 +644,7 @@ def mallory : SecretKey := ⟨"mallory"⟩
 def forged (file : Blob) (hash : String) : World :=
   let p := Proxy.ConsignmentPost.make mallory iid1 endpoint hash false file wR.now
   withServer wR ((proxyOf wR).consignmentPost p).toOption.get!
-def anyConsignment : Consignment := (alice5.exportContract usdt).toOption.get!
+def anyConsignment : Consignment := (alice5.contractConsignment usdt).toOption.get!
 def malloryKey : String := (deriveShared mallory inv1.publicKey).symKey
 
 -- encrypted with another key: it does not decrypt, Bob refuses it

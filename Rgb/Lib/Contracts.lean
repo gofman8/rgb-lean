@@ -3,9 +3,10 @@ import Rgb.Lib.Refresh
 /-!
 # Contracts, fees and PSBTs
 
-`import_contract` adds a contract the wallet holds no state of (validated with
-the wallet's network, refused when already known), `export_contract` writes the
-genesis-only consignment of a known asset. `get_fee_estimation` reads the
+`import_contract` adds a contract the wallet holds no state of from a contract file (validated
+with the wallet's network, refused when already known), `export_contract` writes the
+genesis-only consignment of a known asset to a file in a directory, and
+`provide_out_of_band_consignment` takes a transfer consignment file. `get_fee_estimation` reads the
 indexer's estimate for a target in blocks, in sat/vB, as an exact rational where rgb-lib
 computes an `f64`. In the model a PSBT is its unsigned transaction, which signing
 and finalizing return.
@@ -25,10 +26,9 @@ inductive FeeEstimates where
 
 namespace Wallet
 
-/-- Import a contract consignment (`import_contract`); a backup becomes required. -/
-def importContract (w : Wallet) (now : Nat) (c : Consignment) (size : Nat := 0) : Result Wallet := do
-  if size > maxContractSize then throw (.fileTooLarge "contract" maxContractSize)
-  if c.transfer then throw (.invalidContract "contract")
+/-- `import_contract` once its file loaded as a contract: the schema, its support, an asset not
+known yet, the validation, then the import; a backup becomes required. -/
+def importLoadedContract (w : Wallet) (now : Nat) (c : Consignment) : Result Wallet := do
   let some schema := AssetSchema.ofSchemaId? c.schemaId
     | throw (.unknownRgbSchema (toString c.schemaId))
   w.checkSchemaSupport schema
@@ -43,11 +43,52 @@ def importContract (w : Wallet) (now : Nat) (c : Consignment) (size : Nat := 0) 
   let w := { w with db := { db with assets := db.assets ++ [{ row with idx := ai }] }, stock }
   return w.updateBackupInfo now
 
-/-- The genesis-only consignment of a known asset (`export_contract`). -/
-def exportContract (w : Wallet) (assetId : String) : Result Consignment := do
+/-- `import_contract` of the file at `contractPath`: it must open as a regular file
+(`invalidFilePath`), hold at most `maxContractSize` bytes (`fileTooLarge`) and load as a contract
+(`invalidContract`, each with the path); then `importLoadedContract`. -/
+def importContract (w : Wallet) (world : World) (contractPath : String) : Result Wallet := do
+  let (f, size) ← match world.fs.get? contractPath with
+    | none | some .dir => throw (.invalidFilePath contractPath)
+    | some (.file t) => pure (none, t.utf8ByteSize)
+    | some (.backup _ _) => pure (none, 0)
+    | some (.rgb f size) => pure (some f, size)
+  if size > maxContractSize then throw (.fileTooLarge contractPath maxContractSize)
+  let some c := f.bind fun f => (f.loadConsignment false).toOption
+    | throw (.invalidContract contractPath)
+  w.importLoadedContract world.now c
+
+/-- The genesis-only consignment of a known asset, which `export_contract` writes. -/
+def contractConsignment (w : Wallet) (assetId : String) : Result Consignment := do
   let _ ← w.asset? assetId
   let some cid := w.contractIdOf? assetId | throw (.assetNotFound assetId)
   (w.stock.exportContract cid).mapError fun e => .internal (reprStr e)
+
+/-- Size of a contract file in the model: the container's head and the genesis' encoding. -/
+def contractFileSize (c : Consignment) : Nat := 7 + (encode c.genesis).length
+
+/-- `export_contract`: a known asset, a directory `destinationDir` (`invalidFilePath`); the
+contract goes to `<asset id without rgb:>.rgb` there, never over an existing file
+(`fileAlreadyExists` with its path). Returns the world with the file and the file's path. -/
+def exportContract (w : Wallet) (world : World) (assetId destinationDir : String) :
+    Result (World × String) := do
+  let _ ← w.asset? assetId
+  if !world.fs.isDir destinationDir then throw (.invalidFilePath destinationDir)
+  let path := Backup.join (Backup.norm destinationDir) (assetId.replace assetIdPrefix "" ++ ".rgb")
+  let c ← w.contractConsignment assetId
+  if world.fs.exists_ path then throw (.fileAlreadyExists path)
+  let fs := world.fs.write path (.rgb (c.save false) (contractFileSize c))
+  return ({ world with fs }, path)
+
+/-- `provide_out_of_band_consignment` of the file at `consignmentPath`: online, then the file
+must load as a transfer consignment (`invalidFilePath` for a missing file, bytes that do not
+decode or a contract), before any receive is matched; then `provideOutOfBandConsignment`. -/
+def provideOutOfBandConsignmentFile (w : Wallet) (world : World) (o : Online)
+    (consignmentPath : String) : Result (Wallet × World × List (Nat × RefreshedTransfer)) := do
+  w.checkOnline o
+  let some c := (match world.fs.get? consignmentPath with
+      | some (.rgb f _) => (f.loadConsignment true).toOption
+      | _ => none) | throw (.invalidFilePath consignmentPath)
+  w.provideOutOfBandConsignment world o c
 
 /-- Fee estimate in sat/vB for confirmation within `blocks` (`get_fee_estimation_impl`): the rate
 of Bitcoin Core or Electrum converted; from Esplora's map, an exact target or linear interpolation
