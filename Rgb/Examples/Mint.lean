@@ -139,6 +139,8 @@ def wm2 : World := m1.2.1
 def mintIdx : Nat := m1.2.2.batchTransferIdx
 def mintOp : PendingOp := opOf m1.1 m1.2.2.txid
 def mintOpid : OpId := m1.2.2.details.opid
+/-- Alice's signature on the mint's PSBT. -/
+def mintSigned : Except String Psbt := m1.1.signed m1.2.2.psbt
 def mintKey : String := (⟨mintOp.operationSecretKey.getD ""⟩ : SecretKey).pk
 def invId : String := invoiceId inv.recipientId inv.publicKey
 def mintTid : String := transferId invId mintKey
@@ -173,7 +175,7 @@ def mintRow : DbTransfer := (aliceB1.db.transfersOfBatch mintIdx).headD default
 
 /-! ## The lock is not recorded yet -/
 
-def end0 : Wallet × World × Result OperationResult := aliceB1.mintEnd wm2 aliceMO mintOp.txid
+def end0 : Wallet × World × Result OperationResult := aliceB1.mintEnd wm2 aliceMO mintSigned
 
 -- the mint cannot end without its lock
 #guard end0.2.2 == .error (.mintLockNotFound (toString mintOpid))
@@ -183,10 +185,10 @@ def toBobOob : Recipient := { recipientId := inv.recipientId, assignment := .fun
 def sendOp : Wallet × SendBeginResult :=
   (aliceB1.sendBegin wm2 aliceMO [(usdt, [toBobOob])] false 1 1 (wm2.now + 3600)).toOption.get!
 -- another operation cannot be ended as a mint
-#guard (sendOp.1.mintEnd wm2 aliceMO sendOp.2.txid).2.2
+#guard (sendOp.1.mintEnd wm2 aliceMO (sendOp.1.signed sendOp.2.psbt)).2.2
   == .error (.wrongOperation (toString sendOp.2.txid))
 -- nor a mint as a send
-#guard (aliceB1.sendEnd wm2 aliceMO mintOp.txid).map (·.2.2)
+#guard (aliceB1.sendEnd wm2 aliceMO mintSigned).map (·.2.2)
   == .error (.wrongOperation (toString mintOp.txid))
 
 /-! ## The receiver checks the mint -/
@@ -219,7 +221,7 @@ def failFirst : Wallet × World × Result Bool :=
 def wLocked : World := withLedger bobC1.2.1 (ledgerAt 55 50 [⟨lockM, 500, 52⟩] 500)
 
 -- included at block 52, not finalized: the mint still cannot end
-#guard (aliceB1.mintEnd wLocked aliceMO mintOp.txid).2.2
+#guard (aliceB1.mintEnd wLocked aliceMO mintSigned).2.2
   == .error (.mintLockNotFound (toString mintOpid))
 def bobC2 : Refreshed := refreshed bobC1.1 wLocked bobMO
 -- the receiver waits while the lock is not confirmed
@@ -242,7 +244,7 @@ def bobC3 : Refreshed := refreshed bobC2.1 wFinal bobMO
 #guard (proxyOf bobC3.2.1).transferList invId == .ok [(mintTid, .retrieved)]
 
 def ended1 : Wallet × World × Result OperationResult :=
-  aliceB1.mintEnd bobC3.2.1 aliceMO mintOp.txid
+  aliceB1.mintEnd bobC3.2.1 aliceMO mintSigned
 def aliceE1 : Wallet := ended1.1
 def wm3 : World := ended1.2.1
 
@@ -255,7 +257,7 @@ def wm3 : World := ended1.2.1
 -- the minter's known circulating supply is the bridge's
 #guard (aliceE1.db.asset? bfa).bind (·.knownCirculatingSupply) == some 500
 -- an ended mint cannot end again
-#guard (aliceE1.mintEnd wm3 aliceMO mintOp.txid).2.2
+#guard (aliceE1.mintEnd wm3 aliceMO mintSigned).2.2
   == .error (.cannotEndTransfer (toString mintOp.txid))
 
 /-! ## Both settle after mining -/
@@ -294,7 +296,7 @@ def aliceRcv : Wallet × ReceiveData :=
 def bobToAlice : Wallet × World × OperationResult :=
   let r : Recipient := { recipientId := aliceRcv.2.recipientId, assignment := .fungible 100 }
   let b := (bobDoneM.1.sendBegin wm4 bobMO [(bfa, [r])] false 1 1 (wm4.now + 3600)).toOption.get!
-  (b.1.sendEnd wm4 bobMO b.2.txid).toOption.get!
+  (b.1.sendEnd wm4 bobMO (b.1.signed b.2.psbt)).toOption.get!
 -- the mint's lock cannot be checked without an RPC URL: the receive waits, its status unchanged
 #guard ((aliceRcv.1.provideOutOfBandConsignment bobToAlice.2.1 aliceNoChains.2.1
     (sentOf bobToAlice)).map (·.2.2))
@@ -320,7 +322,7 @@ def bobX1 : Refreshed := refreshed rcv2.1 m2.2.1 bobMO
 /-- Block 64 is finalized without the lock: it cannot be included before block 65. -/
 def wExp : World := withLedger bobX1.2.1 (ledgerAt 69 64 [⟨lockM, 500, 52⟩] 500)
 def end2 : Wallet × World × Result OperationResult :=
-  m2.1.mintEnd wExp aliceMO m2.2.2.txid
+  m2.1.mintEnd wExp aliceMO (m2.1.signed m2.2.2.psbt)
 
 -- `mint_end` reports the expired lock
 #guard end2.2.2 == .error (.mintLockExpired (toString m2.2.2.details.opid) 65)
@@ -448,7 +450,8 @@ def mintedTo (a : Assignment) : Option RefreshedTransfer × List Nat :=
 
 /-- The mint right's UTXO spent by another transaction, mined, before the mint is broadcast. -/
 def spentElsewhere : World :=
-  let tx := mkTx (mintOp.tx.inputs.map (·.prevout)) [⟨500, .p2wpkh "elsewhere"⟩]
+  let tx := bobC3.2.1.chain.ownerSigned
+    (mkTx (mintOp.tx.inputs.map (·.prevout)) [⟨500, .p2wpkh "elsewhere"⟩])
   { bobC3.2.1 with chain := ((bobC3.2.1.chain.broadcast tx).toOption.getD bobC3.2.1.chain).mine }
 
 -- the receiver waiting for the broadcast fails the mint: its transaction can never confirm
@@ -506,7 +509,7 @@ def give (w : Wallet) (world : World) (id : String) (a : Assignment) (d : Receiv
     Wallet × World × OperationResult :=
   let b := (w.sendBegin world aliceD.2.1 [(id, [{ recipientId := d.recipientId, assignment := a }])]
     true 1 1 (world.now + 3600)).toOption.get!
-  (b.1.sendEnd world aliceD.2.1 b.2.txid).toOption.get!
+  (b.1.sendEnd world aliceD.2.1 (b.1.signed b.2.psbt)).toOption.get!
 def gave1 : Wallet × World × OperationResult :=
   give aliceD.1 wD1 everyBfa .mintRight danR1.2
 def danGot1 : Wallet × World × List (Nat × RefreshedTransfer) :=

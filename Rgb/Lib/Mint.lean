@@ -90,16 +90,19 @@ def mintBegin (w : Wallet) (world : World) (o : Online) (assetId : String) (reci
   let info := { w.db.backupInfo with lastOperationTimestamp := now }
   let w := { w with pending := w.pending.map fun p => if p.txid == op.txid then op else p
                     db := { w.db with backupInfo := info } }
-  return (w, world, { psbt := op.tx, batchTransferIdx := b.idx
+  return (w, world, { psbt := w.psbtOf op.tx, batchTransferIdx := b.idx
                       details := { fasciaPath := w.fasciaPath op.txid, minConfirmations
                                    entropy := op.entropy, opid } })
 
-/-- `mint_end` as a step: an initiated mint whose lock the bridge records as of a finalized
-block, included in time, is broadcast; the known circulating supply becomes the bridge's. A mint
-that ended or failed cannot end again. -/
-def mintEndStep (w : Wallet) (txid : Txid) : Net (Wallet × OperationResult) := do
+/-- `mint_end` as a step on the signed PSBT: an initiated mint whose lock the bridge records as
+of a finalized block, included in time, has its signed transaction broadcast with the fascia of
+its begin; the known circulating supply becomes the bridge's. A mint that ended or failed cannot
+end again. -/
+def mintEndStep (w : Wallet) (p : Psbt) : Net (Wallet × OperationResult) := do
+  let txid := p.tx.txid
   if let some b := w.db.batchByTxid? txid false then
     if b.status != .initiated then throw (.cannotEndTransfer (toString txid))
+  let signed ← Net.ofResult (extractSigned p)
   let some op := w.pending.find? (·.txid == txid) | throw (.unknownTransfer (toString txid))
   if op.kind != .mint then throw (.wrongOperation (toString txid))
   let world ← get
@@ -113,18 +116,20 @@ def mintEndStep (w : Wallet) (txid : Txid) : Net (Wallet × OperationResult) := 
   let hashes := op.consignments.map fun (a, c) => (a, (ProxyCrypto.Payload.consignment c).hash)
   let w := w.updateOrSaveTransfers op .waitingConfirmations hashes world.now (syncUsed := false)
   let some b := w.db.batchByTxid? txid false | throw (.internal "missing batch transfer")
-  let w ← w.broadcastOp b.idx
+  let w ← w.broadcastSigned b.idx signed op.fascia
   let info := { w.db.backupInfo with lastOperationTimestamp := world.now }
   return ({ w with db := { w.db with backupInfo := info } }, ⟨txid, b.idx, op.entropy⟩)
 
-/-- `mint_end`: a lock not confirmed yet gives `mintLockNotFound` and leaves the mint initiated;
-one that expired fails the mint, releasing its inputs, and gives `mintLockExpired`. -/
-def mintEnd (w : Wallet) (world : World) (o : Online) (txid : Txid) :
+/-- `mint_end`: online, the PSBT read, then `mintEndStep`. A lock not confirmed yet gives
+`mintLockNotFound` and leaves the mint initiated; one that expired fails the mint, releasing its
+inputs, and gives `mintLockExpired`. -/
+def mintEnd (w : Wallet) (world : World) (o : Online) (psbt : Except String Psbt) :
     Wallet × World × Result OperationResult :=
-  match w.checkOnline o with
+  match w.checkOnline o *> readPsbt psbt with
   | .error e => (w, world, .error e)
-  | .ok () =>
-    match (w.mintEndStep txid).exec world with
+  | .ok p =>
+    let txid := p.tx.txid
+    match (w.mintEndStep p).exec world with
     | (.ok (w', r), world') => (w', world', .ok r)
     | (.error (.mintLockExpired opid bb), world') =>
       let w' := match w.db.batchByTxid? txid false with

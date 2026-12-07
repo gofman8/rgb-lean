@@ -20,13 +20,6 @@ structure SignOptions where
   signWithTapInternalKey : Bool := true
   deriving DecidableEq, Repr, Inhabited
 
-/-- `Psbt::from_str` (a parsed PSBT, or the text of its parse error): what does not parse into a
-well-formed PSBT gives `invalidPsbt`. -/
-def readPsbt (psbt : Except String Psbt) : Result Psbt := do
-  let p ← psbt.mapError .invalidPsbt
-  if !p.wellFormed then throw (.invalidPsbt psbtDataError)
-  return p
-
 /-- `extract_tx` as rgb-lib reports it; where rust-bitcoin panics, the panic's message. -/
 def extractSigned (p : Psbt) : Result Tx :=
   p.extractTx.mapError fun

@@ -107,7 +107,8 @@ def ps2 : Wallet × SendBeginResult :=
   (·.map (·.consignmentPath)) == .ok [none]
 -- with the first proxy draining, the second one takes the consignment
 #guard ((begunTwo.1.sendEnd (withServer rTwo.2.1 ((proxyOf rTwo.2.1).configure fun c =>
-    { c with draining := true })) aliceO begunTwo.2.txid).bind fun (a, world, _) =>
+    { c with draining := true })) aliceO (begunTwo.1.signed begunTwo.2.psbt)).bind
+    fun (a, world, _) =>
     a.listTransfers world .anyOrNone (.txid (toString begunTwo.2.txid))).map (·.map fun t =>
       (t.transportEndpoints.map fun e => (e.endpoint, e.used), t.senderTransportEndpoint))
   == .ok [([(url, false), (shortUrl, true)], some sndUrl)]

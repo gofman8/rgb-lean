@@ -18,8 +18,10 @@ def funded : Chain × Outpoint := ({} : Chain).fund alice 100000
 def c0 : Chain := funded.1
 def coin : Outpoint := funded.2
 
-def pay : Tx := { inputs := [⟨coin, 0xFFFFFFFD⟩], outputs := [⟨60000, bob⟩, ⟨39000, alice⟩] }
-def payAgain : Tx := { inputs := [⟨coin, 0xFFFFFFFD⟩], outputs := [⟨99000, bob⟩] }
+/-- Alice pays Bob, signed by her key; `payAgain` pays all to Bob. -/
+def pay : Tx :=
+  c0.ownerSigned { inputs := [⟨coin, 0xFFFFFFFD⟩], outputs := [⟨60000, bob⟩, ⟨39000, alice⟩] }
+def payAgain : Tx := c0.ownerSigned { inputs := [⟨coin, 0xFFFFFFFD⟩], outputs := [⟨99000, bob⟩] }
 
 def c1 : Chain := (c0.broadcast pay).toOption.getD c0
 
@@ -62,7 +64,7 @@ def spendTwice : Tx :=
 -- outputs may hold at most all the bitcoin there can be
 def rich : Chain × Outpoint := c0.fund alice (maxMoney + 2).toUInt64 1
 def spendRich (out : Nat) : Tx :=
-  { inputs := [⟨rich.2, 0⟩], outputs := [⟨out.toUInt64, bob⟩] }
+  rich.1.ownerSigned { inputs := [⟨rich.2, 0⟩], outputs := [⟨out.toUInt64, bob⟩] }
 #guard refusal (rich.1.broadcast (spendRich (maxMoney + 1)))
   == some (.outputsTooLarge (maxMoney + 1))
 #guard refusal (rich.1.broadcast (spendRich maxMoney)) == none
@@ -74,6 +76,23 @@ def spendRich (out : Nat) : Tx :=
 #guard refusal ({ c0 with maxFeeRate := 7 }.sendRaw pay) == none
 -- the maximum is a rule of a broadcast through a node, not of the mempool
 #guard refusal ({ c0 with maxFeeRate := 6 }.broadcast pay) == none
+
+-- every input needs the signature of its script's key over the transaction, checked last
+#guard pay.witness == [some ⟨alice, pay.txid⟩] && pay.unsigned.txid == pay.txid
+#guard refusal (c0.broadcast pay.unsigned) == some (.scriptVerifyFailed coin)
+#guard refusal (c0.broadcast (pay.withWitness [some ⟨bob, pay.txid⟩])) ==
+  some (.scriptVerifyFailed coin)
+#guard refusal (c0.broadcast (pay.withWitness [some ⟨alice, payAgain.txid⟩])) ==
+  some (.scriptVerifyFailed coin)
+#guard refusal ({ c0 with minFeeRate := 7 }.broadcast pay.unsigned) ==
+  some (.minFeeNotMet 1000 1085)
+-- an `OP_RETURN` output is never spent
+def burnt : Chain × Outpoint := c0.fund (.opReturn none) 1000 2
+#guard refusal (burnt.1.broadcast (burnt.1.ownerSigned
+  { inputs := [⟨burnt.2, 0xFFFFFFFD⟩], outputs := [⟨500, bob⟩] })) ==
+  some (.scriptVerifyFailed burnt.2)
+-- copies of a transaction merge into the signed one (`MergeReveal`)
+#guard pay.unsigned.mergeReveal pay == pay && pay.mergeReveal pay.unsigned == pay
 
 -- a position exists from its layer's first block on (`witness_post_timestamp`)
 #guard WitnessPos.bitcoin 1 (Layer1.bitcoin.genesisTimestamp - 1) == none
@@ -108,7 +127,8 @@ def early : Chain := (({ clock := 1000 } : Chain).fund alice 100000).1
 /-- A block whose coinbase pays 50 000 sats to Alice. -/
 def cbMined : Chain × Outpoint := c0.mineTo alice 50000
 def cbTx : Tx := (cbMined.1.findTx? cbMined.2.txid).getD default
-def spendCb : Tx := { inputs := [⟨cbMined.2, 0xFFFFFFFD⟩], outputs := [⟨49000, bob⟩] }
+def spendCb : Tx :=
+  cbMined.1.ownerSigned { inputs := [⟨cbMined.2, 0xFFFFFFFD⟩], outputs := [⟨49000, bob⟩] }
 -- a coinbase is first in its block, and it never enters the mempool
 #guard cbTx.isCoinbase && !pay.isCoinbase
 #guard (cbMined.1.blocks.getLast?.bind (·.txs.head?)) == some cbTx

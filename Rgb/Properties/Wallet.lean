@@ -160,14 +160,19 @@ theorem fastSyncVanillaSpks_unrevealed (w : Wallet) (l : Nat) (h : w.vanillaNext
 
 /-! ## Vanilla operations -/
 
-/-- A vanilla end needs the wallet online. -/
-theorem sendBtcEnd_offline (w : Wallet) (world : World) (o : Online) (tx : Tx)
-    (h : w.onlineId = none) : w.sendBtcEnd world o tx = .error .offline := by
-  simp [Wallet.sendBtcEnd, Wallet.vanillaEnd, Wallet.checkOnline, h]; rfl
+/-- A vanilla end needs the wallet online, whatever PSBT it is given. -/
+theorem sendBtcEnd_offline (w : Wallet) (world : World) (o : Online) (psbt : Except String Psbt)
+    (h : w.onlineId = none) : w.sendBtcEnd world o psbt = .error .offline := by
+  simp [Wallet.sendBtcEnd, Wallet.checkOnline, h]; rfl
 
-theorem drainToEnd_offline (w : Wallet) (world : World) (o : Online) (tx : Tx)
-    (h : w.onlineId = none) : w.drainToEnd world o tx = .error .offline := by
-  simp [Wallet.drainToEnd, Wallet.vanillaEnd, Wallet.checkOnline, h]; rfl
+theorem drainToEnd_offline (w : Wallet) (world : World) (o : Online) (psbt : Except String Psbt)
+    (h : w.onlineId = none) : w.drainToEnd world o psbt = .error .offline := by
+  simp [Wallet.drainToEnd, Wallet.checkOnline, h]; rfl
+
+theorem createUtxosEnd_offline (w : Wallet) (world : World) (o : Online)
+    (psbt : Except String Psbt) (h : w.onlineId = none) :
+    w.createUtxosEnd world o psbt = .error .offline := by
+  simp [Wallet.createUtxosEnd, Wallet.vanillaEnd, Wallet.checkOnline, h]; rfl
 
 /-- A vanilla end refuses the transaction of a begun RGB operation. -/
 theorem checkVanillaEnd_rgb (w : Wallet) (t : Txid) (ty : WalletTransactionType)

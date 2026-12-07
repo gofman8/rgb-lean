@@ -47,7 +47,11 @@ structure Psbt where
   inputs : List PsbtInput
   deriving DecidableEq, Repr, Inhabited
 
-/-- The PSBT a wallet builds for an unsigned transaction: each input with the output it spends. -/
+/-- The id of the PSBT's unsigned transaction. -/
+def Psbt.txid (p : Psbt) : Txid := p.tx.txid
+
+/-- A PSBT of an unsigned transaction made outside a wallet: each input with the output it spends
+on chain `c`. -/
 def Psbt.ofTx (c : Chain) (tx : Tx) : Psbt :=
   { tx, inputs := tx.inputs.map fun i => { witnessUtxo := c.output? i.prevout } }
 

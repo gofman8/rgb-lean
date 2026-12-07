@@ -60,7 +60,7 @@ def toBob : Recipient := { recipientId := invoice.recipientId, assignment := .fu
 def begun : Wallet × SendBeginResult :=
   (alice5.sendBegin world2 aliceO [(usdt, [toBob])] false 1 1 (world2.now + 3600)).toOption.get!
 def ended : Wallet × World × OperationResult :=
-  (begun.1.sendEnd world2 aliceO begun.2.txid).toOption.get!
+  (begun.1.sendEnd world2 aliceO (begun.1.signed begun.2.psbt)).toOption.get!
 def alice6 : Wallet := ended.1
 def consignment : Consignment := (sentOf ended)
 
@@ -126,7 +126,7 @@ def aliceListed (settledOnly : Bool) : List (List (Assignment × Bool)) :=
 #guard aliceListed true == [[(.fungible 600, true)], [(.fungible 400, true)], [], [], [], []]
 -- the send's spent inputs are listed while it waits for confirmations
 #guard ((alice7.listUnspents).filter (·.utxo.colorable)).map
-  (begun.2.psbt.spends ·.utxo.outpoint) == [true, true, false, false, false, false]
+  (begun.2.psbt.tx.spends ·.utxo.outpoint) == [true, true, false, false, false, false]
 
 /-- Both refresh: one confirmation is enough. -/
 def bobDone : Wallet × World × List (Nat × RefreshedTransfer) :=
@@ -197,7 +197,7 @@ def donBegun : Wallet × SendBeginResult :=
   (alice5.sendBegin world2 aliceO [(usdt, [{ toBob with recipientId := donRecv.2.recipientId, assignment := .fungible 100 }])]
     true 1 1 (world2.now + 3600)).toOption.get!
 def donEnded : Wallet × World × OperationResult :=
-  (donBegun.1.sendEnd world2 aliceO donBegun.2.txid).toOption.get!
+  (donBegun.1.sendEnd world2 aliceO (donBegun.1.signed donBegun.2.psbt)).toOption.get!
 
 -- a donation is broadcast at once and waits for confirmations
 #guard donEnded.1.transferStatuses usdt |>.map (·.2.1) |>.contains .waitingConfirmations
@@ -221,12 +221,12 @@ def witBegun : Wallet × SendBeginResult :=
     [(usdt, [{ recipientId := witRecv.2.recipientId, assignment := .fungible 50, witnessData := some ⟨1000, none⟩ }])]
     true 1 1 (world2.now + 3600)).toOption.get!
 def witEnded : Wallet × World × OperationResult :=
-  (witBegun.1.sendEnd world2 aliceO witBegun.2.txid).toOption.get!
+  (witBegun.1.sendEnd world2 aliceO (witBegun.1.signed witBegun.2.psbt)).toOption.get!
 def bobWit : Wallet × World × List (Nat × RefreshedTransfer) :=
   (witRecv.1.provideOutOfBandConsignment witEnded.2.1 bobO (sentOf witEnded)).toOption.get!
 
 -- the witness transaction pays Bob's address at output 1 (output 0 is the commitment)
-#guard (witBegun.2.psbt.outputs.map (·.value)).take 2 == [0, 1000]
+#guard (witBegun.2.psbt.tx.outputs.map (·.value)).take 2 == [0, 1000]
 -- Bob registers the new output as pending until it settles
 #guard bobWit.2.2 == [(witRecv.2.batchTransferIdx, ⟨some .waitingConfirmations, none⟩)]
 #guard (bobWit.1.db.txos.filter (·.pendingWitness)).length == 1
@@ -247,7 +247,7 @@ def twoBegun : Wallet × SendBeginResult :=
   (alice5.sendBegin world2 aliceO [(usdt, [to twoA.2 50, to twoB.2 30])] false 1 1
     (world2.now + 3600)).toOption.get!
 def twoEnded : Wallet × World × OperationResult :=
-  (twoBegun.1.sendEnd world2 aliceO twoBegun.2.txid).toOption.get!
+  (twoBegun.1.sendEnd world2 aliceO (twoBegun.1.signed twoBegun.2.psbt)).toOption.get!
 def twoGot : Wallet × World × List (Nat × RefreshedTransfer) :=
   let c := (sentOf twoEnded)
   (twoB.1.provideOutOfBandConsignment twoEnded.2.1 bobO c).toOption.get!
@@ -284,7 +284,7 @@ def confBegun : Wallet × SendBeginResult :=
   (alice5.sendBegin world2 aliceO [(usdt, [to conf1.2 50, to conf3.2 30])] true 1 1
     (world2.now + 3600)).toOption.get!
 def confEnded : Wallet × World × OperationResult :=
-  (confBegun.1.sendEnd world2 aliceO confBegun.2.txid).toOption.get!
+  (confBegun.1.sendEnd world2 aliceO (confBegun.1.signed confBegun.2.psbt)).toOption.get!
 def confGot : Wallet × World × List (Nat × RefreshedTransfer) :=
   let c := (sentOf confEnded)
   (conf3.1.provideOutOfBandConsignment confEnded.2.1 bobO c).toOption.get!
@@ -319,7 +319,7 @@ def carolBegun : Wallet × SendBeginResult :=
                          witnessData := some ⟨1000, none⟩ }
   (alice5.sendBegin world2 aliceO [(usdt, [r])] true 1 1 (world2.now + 3600)).toOption.get!
 def carolEnded : Wallet × World × OperationResult :=
-  (carolBegun.1.sendEnd world2 aliceO carolBegun.2.txid).toOption.get!
+  (carolBegun.1.sendEnd world2 aliceO (carolBegun.1.signed carolBegun.2.psbt)).toOption.get!
 /-- The donation mined before Carol takes its consignment. -/
 def carolWorld : World := { carolEnded.2.1 with chain := carolEnded.2.1.chain.mine }
 -- Carol's DB knows nothing of the witness output yet
@@ -363,7 +363,7 @@ def sendSingle (w : Wallet) (n : UInt64) (withBbb : Bool) (fee : Nat := 1) :
 -- the UTXO selected for one asset counts for the next one: both assets are spent from it
 #guard (sendSingle withB.1 100 true).map (·.2.psbt.inputs.length) == .ok 1
 -- all of AAA at a fee rate leaving the bitcoin change as dust: no allocation needs a change slot
-#guard (sendSingle onlyA.1 1000 false 5).map (·.2.psbt.outputs.length) == .ok 1
+#guard (sendSingle onlyA.1 1000 false 5).map (·.2.psbt.tx.outputs.length) == .ok 1
 -- with BBB on the UTXO too, BBB moves to change and finds no slot
 #guard (sendSingle withB.1 1000 false 5).map (·.2.txid) == .error .insufficientAllocationSlots
 /-- Alice with two colored UTXOs: AAA 600 and BBB 900 on one, BBB 500 on the other. -/
@@ -393,7 +393,7 @@ dust. -/
 def pairDonated : Wallet × World :=
   let (w, op) := (pairB.1.sendBegin wPair onl [(pairB.2.assetId, [toR recv2.2 100])] true 5 1
     (wPair.now + 3600)).toOption.get!
-  let (w, world, _) := (w.sendEnd wPair onl op.txid).toOption.get!
+  let (w, world, _) := (w.sendEnd wPair onl (w.signed op.psbt)).toOption.get!
   let world := { world with chain := world.chain.mine }
   ((w.refresh world onl).toOption.get!.1, world)
 -- its 400 of change went to the UTXO holding AAA 600 and BBB 900, the only one left
@@ -436,7 +436,7 @@ def feeSend (w : Wallet) : Wallet × SendBeginResult :=
   let r : Recipient := { toR witRecv.2 50 with witnessData := some ⟨900, none⟩ }
   (w.sendBegin world2 aliceO [(usdt, [r])] false 1 1 (world2.now + 3600)).toOption.get!
 /-- The outpoints a prepared operation spends. -/
-def spends (r : SendBeginResult) : List Outpoint := r.psbt.inputs.map (·.prevout)
+def spends (r : SendBeginResult) : List Outpoint := r.psbt.tx.inputs.map (·.prevout)
 def feeFirst : Wallet × SendBeginResult := feeSend alice5
 def feeSecond : Wallet × SendBeginResult := feeSend feeFirst.1
 -- the first send reserves its inputs, the empty one too: the second one pays its fee with another
@@ -454,7 +454,7 @@ def selfSend : Wallet × SendBeginResult :=
 #guard (selfSend.1.db.colorings.filter (·.type == .change)).map
     (fun c => (c.assignment, (selfSend.1.db.txoByIdx? c.txoIdx).map (·.outpoint)))
   == [(.fungible 300,
-    (opOf selfSend.1 selfSend.2.txid).btcChange.map fun (v, _) => selfSend.2.psbt.outpoint v)]
+    (opOf selfSend.1 selfSend.2.txid).btcChange.map fun (v, _) => selfSend.2.psbt.tx.outpoint v)]
 /-- The inputs and assignments `select_rgb_inputs` takes in wallet `w` for asset `a`. -/
 def picked (w : Wallet) (a : String) (need : AssignmentsCollection) (max : Nat := Bound.u16) :
     Result (List UInt32 × AssignmentsCollection) :=

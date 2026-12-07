@@ -420,7 +420,8 @@ def onRe : Wallet × Online × Result Unit := reopenedA.1.goOnline reopenedA.2
 #guard onRe.1.listTransfers reopenedA.2 (.id inf) == begunA.1.listTransfers worldR (.id inf)
 #guard onRe.1.listUnspents == begunA.1.listUnspents
 -- its transfer directory is read back: the begun operation ends
-#guard ((onRe.1.inflateEnd reopenedA.2 onRe.2.1 begunA.2.txid).map (·.2.2.batchTransferIdx))
+#guard ((onRe.1.inflateEnd reopenedA.2 onRe.2.1 (onRe.1.signed begunA.2.psbt)).map
+    (·.2.2.batchTransferIdx))
   == .ok (((begunA.1.db.batchByTxid? begunA.2.txid false).map (·.idx)).getD 0)
 -- the restored wallet, opened where it was restored: the state of the backup, no backup
 -- required, online again; the operation begun after the backup is unknown to it
@@ -434,7 +435,8 @@ def onRest : Wallet × Online × Result Unit := restoredA.1.goOnline restoredA.2
   (settledA.listTransfers worldA2 (.id inf)).map (·.map fun v =>
     { v with consignmentPath := v.consignmentPath.map (·.replace "/data/" "/restored/")
              psbtPath := v.psbtPath.map (·.replace "/data/" "/restored/") })
-#guard ((onRest.1.inflateEnd restoredA.2 onRest.2.1 begunA.2.txid).map (·.2.2.txid))
+#guard ((onRest.1.inflateEnd restoredA.2 onRest.2.1 (onRest.1.signed begunA.2.psbt)).map
+    (·.2.2.txid))
   == .error (.unknownTransfer (toString begunA.2.txid))
 -- the restored wallet issues again, and an operation makes a backup required
 #guard (onRest.1.issueAssetNia (worldC.now + 1) "NEW" "New" 0 [10]).map (·.1.backupInfo)

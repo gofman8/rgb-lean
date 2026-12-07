@@ -487,7 +487,7 @@ def g3 : Group := [1, 2, 3].foldl (fun g i => step g i syncWithHub) g2
 
 def sendData : BatchTransferData :=
   { transitions := [.transfer], entropy := 7, operationSecretKey := some "0a0b" }
-def psbt2 : Psbt := { txid := "tx2" }
+def psbt2 : Multisig.Psbt := { txid := "tx2" }
 /-- The send's `_begin`: its PSBT, its data and the colored address of its change. -/
 def begin2 : BeginData := { psbt := psbt2, data := some sendData, coloredAddresses := 1 }
 def g4 : Group := step g3 0 fun _ => sendInit begin2
@@ -520,7 +520,7 @@ def status2 (acked nacked : List String) (my : Option Bool) : MultisigVotingStat
 -- an ACK needs a PSBT with a signature, of the operation's transaction
 #guard out g4 1 (respondToOperation 2 (.ack "psbt:tx2"))
   == .error (.invalidPsbt "PSBT has no signatures")
-#guard out g4 1 (respondToOperation 2 (.ack (Psbt.sign ⟨"tx8", []⟩ xB).render))
+#guard out g4 1 (respondToOperation 2 (.ack (Multisig.Psbt.sign ⟨"tx8", []⟩ xB).render))
   == .error (.invalidPsbt "PSBT unrelated to operation")
 #guard out g4 1 (respondToOperation 2 (.ack "not a psbt!")) == .error (.invalidPsbt psbtParseError)
 #guard out g4 1 (respondToOperation 9 .nack) == .error (.multisigOperationNotFound 9)
@@ -819,7 +819,7 @@ def g1of3 : Group :=
 
 /-- An ACK of operation 1 signed by `x`. -/
 def ack1 (x : String) : Nat → WalletM OperationInfo :=
-  respondToOperation 1 (.ack (Psbt.sign ⟨"tx1", []⟩ x).render)
+  respondToOperation 1 (.ack (Multisig.Psbt.sign ⟨"tx1", []⟩ x).render)
 
 -- the initiator's ACK alone approves, but the hub lists its PSBT once and two are needed:
 -- the approved operation cannot be executed

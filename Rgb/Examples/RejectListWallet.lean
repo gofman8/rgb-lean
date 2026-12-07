@@ -182,7 +182,7 @@ def sendWith (body : String) (n : UInt64) : Result (Wallet × SendBeginResult) :
 
 def rlBegun : Wallet × SendBeginResult := (sendWith (toString o30) 20).toOption.get!
 def rlEnded : Wallet × World × OperationResult :=
-  (rlBegun.1.sendEnd (wr (toString o30)) aliceO rlBegun.2.txid).toOption.get!
+  (rlBegun.1.sendEnd (wr (toString o30)) aliceO (rlBegun.1.signed rlBegun.2.psbt)).toOption.get!
 def rlCons : Consignment := (sentOf rlEnded)
 /-- The opout paying Bob: the second output of the transition spending the 100, as Alice's
 change, a revealed seal, sorts before his concealed one. -/
@@ -236,7 +236,7 @@ def begunRp : Wallet × SendBeginResult :=
   (aliceRl.sendBegin rpRl.2.1 aliceO [(rj, [toProxy rpRl.2.2 20])] false 1 1 opExp
     (some endpoint)).toOption.get!
 def endedRp : Wallet × World × OperationResult :=
-  (begunRp.1.sendEnd rpRl.2.1 aliceO begunRp.2.txid).toOption.get!
+  (begunRp.1.sendEnd rpRl.2.1 aliceO (begunRp.1.signed begunRp.2.psbt)).toOption.get!
 def sendRpIdx : Nat := batchOf endedRp.1 begunRp.2.txid
 /-- The opout paying Bob, of the transition spending the 30, and Alice's change beside it,
 which sorts first by its revealed seal. -/
@@ -394,7 +394,7 @@ def mrBegun : Wallet × SendBeginResult :=
   (onRl.1.sendBegin bobMr.2.1 onRl.2.1 [(bfaRl.2.assetId, [rightTo bobMr.2.2])] false 1 1
     (wRl0.now + 3600) (some endpoint)).toOption.get!
 def mrEnded : Wallet × World × OperationResult :=
-  (mrBegun.1.sendEnd bobMr.2.1 onRl.2.1 mrBegun.2.txid).toOption.get!
+  (mrBegun.1.sendEnd bobMr.2.1 onRl.2.1 (mrBegun.1.signed mrBegun.2.psbt)).toOption.get!
 def bobNoUrl : Refreshed := refreshed bobMr.1 mrEnded.2.1 bobO
 def bobUrl : Wallet × Online × Result Unit :=
   bobNoUrl.1.goOnline bobNoUrl.2.1 (evmChains := chains)

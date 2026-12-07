@@ -31,6 +31,14 @@ def follows (i : Nat) (ws : List Wallet) (expected : List TransferStatus) : Bool
   let incoming := (ws.findSome? fun w => (w.db.batch? i).map (·.incoming)).getD false
   pathOf i ws == expected && validPath incoming expected
 
+/-- `w`'s signature on a PSBT with the default options (`sign_psbt`), as rgb-lib's tests sign
+before an end; the text of the error when signing fails. -/
+def _root_.Rgb.Lib.Wallet.signed (w : Wallet) (p : Psbt) : Except String Psbt :=
+  (w.signPsbt (.ok p)).mapError reprStr
+/-- The transaction of `w`'s signature on a PSBT; the unsigned one when signing fails. -/
+def _root_.Rgb.Lib.Wallet.signedTx (w : Wallet) (p : Psbt) : Tx :=
+  ((w.signPsbt (.ok p)).toOption.bind (·.extractTx.toOption)).getD p.tx
+
 def alice0 : Wallet := (Wallet.create dataOf (keysOf "alice")).toOption.get!
 
 -- wallet creation rules
@@ -231,7 +239,7 @@ def alice4u : Wallet :=
 /-! ## Pending vanilla transactions -/
 
 -- a non-dry-run begin reserves its inputs until it ends or is aborted
-def pendingUtxos : Wallet × Tx :=
+def pendingUtxos : Wallet × Psbt :=
   (alice2.createUtxosBegin world0 onl false (feeRate := 1)).toOption.get!
 #guard (pendingUtxos.1.listPendingVanillaTxs).map (·.2) == [.createUtxos]
 -- reserved inputs cannot be used by another begin
@@ -244,14 +252,18 @@ def pendingUtxos : Wallet × Tx :=
 
 -- ending it again counts as its broadcast once the chain knows the transaction, in the mempool
 -- or mined (`broadcast_tx`)
+/-- Alice's signature on the pending PSBT. -/
+def signedUtxos : Except String Psbt := pendingUtxos.1.signed pendingUtxos.2
 def ended : Wallet × World × Nat :=
-  (pendingUtxos.1.vanillaEnd world0 onl pendingUtxos.2 .createUtxos).toOption.get!
+  (pendingUtxos.1.createUtxosEnd world0 onl signedUtxos).toOption.get!
 #guard ended.2.2 == 5 && ended.1.listPendingVanillaTxs == []
-#guard (ended.1.vanillaEnd ended.2.1 onl pendingUtxos.2 .createUtxos).map (·.2.2) == .ok 5
-#guard (ended.1.vanillaEnd { ended.2.1 with chain := ended.2.1.chain.mine } onl pendingUtxos.2
-  .createUtxos).map (·.2.2) == .ok 5
--- the end needs the wallet's session too
-#guard (ended.1.vanillaEnd ended.2.1 ⟨0⟩ pendingUtxos.2 .createUtxos).map (·.2.2)
+#guard (ended.1.createUtxosEnd ended.2.1 onl signedUtxos).map (·.2.2) == .ok 5
+#guard (ended.1.createUtxosEnd { ended.2.1 with chain := ended.2.1.chain.mine } onl
+  signedUtxos).map (·.2.2) == .ok 5
+-- the end needs the wallet's session too, before it reads the PSBT
+#guard (ended.1.createUtxosEnd ended.2.1 ⟨0⟩ signedUtxos).map (·.2.2)
+  == .error .cannotChangeOnline
+#guard (ended.1.createUtxosEnd ended.2.1 ⟨0⟩ (.error psbtParseError)).map (·.2.2)
   == .error .cannotChangeOnline
 
 /-! ## Fee rates the node refuses -/
@@ -327,7 +339,7 @@ def later : World := { world0 with now := world0.now + 7 }
 /-- An output to Alice's colored address #10, which another wallet spends before she sees it. -/
 def unseen : Chain × Outpoint := world1.chain.fund (alice3.coloredScript 10) 700 77
 def spentUnseen : World :=
-  let spend := mkTx [unseen.2] [⟨600, .p2wpkh "x"⟩]
+  let spend := unseen.1.ownerSigned (mkTx [unseen.2] [⟨600, .p2wpkh "x"⟩])
   { world1 with chain := ((unseen.1.broadcast spend).toOption.get!).mine }
 /-- Whether going online in `world` leaves a row for that output. -/
 def registers (world : World) (skip : Bool := false) : Bool :=
@@ -339,7 +351,8 @@ def registers (world : World) (skip : Bool := false) : Bool :=
 #guard !registers { world1 with chain := unseen.1 } (skip := true)
 /-- That output unspent, and one of Alice's UTXOs spent by another wallet. -/
 def stolenWorld : World :=
-  let thief := mkTx [(alice3.db.txos.head!).outpoint] [⟨500, .p2wpkh "thief"⟩]
+  let thief :=
+    unseen.1.ownerSigned (mkTx [(alice3.db.txos.head!).outpoint] [⟨500, .p2wpkh "thief"⟩])
   { world1 with chain := (unseen.1.broadcast thief).toOption.get! }
 -- a failed check leaves the wallet online, without the rows its sync added
 #guard (alice3.goOnline stolenWorld).2.2 matches .error (.inconsistency _)
@@ -355,7 +368,7 @@ def opOf (w : Wallet) (t : Txid) : PendingOp := (w.operation? t).getD default
 
 /-- What a begin returns: its PSBT names its operation. -/
 class BeginOf (α : Type) where
-  psbtOf : α → Tx
+  psbtOf : α → Psbt
 instance : BeginOf SendBeginResult := ⟨(·.psbt)⟩
 instance : BeginOf InflateBeginResult := ⟨(·.psbt)⟩
 instance : BeginOf BurnBeginResult := ⟨(·.psbt)⟩

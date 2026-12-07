@@ -72,6 +72,8 @@ def prepareOperation (w : Wallet) (world : World) (assetId : String) (spend : As
   let some (colored, fascia, changeVout) := prepared
     | throw (.internal "reject list retries exhausted")
   let tx := fascia.sealWitness.tx
+  -- the txid naming the operation is that of the extracted PSBT (`prepare_transfer_psbt`)
+  discard <| extractSigned (w.psbtOf tx)
   -- the sender endpoint is read as the transfer rows are saved
   if let some e := senderEndpoint then discard (TransportEndpoint.new e)
   let btcChange := changeVout.map fun v =>
@@ -180,7 +182,7 @@ def inflateBegin (w : Wallet) (world : World) (o : Online) (assetId : String) (a
     Result (Wallet × InflateBeginResult) := do
   let (w, op, b) ← w.operationBegin world o dryRun fun w =>
     w.inflateBeginImpl world assetId amounts feeRate minConfirmations dryRun
-  return (w, { psbt := op.tx, batchTransferIdx := b
+  return (w, { psbt := w.psbtOf op.tx, batchTransferIdx := b
                details := { fasciaPath := w.fasciaPath op.txid, minConfirmations
                             entropy := op.entropy } })
 
@@ -193,7 +195,7 @@ def burnBegin (w : Wallet) (world : World) (o : Online) (assetId : String) (amou
   let burnReason := match op.main with
     | .burn _ (some r) => some (Hex.ofBytes r)
     | _ => none
-  return (w, { psbt := op.tx, batchTransferIdx := b
+  return (w, { psbt := w.psbtOf op.tx, batchTransferIdx := b
                details := { fasciaPath := w.fasciaPath op.txid, minConfirmations
                             entropy := op.entropy, burnReason } })
 
@@ -203,19 +205,24 @@ def linkBegin (w : Wallet) (world : World) (o : Online) (assetId linkedTo : Stri
     (dryRun : Bool := false) : Result (Wallet × LinkBeginResult) := do
   let (w, op, b) ← w.operationBegin world o dryRun fun w =>
     w.linkBeginImpl world assetId linkedTo skipContractChecks feeRate minConfirmations dryRun
-  return (w, { psbt := op.tx, batchTransferIdx := b
+  return (w, { psbt := w.psbtOf op.tx, batchTransferIdx := b
                details := { fasciaPath := w.fasciaPath op.txid, minConfirmations
                             entropy := op.entropy } })
 
-/-- `inflate_end_impl` and `end_without_recipient_impl` as a step: rgb-lib's end checks in order,
-then the save, the broadcast and the asset row; only a burn or a link has a consignment. -/
-def operationEndStep (w : Wallet) (txid : Txid) (kind : TypeOfTransition) :
+/-- `inflate_end_impl` and `end_without_recipient_impl` as a step on the signed PSBT: rgb-lib's
+end checks in order (the signed transaction extracted before the operation is looked up), then
+the save, the broadcast of the signed transaction and the asset row; only a burn or a link has a
+consignment, which embeds the signed transaction. -/
+def operationEndStep (w : Wallet) (p : Psbt) (kind : TypeOfTransition) :
     Net (Wallet × OperationResult) := do
+  let txid := p.tx.txid
   if let some b := w.db.batchByTxid? txid false then
     if b.status != .initiated then throw (.cannotEndTransfer (toString txid))
+  let signed ← Net.ofResult (extractSigned p)
   let some op := w.pending.find? (·.txid == txid) | throw (.unknownTransfer (toString txid))
   if op.kind != kind then throw (.wrongOperation (toString txid))
   let some fascia := op.fascia | throw (.internal "missing fascia")
+  let fascia := if kind == .burn || kind == .link then fascia.updateWitnessTx signed else fascia
   let spv := w.spvResolver (← get)
   let mut stock := w.stock
   let mut cons : List (String × Consignment) := []
@@ -237,7 +244,7 @@ def operationEndStep (w : Wallet) (txid : Txid) (kind : TypeOfTransition) :
     { w with stock, pending := w.pending.map fun p => if p.txid == txid then op else p }
   let w := w.updateOrSaveTransfers op .waitingConfirmations hashes now (syncUsed := false)
   let some b := w.db.batchByTxid? txid false | throw (.internal "missing batch transfer")
-  let w ← w.broadcastOp b.idx
+  let w ← w.broadcastSigned b.idx signed (some fascia)
   -- what the operation changes on its asset's row
   let upd (assetId : String) (lrs : List LocalRecipient) (a : DbAsset) : DbAsset :=
     if a.id != assetId then a else match op.main with
@@ -249,34 +256,38 @@ def operationEndStep (w : Wallet) (txid : Txid) (kind : TypeOfTransition) :
   let assets := op.recipients.foldl (fun l (id, lrs) => l.map (upd id lrs)) w.db.assets
   return ({ w with db := { w.db with assets } }, ⟨txid, b.idx, op.entropy⟩)
 
-/-- An end as an API call: online first; a backup misses it. -/
-def operationEnd (w : Wallet) (world : World) (o : Online) (txid : Txid)
+/-- An end as an API call: online, the PSBT read, then `operationEndStep`; a backup misses
+it. -/
+def operationEnd (w : Wallet) (world : World) (o : Online) (psbt : Except String Psbt)
     (kind : TypeOfTransition) : Result (Wallet × World × OperationResult) := do
   w.checkOnline o
-  let (r, world') := (w.operationEndStep txid kind).exec world
+  let p ← readPsbt psbt
+  let (r, world') := (w.operationEndStep p kind).exec world
   let (w, res) ← r
   return (w.updateBackupInfo world.now, world', res)
 
 /-- `inflate_end`. -/
-def inflateEnd (w : Wallet) (world : World) (o : Online) (txid : Txid) :
-    Result (Wallet × World × OperationResult) := w.operationEnd world o txid .inflate
+def inflateEnd (w : Wallet) (world : World) (o : Online) (psbt : Except String Psbt) :
+    Result (Wallet × World × OperationResult) := w.operationEnd world o psbt .inflate
 
 /-- `burn_end`. -/
-def burnEnd (w : Wallet) (world : World) (o : Online) (txid : Txid) :
-    Result (Wallet × World × OperationResult) := w.operationEnd world o txid .burn
+def burnEnd (w : Wallet) (world : World) (o : Online) (psbt : Except String Psbt) :
+    Result (Wallet × World × OperationResult) := w.operationEnd world o psbt .burn
 
 /-- `link_end`. -/
-def linkEnd (w : Wallet) (world : World) (o : Online) (txid : Txid) :
-    Result (Wallet × World × OperationResult) := w.operationEnd world o txid .link
+def linkEnd (w : Wallet) (world : World) (o : Online) (psbt : Except String Psbt) :
+    Result (Wallet × World × OperationResult) := w.operationEnd world o psbt .link
 
-/-- An all-in-one operation: a wallet that can sign, online; a dry-run begin, then the end. -/
+/-- An all-in-one operation: a wallet that can sign, online; a dry-run begin, signed, then the
+end. -/
 def runOperation (w : Wallet) (world : World) (o : Online) (kind : TypeOfTransition)
     (impl : Wallet → Result (Wallet × PendingOp)) :
     Result (Wallet × World × OperationResult) := do
   if w.keys.watchOnly then throw .watchOnly
   w.checkOnline o
   let (w, op) ← impl w
-  let (r, world') := (w.operationEndStep op.txid kind).exec world
+  let p ← w.signAll (w.psbtOf op.tx)
+  let (r, world') := (w.operationEndStep p kind).exec world
   let (w, res) ← r
   return (w.updateBackupInfo world.now, world', res)
 

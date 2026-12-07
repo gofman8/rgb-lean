@@ -264,7 +264,7 @@ def validateLink (bundles : List WitnessBundle) : Except ValidationError ValidCo
 
 /-! ## Confirmation and safe height -/
 
-def mined : Chain := ((chain.broadcast wb1.tx).toOption.getD chain).mine
+def mined : Chain := ((chain.broadcast (chain.ownerSigned wb1.tx)).toOption.getD chain).mine
 -- once mined, the witness resolves with its height
 #guard (validateT [wb1] (mined.resolver .bitcoinRegtest)).map (·.status.txOrdMap)
   == .ok [(wb1.tx.txid, .mined ⟨.bitcoin, 3, 1700001200⟩)]

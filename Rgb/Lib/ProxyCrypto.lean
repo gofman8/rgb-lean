@@ -191,11 +191,12 @@ inductive Payload where
 namespace Payload
 
 /-- The model's bytes of the file: a stand-in for its encoding with the same first byte (a
-consignment file starts with `RGB\0` and its type magic, a transaction with its version). -/
+consignment file starts with `RGB\0` and its type magic, a transaction with its version and,
+when it has them, its witnesses). -/
 def render : Payload → String
   | .consignment c => "RGB\x00" ++ (if c.transfer then "TFR" else "CON") ++ reprStr c
   | .tx t => String.ofList ((Bytes.le t.version.toNat 4).map fun b => Char.ofNat b.toNat)
-      ++ encode t
+      ++ encode t ++ (if t.witness.isEmpty then "" else encode t.witness)
   | .bytes d => d
 
 /-- File size in bytes. -/

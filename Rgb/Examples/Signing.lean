@@ -1,11 +1,13 @@
-import Rgb.Examples.Wallet
+import Rgb.Examples.Mint
+import Rgb.Examples.Vanilla
 
 /-!
 # Signing scenarios
 
 The PSBT of Alice's create-UTXOs begin: its inputs' UTXOs and key origins, extraction and its
 refusals, `sign_psbt` with its options and BDK's errors, a segwit v0 wallet's ECDSA signature,
-and `finalize_psbt`.
+and `finalize_psbt`. Every end takes the signed PSBT: online first, then the PSBT read; the
+signed transaction extracted; unsigned, its inputs fail the node's script checks.
 -/
 
 namespace Rgb.Examples.SigningScenario
@@ -13,7 +15,7 @@ namespace Rgb.Examples.SigningScenario
 open Rgb Rgb.Lib Rgb.Examples.WalletScenario
 
 /-- The PSBT of Alice's create-UTXOs begin. -/
-def p0 : Psbt := pendingUtxos.1.psbtOf pendingUtxos.2
+def p0 : Psbt := pendingUtxos.2
 def alice : Wallet := pendingUtxos.1
 def txid0 : Txid := p0.tx.txid
 def sig0 : TxSig := ⟨fundScript, txid0⟩
@@ -112,10 +114,10 @@ def carolScript : Script := scriptOf carolAddr.1
 def carolWorld : World :=
   { chain := (({} : Chain).fund carolScript 100000 0).1, now := 1700000000 }
 def carolOnline : Wallet × Online × Result Unit := carolAddr.2.goOnline carolWorld
-def carolBegun : Wallet × Tx :=
+def carolBegun : Wallet × Psbt :=
   (carolOnline.1.createUtxosBegin carolWorld carolOnline.2.1 false (feeRate := 1)).toOption.get!
 def carol : Wallet := carolBegun.1
-def carolP : Psbt := carol.psbtOf carolBegun.2
+def carolP : Psbt := carolBegun.2
 def carolSig : TxSig := ⟨carolScript, carolP.tx.txid⟩
 #guard carolScript matches .p2wpkh _
 -- the ECDSA signature of the spent script's key, then final
@@ -148,5 +150,112 @@ def bob : Wallet := (Wallet.create dataOf (keysOf "bob")).toOption.get!
 -- Bob signs nothing of Alice's
 #guard (bob.signPsbt (.ok p0) { trustWitnessUtxo := true }).map
   (·.inputs.map (·.tapKeySig)) == .ok [none]
+
+/-! ## Ends -/
+
+/-- The node's refusal of an input without its signature, through the Electrum server. -/
+def unsignedRefusal (o : Outpoint) : Error :=
+  .failedBroadcast s!"Electrum error: {(BroadcastError.scriptVerifyFailed o).reason}"
+def coin0 : Outpoint := (p0.tx.inputs.headD default).prevout
+-- a watch-only wallet begins, the wallet with the keys signs, the watch-only one ends
+def woBegun : Wallet × Psbt :=
+  (VanillaScenario.wo.createUtxosBegin world0 onl false (feeRate := 1)).toOption.get!
+#guard (woBegun.1.createUtxosEnd world0 onl (alice.signed woBegun.2)).map (·.2.2) == .ok 5
+#guard (woBegun.1.createUtxosEnd world0 onl (woBegun.1.signed woBegun.2)).map (·.2.2) ==
+  .error (unsignedRefusal coin0)
+-- unsigned, or signed and not finalized, the node refuses it and nothing changes; finalized,
+-- it ends
+#guard (alice.createUtxosEnd world0 onl (.ok p0)).map (·.2.2) == .error (unsignedRefusal coin0)
+#guard (alice.createUtxosEnd world0 onl (.ok unfinalized)).map (·.2.2) ==
+  .error (unsignedRefusal coin0)
+#guard (alice.createUtxosEnd world0 onl (alice.finalizePsbt (.ok unfinalized) |>.mapError reprStr)
+  ).map (·.2.2) == .ok 5
+-- online first, then the PSBT read
+#guard (alice.createUtxosEnd world0 ⟨0⟩ (.error psbtParseError)).map (·.2.2) ==
+  .error .cannotChangeOnline
+#guard (alice.createUtxosEnd world0 onl (.error psbtDataError)).map (·.2.2) ==
+  .error (.invalidPsbt psbtDataError)
+#guard (alice.sendBtcEnd world0 onl (.error psbtParseError)).map (·.2.2) ==
+  .error (.invalidPsbt psbtParseError)
+#guard (alice.drainToEnd world0 onl (.ok { p0 with inputs := [] })).map (·.2.2) ==
+  .error (.invalidPsbt psbtDataError)
+
+section
+open IfaOperations
+-- the RGB ends too
+#guard [(a2.burnEnd w1 ⟨0⟩ (.error psbtDataError)).map (·.2.2),
+    (a2.inflateEnd w1 ⟨0⟩ (.error psbtDataError)).map (·.2.2),
+    (a2.linkEnd w1 ⟨0⟩ (.error psbtDataError)).map (·.2.2),
+    (a2.sendEnd w1 ⟨0⟩ (.error psbtDataError)).map (·.2.2),
+    (MintScenario.aliceB1.mintEnd MintScenario.wm2 ⟨0⟩ (.error psbtDataError)).2.2] ==
+  List.replicate 5 (.error .cannotChangeOnline)
+#guard [(a2.burnEnd w1 o (.error psbtDataError)).map (·.2.2),
+    (a2.inflateEnd w1 o (.error psbtDataError)).map (·.2.2),
+    (a2.linkEnd w1 o (.error psbtDataError)).map (·.2.2),
+    (a2.sendEnd w1 o (.error psbtDataError)).map (·.2.2)] ==
+  List.replicate 4 (.error (.invalidPsbt psbtDataError))
+/-- The burn's PSBT, its input's witness UTXO claiming 10 BTC: the fee rate is absurd. -/
+def absurdBurn : Psbt :=
+  let p := burnBegun.2.psbt
+  { p with inputs := p.inputs.map fun i =>
+      { i with witnessUtxo := i.witnessUtxo.map ({ · with value := 1000000000 }) } }
+-- the signed transaction is extracted before the operation is looked up: the wallet that began
+-- the burn and another one get the same error
+def absurdError : Error :=
+  .internal "Error from bdk extracting TX: An absurdly high fee rate of 2347415742"
+#guard (burnBegun.1.burnEnd w1 o (.ok absurdBurn)).map (·.2.2) == .error absurdError
+#guard (a2.burnEnd w1 o (.ok absurdBurn)).map (·.2.2) == .error absurdError
+-- a burn's consignment carries its signed transaction
+#guard (burnEnded.map fun (w, _, _) => (keptOf w burnBegun.2.txid).all fun x =>
+  x.2.bundles.any fun b => b.witnessId == burnBegun.2.txid && b.tx.fullySigned) == .ok true
+end
+
+section
+open TransferScenario
+-- a donation's consignment carries the signed transaction, a transfer's the unsigned one
+#guard (sentOf donEnded).bundles.any (·.tx.fullySigned)
+#guard !(sentOf ended).bundles.any (·.tx.fullySigned)
+-- a donation is broadcast at its end: unsigned, the node refuses it
+#guard (donBegun.1.sendEnd world2 aliceO (.ok donBegun.2.psbt)).map (·.2.2) ==
+  .error (unsignedRefusal (donBegun.2.psbt.tx.inputs.headD default).prevout)
+-- another wallet's PSBT is unknown to it
+#guard (bob1.sendEnd world2 bobO (begun.1.signed begun.2.psbt)).map (·.2.2) ==
+  .error (.unknownTransfer (toString begun.2.txid))
+-- the all-in-one send needs the keys
+#guard (VanillaScenario.wo.send world2 aliceO [(usdt, [toBob])] false 1 1 (world2.now + 3600)).map
+  (·.2.2) == .error .watchOnly
+end
+
+-- a mint ended with its unsigned PSBT once its lock is final: the node refuses it, the mint
+-- stays initiated
+#guard (MintScenario.aliceB1.mintEnd MintScenario.bobC3.2.1 MintScenario.aliceMO
+  (.ok MintScenario.m1.2.2.psbt)).2.2.map (·.txid) ==
+  .error (unsignedRefusal (MintScenario.m1.2.2.psbt.tx.inputs.headD default).prevout)
+
+/-! ## The fee-rate limit of extraction -/
+
+section
+open TransferScenario
+/-- Alice with a colored and a vanilla UTXO of 1 BTC. -/
+def richWorld : World :=
+  let c := (world2.chain.fund (alice5.coloredScript 0) 100000000 9).1
+  { world2 with chain := (c.fund (alice5.vanillaScript 0) 100000000 10).1 }
+def richAlice : Wallet :=
+  ((alice5.sync richWorld aliceO ⟨.colored, .fullSync⟩).bind
+    (·.sync richWorld aliceO ⟨.vanilla 0, .fullSync⟩)).toOption.get!
+/-- Alice's send to Bob at `rate` sat/vB. -/
+def richSend (rate : Nat) : Result Txid :=
+  (richAlice.sendBegin richWorld aliceO [(usdt, [toBob])] false rate 1 (world2.now + 3600)).map
+    (·.2.txid)
+-- an RGB begin names its operation by the extracted PSBT: above 25 000 sat/vB it fails there
+#guard (richSend 25000).isOk
+#guard richSend 25001 ==
+  .error (.internal "Error from bdk extracting TX: An absurdly high fee rate of 6250250")
+-- a vanilla begin does not extract: its end does
+def richBtc : Wallet × Psbt :=
+  (richAlice.sendBtcBegin richWorld aliceO payee 1000 25001).toOption.get!
+#guard (richBtc.1.sendBtcEnd richWorld aliceO (richBtc.1.signed richBtc.2)).map (·.2.2) ==
+  .error (.internal "Error from bdk extracting TX: An absurdly high fee rate of 6250250")
+end
 
 end Rgb.Examples.SigningScenario

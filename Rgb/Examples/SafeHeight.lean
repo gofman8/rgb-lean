@@ -31,7 +31,7 @@ def toCarol : Wallet × SendBeginResult :=
   (aliceOnC.1.sendBegin wC1 aliceOnC.2.1 [(usdt, [{ recipientId := carolRecv.2.recipientId, assignment := .fungible 300 }])]
     true 1 1 (wC1.now + 3600)).toOption.get!
 def toCarolEnd : Wallet × World × OperationResult :=
-  (toCarol.1.sendEnd wC1 aliceOnC.2.1 toCarol.2.txid).toOption.get!
+  (toCarol.1.sendEnd wC1 aliceOnC.2.1 (toCarol.1.signed toCarol.2.psbt)).toOption.get!
 def wC2 : World := toCarolEnd.2.1
 def carolGot : Wallet × World × List (Nat × RefreshedTransfer) :=
   (carolRecv.1.provideOutOfBandConsignment wC2 carolO (sentOf toCarolEnd)).toOption.get!
@@ -48,7 +48,7 @@ def toBob : Wallet × SendBeginResult :=
   (carolSettled.sendBegin wC2 carolO [(usdt, [{ recipientId := bobRecv.2.recipientId, assignment := .fungible 100 }])]
     true 1 1 (wC2.now + 3600)).toOption.get!
 def toBobEnd : Wallet × World × OperationResult :=
-  (toBob.1.sendEnd wC2 carolO toBob.2.txid).toOption.get!
+  (toBob.1.sendEnd wC2 carolO (toBob.1.signed toBob.2.psbt)).toOption.get!
 def wC3 : World := toBobEnd.2.1
 def bobGot : Wallet × World × List (Nat × RefreshedTransfer) :=
   (bobRecv.1.provideOutOfBandConsignment wC3 bobO (sentOf toBobEnd)).toOption.get!
@@ -107,7 +107,9 @@ def bobDone : Wallet := (bobSafe.refresh wC4 bobO).toOption.get!.1
 -- Carol's UTXOs spent by another wallet with her keys: going online reports it
 def carolNow : Wallet := toBobEnd.1
 def stolen : Outpoint := (carolNow.db.txos.find? fun t => !t.spent && t.exists_ && wC4.chain.isUnspent t.outpoint).get!.outpoint
-def wThief : World := { wC4 with chain := ((wC4.chain.broadcast (mkTx [stolen] [⟨500, .p2wpkh "thief"⟩])).toOption.get!) }
+def wThief : World :=
+  let thief := wC4.chain.ownerSigned (mkTx [stolen] [⟨500, .p2wpkh "thief"⟩])
+  { wC4 with chain := (wC4.chain.broadcast thief).toOption.get! }
 #guard (carolNow.goOnline wThief).2.2 matches .error (.inconsistency _)
 #guard (carolNow.goOnline wC4).2.2 == .ok ()
 

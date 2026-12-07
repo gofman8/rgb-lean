@@ -87,8 +87,10 @@ def MainTransition.kind : MainTransition → TypeOfTransition
 `transfer_data.txt`). -/
 structure PendingOp where
   txid : Txid
-  /-- Unsigned witness transaction (the PSBT). -/
+  /-- The unsigned witness transaction (`unsigned.psbt`). -/
   tx : Tx
+  /-- The signed one a send's end writes (`signed.tx`). -/
+  signedTx : Option Tx := none
   /-- Present for RGB operations. -/
   fascia : Option Fascia := none
   main : MainTransition := .transfer
@@ -678,6 +680,13 @@ def listTransactions (w : Wallet) : List Transaction :=
       sent := sent.sum, fee := (w.bdk.fee? tx).getD 0
       confirmationTime := h.map fun b => ⟨b.height, b.time⟩ }
 
+/-- `Psbt::from_str` (a parsed PSBT, or the text of its parse error): what does not parse into a
+well-formed PSBT gives `invalidPsbt`. -/
+def _root_.Rgb.Lib.readPsbt (psbt : Except String Psbt) : Result Psbt := do
+  let p ← psbt.mapError .invalidPsbt
+  if !p.wellFormed then throw (.invalidPsbt psbtDataError)
+  return p
+
 /-- `psbt_signature_count`: the ECDSA and taproot script-path signatures of every input, refused
 past the `u16` bound. -/
 def psbtSignatureCount (p : Psbt) : Result Nat :=
@@ -688,7 +697,7 @@ def psbtSignatureCount (p : Psbt) : Result Nat :=
 output it spends, in input order; outputs with their address (none for `OP_RETURN`), script and
 amount; whether the wallet owns each; the totals, fee, signature count and size. -/
 def inspectPsbt (w : Wallet) (psbt : Except String Psbt) : Result PsbtInspection := do
-  let p ← psbt.mapError .invalidPsbt
+  let p ← readPsbt psbt
   let mut inputs : List PsbtInputInfo := []
   for (pin, i) in p.inputs.zip p.tx.inputs do
     let some u := pin.witnessUtxo | throw (.psbtInspection "cannot inspect non-segwit PSBT")

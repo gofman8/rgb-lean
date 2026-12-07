@@ -120,7 +120,7 @@ def toU : Recipient :=
 def sendU (world : World) : Result (Wallet × World × OperationResult) := do
   let (w, op) ← aliceU.1.toOption.get!.1.sendBegin world aliceO [(udaId, [toU])] false 1 1 opExp
     (some endpoint)
-  w.sendEnd world aliceO op.txid
+  w.sendEnd world aliceO (w.signed op.psbt)
 def sentU : Wallet × World × OperationResult := (sendU rU.2.1).toOption.get!
 -- the proxy keeps the consignment and both media, encrypted for Bob
 #guard (proxyOf sentU.2.1).transfers.toList.map (·.2.media.length) == [2]
@@ -185,7 +185,7 @@ def rO : Wallet × ReceiveData :=
 def consO : Consignment :=
   let r := (aliceU.1.toOption.get!.1.sendBegin wU aliceO
     [(udaId, [{ recipientId := rO.2.recipientId, assignment := .nonFungible }])] false 1 1
-    opExp).bind fun (w, op) => w.sendEnd wU aliceO op.txid
+    opExp).bind fun (w, op) => w.sendEnd wU aliceO (w.signed op.psbt)
   sentOf r.toOption.get!
 /-- The statuses Bob's provision of it gives, with the media files given. -/
 def providedO (paths : List String) : Result (List (Nat × RefreshedTransfer) × Backup.Fs) :=

@@ -1,6 +1,7 @@
 import Rgb.Lib.Enums
 import Rgb.Lib.Constants
 import Rgb.Stl.Types
+import Rgb.Bitcoin.Psbt
 
 /-!
 # rgb-lib public objects
@@ -351,10 +352,10 @@ structure SendDetails where
   isDonation : Bool
   deriving DecidableEq, Repr, Inhabited
 
-/-- What `send_begin` returns (`SendBeginResult`): the PSBT to sign (its unsigned transaction),
-the batch transfer (none after a dry run) and the details. -/
+/-- What `send_begin` returns (`SendBeginResult`): the PSBT to sign, the batch transfer (none
+after a dry run) and the details. -/
 structure SendBeginResult where
-  psbt : Tx
+  psbt : Psbt
   batchTransferIdx : Option Nat
   details : SendDetails
   deriving DecidableEq, Repr, Inhabited
@@ -368,7 +369,7 @@ structure InflateDetails where
 
 /-- What `inflate_begin` returns (`InflateBeginResult`). -/
 structure InflateBeginResult where
-  psbt : Tx
+  psbt : Psbt
   batchTransferIdx : Option Nat
   details : InflateDetails
   deriving DecidableEq, Repr, Inhabited
@@ -384,7 +385,7 @@ structure BurnDetails where
 
 /-- What `burn_begin` returns (`BurnBeginResult`). -/
 structure BurnBeginResult where
-  psbt : Tx
+  psbt : Psbt
   batchTransferIdx : Option Nat
   details : BurnDetails
   deriving DecidableEq, Repr, Inhabited
@@ -398,7 +399,7 @@ structure LinkDetails where
 
 /-- What `link_begin` returns (`LinkBeginResult`). -/
 structure LinkBeginResult where
-  psbt : Tx
+  psbt : Psbt
   batchTransferIdx : Option Nat
   details : LinkDetails
   deriving DecidableEq, Repr, Inhabited
@@ -414,16 +415,16 @@ structure MintDetails where
 
 /-- What `mint_begin` returns (`MintBeginResult`): a mint is always saved. -/
 structure MintBeginResult where
-  psbt : Tx
+  psbt : Psbt
   batchTransferIdx : Nat
   details : MintDetails
   deriving DecidableEq, Repr, Inhabited
 
-/-- The TXID of a begin's PSBT, which its end takes. -/
-def SendBeginResult.txid (r : SendBeginResult) : Txid := r.psbt.txid
-def InflateBeginResult.txid (r : InflateBeginResult) : Txid := r.psbt.txid
-def BurnBeginResult.txid (r : BurnBeginResult) : Txid := r.psbt.txid
-def LinkBeginResult.txid (r : LinkBeginResult) : Txid := r.psbt.txid
-def MintBeginResult.txid (r : MintBeginResult) : Txid := r.psbt.txid
+/-- The TXID of a begin's PSBT. -/
+def SendBeginResult.txid (r : SendBeginResult) : Txid := r.psbt.tx.txid
+def InflateBeginResult.txid (r : InflateBeginResult) : Txid := r.psbt.tx.txid
+def BurnBeginResult.txid (r : BurnBeginResult) : Txid := r.psbt.tx.txid
+def LinkBeginResult.txid (r : LinkBeginResult) : Txid := r.psbt.tx.txid
+def MintBeginResult.txid (r : MintBeginResult) : Txid := r.psbt.tx.txid
 
 end Rgb.Lib

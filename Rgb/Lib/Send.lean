@@ -935,6 +935,8 @@ def sendBeginImpl (w : Wallet) (world : World) (recipientMap : List (String × L
   let some (_, colored, fascia, changeVout?) := prepared
     | throw (.internal "reject list retries exhausted")
   let tx := fascia.sealWitness.tx
+  -- the txid naming the operation is that of the extracted PSBT (`prepare_transfer_psbt`)
+  discard <| extractSigned (w.psbtOf tx)
   let btcChange := changeVout?.map fun v =>
     (v, ((tx.outputAt? v.toUInt32).map (·.value.toNat)).getD 0)
   let op : PendingOp := { txid := tx.txid, tx, fascia := some fascia, main := .transfer, donation
@@ -962,26 +964,33 @@ def sendBegin (w : Wallet) (world : World) (o : Online)
   let (w, op) ← w.sendBeginImpl world recipientMap donation feeRate minConfirmations expiration
     senderEndpoint dryRun
   let w := if dryRun then w else w.updateBackupInfo world.now
-  return (w, { psbt := op.tx, batchTransferIdx := w.savedBatch? op dryRun
+  return (w, { psbt := w.psbtOf op.tx, batchTransferIdx := w.savedBatch? op dryRun
                details := { fasciaPath := w.fasciaPath op.txid, minConfirmations
                             entropy := op.entropy, isDonation := donation } })
 
-/-- Broadcast an operation, apply its transaction (`afterBroadcast`) and consume its fascia
-(`broadcast_batch`). -/
-def broadcastOp (w : Wallet) (bi : Nat) : Net Wallet := do
-  let some b := w.db.batch? bi | throw (.batchTransferNotFound bi)
-  let some t := b.txid | throw (.internal "missing txid")
-  let some op := w.pending.find? (·.txid == t) | throw (.unknownTransfer (toString t))
-  broadcastTx w op.tx
-  let stock ← match op.fascia with
+/-- Broadcast the signed transaction of batch `bi`, apply it (`afterBroadcast`), consume the
+fascia (`broadcast_and_update_rgb`) and wait for confirmations. -/
+def broadcastSigned (w : Wallet) (bi : Nat) (tx : Tx) (fascia : Option Fascia) : Net Wallet := do
+  broadcastTx w tx
+  let stock ← match fascia with
     | some f =>
       Net.ofResult ((w.stock.consumeFascia f .tentative).mapError fun e => .internal (reprStr e))
     | none => pure w.stock
   let now ← Net.now
-  let w := w.afterBroadcast op.tx now
+  let w := w.afterBroadcast tx now
   let db := w.db.updateBatch bi fun b =>
     { b with status := .waitingConfirmations, updatedAt := now }
   return { w with db, stock }
+
+/-- Broadcast an ended send (`broadcast_batch`): the signed transaction its end wrote and the
+fascia of its begin. -/
+def broadcastOp (w : Wallet) (bi : Nat) : Net Wallet := do
+  let some b := w.db.batch? bi | throw (.batchTransferNotFound bi)
+  let some t := b.txid | throw (.internal "missing txid")
+  let some op := w.pending.find? (·.txid == t) | throw (.unknownTransfer (toString t))
+  -- without `signed.tx`, the legacy `signed.psbt` is read
+  let some tx := op.signedTx | throw (.io Backup.notFound)
+  w.broadcastSigned bi tx op.fascia
 
 /-- `broadcast_batch` as a call of its own. -/
 def broadcastBatch (w : Wallet) (world : World) (bi : Nat) : Result (Wallet × World) :=
@@ -1052,18 +1061,18 @@ def postTransferData (recipients : List LocalRecipient) (c : Consignment) (media
   return out
 
 /-- `ack.prepare` on the sender proxy (`send_end`): the operation with the signed transaction
-encrypted for each proxy recipient. A cleared signed transaction is not an error; an expiration
-the proxy refuses is, unless the proxy knows the operation already (then nothing is posted).
-Gives the broadcast deadline and whether the operation expired. -/
-def prepareAck (w : Wallet) (op : PendingOp) (sender : ProxyCrypto.SecretKey)
+`signed` encrypted for each proxy recipient. A cleared signed transaction is not an error; an
+expiration the proxy refuses is, unless the proxy knows the operation already (then nothing is
+posted). Gives the broadcast deadline and whether the operation expired. -/
+def prepareAck (w : Wallet) (op : PendingOp) (signed : Tx) (sender : ProxyCrypto.SecretKey)
     (hashes : List (String × String)) : Net (Option Nat × Bool) := do
   let proxyRecipients := op.recipients.flatMap fun (a, ls) =>
     (ls.filter (!·.endpoints.isEmpty)).map (a, ·)
   if op.donation || proxyRecipients.isEmpty then return (none, false)
-  let txHash := (ProxyCrypto.Payload.tx op.tx).hash
+  let txHash := (ProxyCrypto.Payload.tx signed).hash
   let transferData := proxyRecipients.map fun (a, lr) =>
     ((lr.proxyIds sender.pk).2,
-      Proxy.AckTransferData.make sender (lr.publicKey.getD "") ((hashes.lookup a).getD "") op.tx)
+      Proxy.AckTransferData.make sender (lr.publicKey.getD "") ((hashes.lookup a).getD "") signed)
   let some expiration := op.expiration | throw (.internal "missing expiration")
   let some se := op.senderTransportEndpoint
     | throw (.internal "missing sender transport endpoint")
@@ -1086,15 +1095,20 @@ def prepareAck (w : Wallet) (op : PendingOp) (sender : ProxyCrypto.SecretKey)
     return (some (expiration + grace), true)
   | .error e => throw e
 
-/-- `send_end_impl` as a step: consignments, `ack.prepare` and the posts for proxy recipients,
-then a donation is broadcast and waits for confirmations while a transfer waits for the ACKs. -/
-def sendEndStep (w : Wallet) (txid : Txid) : Net (Wallet × OperationResult) := do
+/-- `send_end_impl` as a step on the signed PSBT: a send that progressed cannot end again; the
+signed transaction extracted (`get_transfer_end_data`); consignments, embedding it for a
+donation; `signed.tx`; `ack.prepare` and the posts for proxy recipients; then a donation is
+broadcast and waits for confirmations while a transfer waits for the ACKs. -/
+def sendEndStep (w : Wallet) (p : Psbt) : Net (Wallet × OperationResult) := do
+  let txid := p.tx.txid
   if let some b := w.db.batchByTxid? txid false then
     if b.status != .initiated && b.status != .waitingCounterparty then
       throw (.cannotEndTransfer (toString txid))
+  let signed ← Net.ofResult (extractSigned p)
   let some op := w.pending.find? (·.txid == txid) | throw (.unknownTransfer (toString txid))
   if op.kind != .transfer then throw (.wrongOperation (toString txid))
   let some fascia := op.fascia | throw (.internal "missing fascia")
+  let fascia := if op.donation then fascia.updateWitnessTx signed else fascia
   -- one consignment per asset with recipients, with the SPV proofs the indexer gives, which the
   -- stash keeps (`gen_consignments`)
   let spv := w.spvResolver (← get)
@@ -1117,7 +1131,7 @@ def sendEndStep (w : Wallet) (txid : Txid) : Net (Wallet × OperationResult) := 
   let sender : ProxyCrypto.SecretKey := ⟨seed⟩
   let batch := (op.recipients.map (·.2.length)).sum > 1
   let hashes := cons.map fun (a, c) => (a, (ProxyCrypto.Payload.consignment c).hash)
-  let (deadline, expired) ← w.prepareAck op sender hashes
+  let (deadline, expired) ← w.prepareAck op signed sender hashes
   let mut recipients := op.recipients
   if !expired then
     recipients ← op.recipients.mapM fun (a, ls) => do
@@ -1126,14 +1140,14 @@ def sendEndStep (w : Wallet) (txid : Txid) : Net (Wallet × OperationResult) := 
         w.assetMedias x (if x.schema == .uda then w.getAssetToken x.idx else none)).getD []
       return (a, ← postTransferData ls c medias sender op.senderTransportEndpoint
         ((hashes.lookup a).getD "") batch)
-  let op : PendingOp := { op with consignments := cons, recipients }
+  let op : PendingOp := { op with consignments := cons, recipients, signedTx := some signed }
   let now ← Net.now
   let w : Wallet :=
     { w with pending := w.pending.map fun (p : PendingOp) => if p.txid == txid then op else p }
   if op.donation then
     let w := w.updateOrSaveTransfers op .waitingConfirmations hashes now
     let bi := ((w.db.batchByTxid? txid false).map (·.idx)).getD 0
-    return (← w.broadcastOp bi, ⟨txid, bi, op.entropy⟩)
+    return (← w.broadcastSigned bi signed (some fascia), ⟨txid, bi, op.entropy⟩)
   let w := w.updateOrSaveTransfers op .waitingCounterparty hashes now
   let bi := ((w.db.batchByTxid? txid false).map (·.idx)).getD 0
   let db := match deadline with
@@ -1141,15 +1155,17 @@ def sendEndStep (w : Wallet) (txid : Txid) : Net (Wallet × OperationResult) := 
     | none => w.db
   return ({ w with db }, ⟨txid, bi, op.entropy⟩)
 
-/-- End a send (`send_end`): the consignments it writes are in the operation's directory. -/
-def sendEnd (w : Wallet) (world : World) (o : Online) (txid : Txid) :
+/-- End a send with its signed PSBT (`send_end`): online, the PSBT read, then `sendEndStep`; the
+consignments it writes are in the operation's directory. -/
+def sendEnd (w : Wallet) (world : World) (o : Online) (psbt : Except String Psbt) :
     Result (Wallet × World × OperationResult) := do
   w.checkOnline o
-  let (r, world) := (w.sendEndStep txid).exec world
+  let p ← readPsbt psbt
+  let (r, world) := (w.sendEndStep p).exec world
   let (w, res) ← r
   return (w.updateBackupInfo world.now, world, res)
 
-/-- `send`: a wallet that can sign, online; a dry-run begin, then the end. -/
+/-- `send`: a wallet that can sign, online; a dry-run begin, signed, then the end. -/
 def send (w : Wallet) (world : World) (o : Online) (recipientMap : List (String × List Recipient))
     (donation : Bool) (feeRate : Nat) (minConfirmations : Nat) (expiration : Nat)
     (senderEndpoint : Option String := none) : Result (Wallet × World × OperationResult) := do
@@ -1157,7 +1173,8 @@ def send (w : Wallet) (world : World) (o : Online) (recipientMap : List (String 
   w.checkOnline o
   let (w, op) ← w.sendBeginImpl world recipientMap donation feeRate minConfirmations expiration
     senderEndpoint (dryRun := true)
-  let (r, world') := (w.sendEndStep op.txid).exec world
+  let p ← w.signAll (w.psbtOf op.tx)
+  let (r, world') := (w.sendEndStep p).exec world
   let (w, res) ← r
   return (w.updateBackupInfo world.now, world', res)
 

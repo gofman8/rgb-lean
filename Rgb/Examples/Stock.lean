@@ -56,7 +56,8 @@ def bob1 : Stock := (bob0.consumeConsignment valid resolverT).toOption.get!
 
 /-! ## Reorganisation -/
 
-def chainMined : Chain := ((chain.broadcast fascia.sealWitness.tx).toOption.getD chain).mine
+def chainMined : Chain :=
+  ((chain.broadcast (chain.ownerSigned fascia.sealWitness.tx)).toOption.getD chain).mine
 def bob2 : Stock := (bob1.updateWitnesses (chainMined.resolver .bitcoinRegtest)).1
 -- once mined, the witness status follows the chain
 #guard bob2.ord? wtxid == some (.mined ⟨.bitcoin, 3, 1700001200⟩)

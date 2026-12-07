@@ -322,6 +322,10 @@ structure Fascia where
 
 def Fascia.witnessId (f : Fascia) : Txid := f.sealWitness.tx.txid
 
+/-- The fascia with its witness transaction replaced (`update_witness_tx`). -/
+def Fascia.updateWitnessTx (f : Fascia) (tx : Tx) : Fascia :=
+  { f with sealWitness := { f.sealWitness with tx } }
+
 /-- Anchor of one contract's bundle in a seal witness: the proof of its revealed leaf
 (`to_merkle_proof`) with the DBC proof. -/
 def SealWitness.anchor? (w : SealWitness) (cid : ContractId) : Option Anchor :=

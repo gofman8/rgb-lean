@@ -45,7 +45,8 @@ def unbuilt (w : World) : World := { w with clientBuildError := some noTls }
 #guard (aliceBegin TransferScenario.alice5 (unbuilt wR) [toBobP]).map (·.2.txid)
   == .error (.invalidTransportEndpoints "no valid transport endpoints")
 -- the end of a begun send fails building the client of its sender proxy
-#guard (begunP.1.sendEnd (unbuilt wR) TransferScenario.aliceO begunP.2.txid).map (·.2.2)
+#guard (begunP.1.sendEnd (unbuilt wR) TransferScenario.aliceO (begunP.1.signed begunP.2.psbt)).map
+    (·.2.2)
   == .error (.restClientBuild noTls)
 -- a refresh lists no transfer on the proxy it cannot ask: the receive keeps waiting
 #guard (refreshed bobR (unbuilt wS) TransferScenario.bobO).2.2

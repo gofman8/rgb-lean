@@ -103,7 +103,7 @@ pays the wallet, the DB knows its UTXO, or the stash knows its concealed seal. -
 def inspectFascia (w : Wallet) (psbt : Except String Psbt) (path : String)
     (file : NoWallet.FasciaFile)
     (entropy : Option UInt64) (maxFasciaSize maxBundles : Nat) : Result NoWallet.RgbInspection := do
-  let p ← psbt.mapError .invalidPsbt
+  let p ← readPsbt psbt
   let f ← NoWallet.fasciaFromFile path file maxFasciaSize
   for i in p.inputs do
     let some u := i.witnessUtxo | throw (.rgbInspection "RGB-related PSBTs require segwit")

@@ -121,7 +121,7 @@ def s1 : Wallet × SendBeginResult :=
     |>.get!
 def t1 : Txid := s1.2.psbt.txid
 def e1 : Wallet × World × OperationResult :=
-  (s1.1.sendEnd wBurnt aliceO t1).toOption.get!
+  (s1.1.sendEnd wBurnt aliceO (s1.1.signed s1.2.psbt)).toOption.get!
 def s2 : Wallet × SendBeginResult :=
   (e1.1.sendBegin e1.2.1 aliceO [(ifaId, [toR rcv2.2 20])] false 1 1 (wBurnt.now + 3600)).toOption
     |>.get!
@@ -154,9 +154,9 @@ def upgradedS : Wallet × World := opened (Wallet.new aliceS.data aliceS.keys) l
 -- ending either is refused
 def onS : Wallet × Online × Result Unit := upgradedS.1.goOnline upgradedS.2
 #guard onS.2.2 == .ok ()
-#guard ((onS.1.sendEnd upgradedS.2 onS.2.1 t2).map (·.2.2)) ==
+#guard ((onS.1.sendEnd upgradedS.2 onS.2.1 (s2.1.signed s2.2.psbt)).map (·.2.2)) ==
   .error (.cannotEndTransfer (toString t2))
-#guard ((onS.1.sendEnd upgradedS.2 onS.2.1 t1).map (·.2.2)) ==
+#guard ((onS.1.sendEnd upgradedS.2 onS.2.1 (s1.1.signed s1.2.psbt)).map (·.2.2)) ==
   .error (.cannotEndTransfer (toString t1))
 -- every transfer of the upgraded wallet is legacy, without an operation key
 #guard upgradedS.1.db.batchTransfers.all (·.isLegacy)

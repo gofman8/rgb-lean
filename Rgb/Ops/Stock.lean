@@ -270,15 +270,17 @@ def consumeBundle (s : Stock) (b : TransitionBundle) : Except StockError Stock :
     return { s with bundles := s.bundles.map fun (i, x) => (i, if i == bid then merged else x) }
 
 /-- Store a seal witness, merging it into a stored copy (`consume_witness`): the DBC proofs
-must be equal and the MPC blocks of one commitment, whose revealed leaves are joined; a stored
-SPV proof is kept, an incoming one is taken only when none is stored. -/
+must be equal and the MPC blocks of one commitment, whose revealed leaves are joined; each input
+keeps the copy with a witness, the stored one on a tie; a stored SPV proof is kept, an incoming
+one is taken only when none is stored. -/
 def consumeWitness (s : Stock) (w : SealWitness) : Except StockError Stock := do
   match s.witness? w.tx.txid with
   | none => return { s with witnesses := s.witnesses ++ [w] }
   | some old =>
     if old.dbcProof != w.dbcProof then throw (.witnessMerge .dbcMismatch)
     let mpcBlock ← (old.mpcBlock.merge w.mpcBlock).mapError (.witnessMerge ∘ .mpcMismatch)
-    let merged := { old with mpcBlock, spvProof := old.spvProof <|> w.spvProof }
+    let merged :=
+      { old with tx := old.tx.mergeReveal w.tx, mpcBlock, spvProof := old.spvProof <|> w.spvProof }
     let witnesses := s.witnesses.map fun x => if x.tx.txid == w.tx.txid then merged else x
     return { s with witnesses }
 

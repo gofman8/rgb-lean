@@ -30,7 +30,7 @@ def eveO : Online := eveOn.2.1
 first (`salt` tells the faucet outputs apart). -/
 def payTo (world : World) (s : Script) (n salt : Nat) : World :=
   let (c, o) := world.chain.fund (.other "faucet") (n + 1000).toUInt64 salt
-  { world with chain := (c.broadcast (mkTx [o] [⟨n.toUInt64, s⟩])).toOption.getD c }
+  { world with chain := (c.broadcast (c.ownerSigned (mkTx [o] [⟨n.toUInt64, s⟩]))).toOption.getD c }
 
 def zero : Balance := ⟨0, 0, 0⟩
 
@@ -121,7 +121,8 @@ def wG2 : World := payTo wG1 (scriptOf eveAddr.1) 2000 5
 /-- Eve's payment broadcast, then another transaction spending her UTXO, mined. -/
 def eveSent : Wallet × World × Txid := (eveV.sendBtc wE1 eveO payee 1000 1).toOption.get!
 def wThief : World :=
-  let thief := mkTx (((eveV.localUnspents.map (·.outpoint))).take 1) [⟨90000, .p2wpkh "thief"⟩]
+  let thief := wE1.chain.ownerSigned
+    (mkTx (((eveV.localUnspents.map (·.outpoint))).take 1) [⟨90000, .p2wpkh "thief"⟩])
   mined { wE1 with chain := (wE1.chain.broadcast thief).toOption.getD wE1.chain }
 -- until a sync her view holds her payment; after it, the confirmed conflict replaces it
 #guard eveSent.1.btcBalance.vanilla.future == 100000 - 1000 - Tx.vsizeOf 1 2 &&
@@ -142,7 +143,7 @@ def donation : Wallet × SendBeginResult :=
                          witnessData := some ⟨1000, none⟩ }
   (alice5.sendBegin world2 aliceO [(usdt, [r])] true 1 1 (world2.now + 3600)).toOption.get!
 def donated : Wallet × World × OperationResult :=
-  (donation.1.sendEnd world2 aliceO donation.2.txid).toOption.get!
+  (donation.1.sendEnd world2 aliceO (donation.1.signed donation.2.psbt)).toOption.get!
 def donationTxid : Txid := donation.2.txid
 def wDonated : World := mined donated.2.1
 /-- Each TXO: its transaction, whether it exists and whether it waits for a witness receive. -/

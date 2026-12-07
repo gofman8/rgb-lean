@@ -27,15 +27,16 @@ def sendToBob (dryRun : Bool) : Result (Wallet × SendBeginResult) :=
 
 -- the PSBT of the operation, the batch saved, the fascia in the operation's directory
 #guard begun.2 ==
-  { psbt := (opOf begun.1 begun.2.txid).tx, batchTransferIdx := savedIdx begun.1 begun.2.txid
+  { psbt := begun.1.psbtOf (opOf begun.1 begun.2.txid).tx
+    batchTransferIdx := savedIdx begun.1 begun.2.txid
     details := { fasciaPath := s!"{aliceTx begun.2.txid}/fascia", minConfirmations := 1
                  entropy := (opOf begun.1 begun.2.txid).entropy, isDonation := false } } &&
   begun.2.batchTransferIdx.isSome
 -- the fascia inspects with the entropy the details give, not with another one
-#guard (inspectAs alice5 world2.chain begun.2.psbt).isOk &&
-  (alice5.inspectFascia (.ok (Psbt.ofTx world2.chain begun.2.psbt)) begun.2.details.fasciaPath
+#guard (inspectAs alice5 world2.chain begun.2.psbt.tx).isOk &&
+  (alice5.inspectFascia (.ok begun.2.psbt) begun.2.details.fasciaPath
     (fasciaFile sendFascia) (some begun.2.details.entropy) 4096 4).isOk &&
-  !(alice5.inspectFascia (.ok (Psbt.ofTx world2.chain begun.2.psbt)) begun.2.details.fasciaPath
+  !(alice5.inspectFascia (.ok begun.2.psbt) begun.2.details.fasciaPath
     (fasciaFile sendFascia) (some (begun.2.details.entropy + 1)) 4096 4).isOk
 -- a dry run reports no batch and saves none; its PSBT is the one a saved begin gives
 #guard (sendToBob true).map (fun (w, r) =>
@@ -58,7 +59,8 @@ def sendToBob (dryRun : Bool) : Result (Wallet × SendBeginResult) :=
 /-! ## Inflations, burns, links and mints -/
 
 #guard infBegun.2 ==
-  { psbt := (opOf infBegun.1 infBegun.2.txid).tx, batchTransferIdx := some infBegunIdx
+  { psbt := infBegun.1.psbtOf (opOf infBegun.1 infBegun.2.txid).tx
+    batchTransferIdx := some infBegunIdx
     details := { fasciaPath := s!"{aliceTx infBegun.2.txid}/fascia", minConfirmations := 1
                  entropy := (opOf infBegun.1 infBegun.2.txid).entropy } }
 -- a burn without a reason, then one with a reason, given in either case and shown as lowercase hex
@@ -73,7 +75,7 @@ def sendToBob (dryRun : Bool) : Result (Wallet × SendBeginResult) :=
     == .ok true
 -- a mint is always saved; its details name the mint operation
 #guard m1.2.2 ==
-  { psbt := mintOp.tx, batchTransferIdx := mintIdx
+  { psbt := m1.1.psbtOf mintOp.tx, batchTransferIdx := mintIdx
     details := { fasciaPath := s!"{aliceTx mintOp.txid}/fascia", minConfirmations := 1
                  entropy := mintOp.entropy, opid := mintOpid } } &&
   savedIdx aliceB1 mintOp.txid == some mintIdx

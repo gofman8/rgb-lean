@@ -93,6 +93,9 @@ inductive BroadcastError where
   | minFeeNotMet (fee minFee : Nat)
   /-- The fee is above `sendrawtransaction`'s maximum ("Fee exceeds maximum configured"). -/
   | maxFeeExceeded (fee maxFee : Nat)
+  /-- The input spending `o` lacks the signature of the key of its script
+  ("mandatory-script-verify-flag-failed"). -/
+  | scriptVerifyFailed (o : Outpoint)
   deriving DecidableEq, Repr
 
 structure Chain where
@@ -174,6 +177,10 @@ def broadcast (c : Chain) (tx : Tx) : Except BroadcastError Chain := do
   if tx.totalOut > inValue then throw (.valueExceedsInputs inValue tx.totalOut)
   let minFee := c.minFeeRate * tx.vsize
   if inValue - tx.totalOut < minFee then throw (.minFeeNotMet (inValue - tx.totalOut) minFee)
+  -- the scripts last, as a node runs them after its other checks
+  for (i, k) in tx.inputs.zipIdx do
+    if !((c.output? i.prevout).any (tx.witnessSatisfies k ·.script)) then
+      throw (.scriptVerifyFailed i.prevout)
   return { c with mempool := c.mempool ++ [tx] }
 
 /-- Broadcast through a node (`sendrawtransaction`): the mempool's rules, then a fee of at most
@@ -222,6 +229,11 @@ def rollback (c : Chain) (n : Nat) : Chain :=
   (dropped ++ c.mempool).foldl (fun acc tx => if keeps acc tx then
       { acc with mempool := acc.mempool ++ [tx] } else acc)
     { c with blocks := c.blocks.take keep, mempool := [] }
+
+/-- The transaction signed on each input by the owner of the output it spends (a scenario's
+spend made outside any wallet). -/
+def ownerSigned (c : Chain) (tx : Tx) : Tx :=
+  tx.withWitness (tx.inputs.map fun i => (c.output? i.prevout).map (⟨·.script, tx.txid⟩))
 
 /-- Remove a transaction from the mempool (it was replaced or evicted). -/
 def evict (c : Chain) (t : Txid) : Chain := { c with mempool := c.mempool.filter (·.txid != t) }

@@ -76,7 +76,7 @@ def aliceBegin (w : Wallet) (world : World) (rs : List Recipient) (exp : Nat := 
 /-- The end of a send that must succeed. -/
 def aliceEnd (b : Wallet × SendBeginResult) (world : World) :
     Wallet × World × OperationResult :=
-  (b.1.sendEnd world aliceO b.2.txid).toOption.get!
+  (b.1.sendEnd world aliceO (b.1.signed b.2.psbt)).toOption.get!
 
 /-- Invoice expiration and operation expiration of the sends. -/
 def exp : Nat := world2.now + 86400
@@ -502,10 +502,12 @@ def aliceAuth : Wallet := (alice5.goOnline wAR (proxyAuthKeys := [(authEndpoint,
 def begunA (w : Wallet) : Wallet × SendBeginResult :=
   (aliceBegin w wAR [toBobP] (senderEndpoint := some authEndpoint)).toOption.get!
 -- without the key, the sender proxy refuses to register the operation
-#guard ((begunA alice5).1.sendEnd wAR aliceO (begunA alice5).2.txid).map (·.2.2)
+#guard ((begunA alice5).1.sendEnd wAR aliceO ((begunA alice5).1.signed (begunA alice5).2.psbt)).map
+    (·.2.2)
   == .error (.proxy "Missing: signature")
 -- with it, the operation is registered there
-#guard ((begunA aliceAuth).1.sendEnd wAR aliceO (begunA aliceAuth).2.txid) matches .ok _
+#guard ((begunA aliceAuth).1.sendEnd wAR aliceO
+  ((begunA aliceAuth).1.signed (begunA aliceAuth).2.psbt)) matches .ok _
 
 /-! ## A reusable invoice taking two transfers -/
 
@@ -586,7 +588,7 @@ def expired : Wallet × World × Result Bool := bobR.failTransfers (wR.setTime (
 def revoked : Wallet × World × Result Bool := aliceP.failTransfers wS aliceO (some sendIdx)
 #guard revoked.2.2 == .ok true && statusOf revoked.1 sendIdx == some .failed
 -- a failed send cannot be ended again: its revoked transaction does not come back
-#guard (revoked.1.sendEnd revoked.2.1 aliceO begunP.2.txid).map (·.2.2)
+#guard (revoked.1.sendEnd revoked.2.1 aliceO (begunP.1.signed begunP.2.psbt)).map (·.2.2)
   == .error (.cannotEndTransfer (toString begunP.2.txid))
 -- the proxy's operation holds no signed transaction
 #guard ((proxyOf revoked.2.1).operations.find? senderPk).map
@@ -779,7 +781,8 @@ def aliceGone : Refreshed := refreshed aliceP gone aliceO
     aliceO) sendIdx == some ⟨none, some indexerGone⟩
 /-- An input of Alice's send spent by another transaction, mined. -/
 def inputSpent : World :=
-  let tx := mkTx (begunP.2.psbt.inputs.map (·.prevout)) [⟨500, .p2wpkh "elsewhere"⟩]
+  let tx := gone.chain.ownerSigned
+    (mkTx (begunP.2.psbt.tx.inputs.map (·.prevout)) [⟨500, .p2wpkh "elsewhere"⟩])
   { gone with chain := ((gone.chain.broadcast tx).toOption.getD gone.chain).mine }
 -- with an input spent elsewhere she fails once a sync shows BDK the transaction spending it: a
 -- refresh syncs no outgoing transfer, and her colored fast sync does not query its scripts
@@ -817,10 +820,11 @@ def failMixGone : Wallet × World × Result Bool :=
 /-! ## Ending a send: expirations and refused posts -/
 
 -- never registered, the send cannot end after its expiration: the proxy refuses it
-#guard (begunP.1.sendEnd (wR.setTime (opExp + 1)) aliceO begunP.2.txid).map (·.2.2)
+#guard (begunP.1.sendEnd (wR.setTime (opExp + 1)) aliceO (begunP.1.signed begunP.2.psbt)).map
+    (·.2.2)
   == .error .expirationInvalid
 -- registered already, it ends again: nothing is posted, it waits for the ACK
-#guard (aliceP.sendEnd (wS.setTime (opExp + 1)) aliceO begunP.2.txid).map
+#guard (aliceP.sendEnd (wS.setTime (opExp + 1)) aliceO (begunP.1.signed begunP.2.psbt)).map
     (fun (w, _, _) => statusOf w sendIdx) == .ok (some .waitingCounterparty)
 def sndUrl : String := "http://sender.test/json-rpc"
 def sndEndpoint : String := "rpc://sender.test/json-rpc"
@@ -832,16 +836,17 @@ def endedS : Wallet × World × OperationResult := aliceEnd begunS wSnd
 def wDrained : World :=
   withServer wSnd ((proxyOf wSnd).configure fun c => { c with draining := true })
 -- the only recipient proxy drains after the begin: the end reports it
-#guard (begunS.1.sendEnd wDrained aliceO begunS.2.txid).map (·.2.2)
+#guard (begunS.1.sendEnd wDrained aliceO (begunS.1.signed begunS.2.psbt)).map (·.2.2)
   == .error .proxyDraining
 def firstEnd : Result (Wallet × OperationResult) × World :=
-  (begunS.1.sendEndStep begunS.2.txid).exec wDrained
+  (begunS.1.sendEndStep ((begunS.1.signPsbt (.ok begunS.2.psbt)).toOption.getD default)).exec
+    wDrained
 -- that end registered the operation before the refusal
 #guard (proxyOf firstEnd.2 sndUrl).operations.size == 1
 def againEnd : Result (Wallet × World × OperationResult) :=
   let s := (proxyOf firstEnd.2).configure fun c => { c with draining := false }
   let w := withServer firstEnd.2 s
-  begunS.1.sendEnd (w.setTime (opExp + 1)) aliceO begunS.2.txid
+  begunS.1.sendEnd (w.setTime (opExp + 1)) aliceO (begunS.1.signed begunS.2.psbt)
 -- ended again after its expiration, it posts nothing and waits for the ACK
 #guard (againEnd.map fun (w, _, _) => statusOf w (batchOf w begunS.2.txid))
     == .ok (some .waitingCounterparty) &&
@@ -860,7 +865,7 @@ def begunTwo : Wallet × SendBeginResult :=
 /-- The endpoints of the send's transfer after an end with the first proxy draining. -/
 def twoEndpoints : Result (List (String × Bool)) :=
   let w := withServer rTwo.2.1 ((proxyOf rTwo.2.1).configure fun c => { c with draining := true })
-  (begunTwo.1.sendEnd w aliceO begunTwo.2.txid).map fun (a, _, _) =>
+  (begunTwo.1.sendEnd w aliceO (begunTwo.1.signed begunTwo.2.psbt)).map fun (a, _, _) =>
     let t := (a.db.transfersOfBatch (batchOf a begunTwo.2.txid)).headD default
     (a.db.endpointsOf t.idx).map fun e => (e.endpoint, e.used)
 -- the second proxy takes the consignment
@@ -876,7 +881,7 @@ def squat : World :=
       signature := signMessage mallory (Proxy.Msg.postConsignment tidP h file.hash) }
   withServer wR ((proxyOf wR).postConsignmentWithPow p).toOption.get!
 -- Alice's post cannot replace it: her end fails
-#guard (begunP.1.sendEnd squat aliceO begunP.2.txid).map (·.2.2)
+#guard (begunP.1.sendEnd squat aliceO (begunP.1.signed begunP.2.psbt)).map (·.2.2)
   == .error (.proxyCannotChange "Cannot change: sender_pk, consignment_hash, file")
 -- Bob ignores a transfer whose id does not derive from its sender's key
 #guard reported (refreshed bobR squat bobO) inv1.batchTransferIdx == some ⟨none, none⟩
@@ -947,9 +952,10 @@ def hostile : World :=
   let sk : SecretKey := ⟨(opOf begunP.1 begunP.2.txid).operationSecretKey.getD ""⟩
   let c := (sentOf endedP)
   let h := (Payload.consignment c).hash
-  let td := [(tidP, Proxy.AckTransferData.make sk inv1.publicKey h begunP.2.psbt)]
+  let signed := begunP.1.signedTx begunP.2.psbt
+  let td := [(tidP, Proxy.AckTransferData.make sk inv1.publicKey h signed)]
   let prep : Proxy.AckPrepare := { transferData := td, expiresAt := exp + 1000
-                                   signedTxHash := (Payload.tx begunP.2.psbt).hash
+                                   signedTxHash := (Payload.tx signed).hash
                                    senderPk := sk.pk }
   let s := ((proxyOf wR).ackPrepare prep).toOption.get!
   let file := Blob.forRecipient .required (deriveShared sk inv1.publicKey).symKey (.consignment c)
@@ -987,7 +993,7 @@ def rCarol : Wallet × World × ReceiveData := bobReceive bob1 wCarol 100
 def carolEnds (se : String) : Wallet × SendBeginResult × World :=
   let b := (SafeHeightScenario.carolSettled.sendBegin rCarol.2.1 SafeHeightScenario.carolO
     [(usdt, [toProxy rCarol.2.2 100])] false 1 1 opExp (some se)).toOption.get!
-  let e := (b.1.sendEnd rCarol.2.1 SafeHeightScenario.carolO b.2.txid).toOption.get!
+  let e := (b.1.sendEnd rCarol.2.1 SafeHeightScenario.carolO (b.1.signed b.2.psbt)).toOption.get!
   (e.1, b.2, e.2.1)
 def carolC : Wallet × SendBeginResult × World := carolEnds endpoint
 def bobC : Refreshed := refreshed rCarol.1 carolC.2.2 bobO

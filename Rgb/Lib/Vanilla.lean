@@ -6,11 +6,11 @@ import Rgb.Lib.Signing
 
 `create_utxos` moves bitcoin from the vanilla keychain to new colored outputs
 that can hold allocations; `send_btc` pays from the vanilla keychain only;
-`drain_to` sweeps everything. Each has a `_begin` that builds the unsigned
-transaction (and reserves its inputs unless it is a dry run), an `_end` that
-broadcasts the signed one, and an all-in-one call that runs a dry-run begin and the end. A
-payment selects its inputs as BDK's default coin selection does: branch and bound, then a
-single draw. The PSBT of a begin and an end is its unsigned transaction.
+`drain_to` sweeps everything. Each has a `_begin` that builds the PSBT of the unsigned
+transaction (and reserves its inputs unless it is a dry run), an `_end` that takes the signed
+PSBT and broadcasts its transaction, and an all-in-one call that runs a dry-run begin, signs and
+runs the end. A payment selects its inputs as BDK's default coin selection does: branch and
+bound, then a single draw.
 
 Fees use the model's fixed size formula (`Tx.vsizeOf`). Dust limits are those of the output
 type; an external address (`Script.other`) gets the P2WPKH limit, as the model keeps no address
@@ -159,11 +159,11 @@ def buildTx (inputs : List (Outpoint × Nat)) (outputs : List TxOut) (change : S
 def vanillaChange (w : Wallet) : Script × Wallet := w.vanillaAddress
 
 /-- `create_utxos_begin`: online and the fee rate, then a vanilla fast sync unless skipped, how many
-colored outputs to make and the unsigned transaction spending BDK's selectable vanilla outputs;
-unless a dry run, its inputs are reserved and a backup becomes required. -/
+colored outputs to make and the PSBT of the unsigned transaction spending BDK's selectable vanilla
+outputs; unless a dry run, its inputs are reserved and a backup becomes required. -/
 def createUtxosBegin (w : Wallet) (world : World) (o : Online) (upTo : Bool)
     (num : Option Nat := none) (size : Option Nat := none) (feeRate : Nat)
-    (dryRun : Bool := false) (skipSync : Bool := false) : Result (Wallet × Tx) := do
+    (dryRun : Bool := false) (skipSync : Bool := false) : Result (Wallet × Psbt) := do
   w.checkOnline o
   checkFeeRate feeRate
   let w ← if skipSync then pure w else w.fastSyncVanilla world
@@ -198,7 +198,7 @@ def createUtxosBegin (w : Wallet) (world : World) (o : Online) (upTo : Bool)
   if !dryRun then
     w := { w with db := ← w.db.reserveVanilla tx .createUtxos }
     w := w.updateBackupInfo world.now
-  return (w, tx)
+  return (w, w.psbtOf tx)
 
 /-- `check_vanilla_end`: the transaction of an RGB operation (it has a transfer directory) or of a
 vanilla row of another type is refused. -/
@@ -207,24 +207,37 @@ def checkVanillaEnd (w : Wallet) (txid : Txid) (type : WalletTransactionType) : 
   if let some wt := w.db.walletTransactions.find? (·.txid == txid) then
     if wt.type != type then throw (.wrongOperation (toString txid))
 
-/-- End a vanilla operation (`create_utxos_end`, `send_btc_end`, `drain_to_end`): online,
-`checkVanillaEnd`, finalize its row, register the wallet's colored outputs, broadcast
-(`broadcastOn`) and apply the transaction (`afterBroadcast`); a backup becomes required.
-Finalizing cannot fail, so the order rgb-lib gives each end leaves the same result. Returns the
-colored outputs BDK lists for the transaction. -/
-def vanillaEnd (w : Wallet) (world : World) (o : Online) (tx : Tx)
-    (type : WalletTransactionType) : Result (Wallet × World × Nat) := do
-  w.checkOnline o
-  let txid := tx.txid
+/-- End a vanilla operation with its signed PSBT (`create_utxos_end_impl`, `send_btc_end_impl`,
+`drain_to_end_impl`): `checkVanillaEnd`, finalize its row, register the wallet's colored
+outputs, extract the signed transaction (`broadcast_psbt`), broadcast it (`broadcastOn`) and
+apply it (`afterBroadcast`); a backup becomes required. Finalizing and registering cannot fail,
+so the order rgb-lib gives each end leaves the same result. Returns the colored outputs BDK
+lists for the transaction. -/
+def vanillaEndImpl (w : Wallet) (world : World) (p : Psbt) (type : WalletTransactionType) :
+    Result (Wallet × World × Nat) := do
+  let txid := p.tx.txid
   w.checkVanillaEnd txid type
   let mut db := w.db.finalizeVanilla txid type
-  let colored := tx.outputs.zipIdx.filter fun (o, _) => w.isColored o.script
+  let colored := p.tx.outputs.zipIdx.filter fun (o, _) => w.isColored o.script
   for (o, i) in colored do
-    db := (db.setTxo (tx.outpoint i) o.value.toNat (exists_ := false)).2
+    db := (db.setTxo (p.tx.outpoint i) o.value.toNat (exists_ := false)).2
+  let tx ← extractSigned p
   let chain ← w.broadcastOn world tx
   let w := { w with db }.afterBroadcast tx world.now
   let made := w.localUnspents.filter fun u => u.outpoint.txid == txid && u.keychain == .external
   return (w.updateBackupInfo world.now, { world with chain }, made.length)
+
+/-- An end as an API call (`create_utxos_end`, `send_btc_end`, `drain_to_end`): online, the PSBT
+read (`readPsbt`), then `vanillaEndImpl`. -/
+def vanillaEnd (w : Wallet) (world : World) (o : Online) (psbt : Except String Psbt)
+    (type : WalletTransactionType) : Result (Wallet × World × Nat) := do
+  w.checkOnline o
+  w.vanillaEndImpl world (← readPsbt psbt) type
+
+/-- The signing of an all-in-one call (`sign_psbt_impl` with no options): BDK's error is
+internal. -/
+def signAll (w : Wallet) (p : Psbt) : Result Psbt :=
+  (w.signPsbtImpl p {}).mapError (.internal s!"Error from bdk signing: {·}")
 
 /-- Vanilla transactions begun and not ended: they still reserve their inputs
 (`list_pending_vanilla_txs`). -/
@@ -243,17 +256,17 @@ def abortPendingVanillaTx (w : Wallet) (txid : Txid) (now : Nat) : Result Wallet
   return w.updateBackupInfo now
 
 /-- `create_utxos_end`: the colored outputs made. -/
-def createUtxosEnd (w : Wallet) (world : World) (o : Online) (tx : Tx) :
-    Result (Wallet × World × Nat) := w.vanillaEnd world o tx .createUtxos
+def createUtxosEnd (w : Wallet) (world : World) (o : Online) (psbt : Except String Psbt) :
+    Result (Wallet × World × Nat) := w.vanillaEnd world o psbt .createUtxos
 
-/-- `create_utxos`: begin, sign, end. A watch-only wallet cannot sign. -/
+/-- `create_utxos`: a wallet that can sign, online; a dry-run begin, signed, then the end. -/
 def createUtxos (w : Wallet) (world : World) (o : Online) (upTo : Bool) (num : Option Nat := none)
     (size : Option Nat := none) (feeRate : Nat := 1) (skipSync : Bool := false) :
     Result (Wallet × World × Nat) := do
   if w.keys.watchOnly then throw .watchOnly
   w.checkOnline o
-  let (w, tx) ← w.createUtxosBegin world o upTo num size feeRate (dryRun := true) skipSync
-  w.vanillaEnd world o tx .createUtxos
+  let (w, p) ← w.createUtxosBegin world o upTo num size feeRate (dryRun := true) skipSync
+  w.vanillaEndImpl world (← w.signAll p) .createUtxos
 
 /-- `send_btc_begin_impl`: the fee rate, a vanilla fast sync unless skipped, the address (one of the
 wallet's network), a recipient at its dust limit or above, then BDK's coin selection over the
@@ -277,27 +290,30 @@ def sendBtcBeginImpl (w : Wallet) (world : World) (address : String) (amount fee
   return ({ w with db := ← w.db.reserveVanilla tx .sendBtc }, tx)
 
 /-- `send_btc_begin`: online, then `sendBtcBeginImpl`; a backup becomes required unless a dry
-run. -/
+run. Gives the PSBT. -/
 def sendBtcBegin (w : Wallet) (world : World) (o : Online) (address : String)
     (amount feeRate : Nat) (dryRun : Bool := false) (skipSync : Bool := false) :
-    Result (Wallet × Tx) := do
+    Result (Wallet × Psbt) := do
   w.checkOnline o
   let (w, tx) ← w.sendBtcBeginImpl world address amount feeRate dryRun skipSync
-  return (if dryRun then w else w.updateBackupInfo world.now, tx)
+  return (if dryRun then w else w.updateBackupInfo world.now, w.psbtOf tx)
 
 /-- `send_btc_end`: the TXID. -/
-def sendBtcEnd (w : Wallet) (world : World) (o : Online) (tx : Tx) :
+def sendBtcEnd (w : Wallet) (world : World) (o : Online) (psbt : Except String Psbt) :
     Result (Wallet × World × Txid) := do
-  let (w, world, _) ← w.vanillaEnd world o tx .sendBtc
-  return (w, world, tx.txid)
+  w.checkOnline o
+  let p ← readPsbt psbt
+  let (w, world, _) ← w.vanillaEndImpl world p .sendBtc
+  return (w, world, p.tx.txid)
 
-/-- `send_btc`: a wallet that can sign, online; a dry-run begin, then the end. -/
+/-- `send_btc`: a wallet that can sign, online; a dry-run begin, signed, then the end. -/
 def sendBtc (w : Wallet) (world : World) (o : Online) (address : String) (amount feeRate : Nat)
     (skipSync : Bool := false) : Result (Wallet × World × Txid) := do
   if w.keys.watchOnly then throw .watchOnly
   w.checkOnline o
   let (w, tx) ← w.sendBtcBeginImpl world address amount feeRate (dryRun := true) skipSync
-  w.sendBtcEnd world o tx
+  let (w, world, _) ← w.vanillaEndImpl world (← w.signAll (w.psbtOf tx)) .sendBtc
+  return (w, world, tx.txid)
 
 /-- `drain_to_begin_impl`: the fee rate, a colored then a vanilla fast sync, the address (one of the
 wallet's network), then a sweep of every mature UTXO BDK lists to it, reserved ones too; colored
@@ -322,26 +338,29 @@ def drainToBeginImpl (w : Wallet) (world : World) (address : String) (feeRate : 
   return ({ w with db := ← w.db.reserveVanilla tx .drain }, tx)
 
 /-- `drain_to_begin`: online, then `drainToBeginImpl`; a backup becomes required unless a dry
-run. -/
+run. Gives the PSBT. -/
 def drainToBegin (w : Wallet) (world : World) (o : Online) (address : String) (feeRate : Nat)
-    (dryRun : Bool := false) : Result (Wallet × Tx) := do
+    (dryRun : Bool := false) : Result (Wallet × Psbt) := do
   w.checkOnline o
   let (w, tx) ← w.drainToBeginImpl world address feeRate dryRun
-  return (if dryRun then w else w.updateBackupInfo world.now, tx)
+  return (if dryRun then w else w.updateBackupInfo world.now, w.psbtOf tx)
 
 /-- `drain_to_end`: the TXID. -/
-def drainToEnd (w : Wallet) (world : World) (o : Online) (tx : Tx) :
+def drainToEnd (w : Wallet) (world : World) (o : Online) (psbt : Except String Psbt) :
     Result (Wallet × World × Txid) := do
-  let (w, world, _) ← w.vanillaEnd world o tx .drain
-  return (w, world, tx.txid)
+  w.checkOnline o
+  let p ← readPsbt psbt
+  let (w, world, _) ← w.vanillaEndImpl world p .drain
+  return (w, world, p.tx.txid)
 
-/-- `drain_to`: a wallet that can sign, online; a dry-run begin, then the end. -/
+/-- `drain_to`: a wallet that can sign, online; a dry-run begin, signed, then the end. -/
 def drainTo (w : Wallet) (world : World) (o : Online) (address : String) (feeRate : Nat) :
     Result (Wallet × World × Txid) := do
   if w.keys.watchOnly then throw .watchOnly
   w.checkOnline o
   let (w, tx) ← w.drainToBeginImpl world address feeRate (dryRun := true)
-  w.drainToEnd world o tx
+  let (w, world, _) ← w.vanillaEndImpl world (← w.signAll (w.psbtOf tx)) .drain
+  return (w, world, tx.txid)
 
 end Wallet
 

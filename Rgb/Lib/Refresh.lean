@@ -59,11 +59,6 @@ namespace Wallet
 
 open ProxyCrypto
 
-/-- Confirmations of a transaction; none when the chain does not know it. -/
-def confirmationsOf (c : Chain) (t : Txid) : Option Nat :=
-  match c.witnessOrd t with
-  | .archived => none
-  | _ => some (c.confirmations t)
 
 /-- Fail a batch (`fail_batch_transfer`): drop its reservations; the outputs of an incoming
 batch's witness receives stop waiting for it, by outpoint or by the script BDK's graph shows them
@@ -626,9 +621,8 @@ def takenSlots (w : Wallet) (o : Outpoint) (assetId : String) (ti ati : Nat) : T
 (`process_received_consignment`); `file` is the received file, which must be a consignment.
 A blind receive's UTXO must be in the wallet, existing or of a transaction not dropped (it was
 not replaced before confirming). Through a proxy a witness payment must carry the derived
-blinding. A paying witness already on
-chain counts as a donation (the model's transactions carry no signatures). The received
-assignment must be of the type the invoice requests, unless any, with an amount the receive
+blinding. A paying witness signed on every input is a donation (`donation_signed_tx`). The
+received assignment must be of the type the invoice requests, unless any, with an amount the receive
 amount policy accepts: a mint is checked as `exact`, a donation is not checked. A mint paying the
 receiver is refused unless the wallet accepts mints, it came through a proxy, and the receiver
 gets the whole amount of its claim; claims are then resolved (`resolveReceivedClaims`). After
@@ -692,12 +686,14 @@ def processReceived (w : Wallet) (b : DbBatchTransfer) (file : Payload) (mode : 
   if payments.length != 1 then return ← refuse false
   let (txid, vout, receiving) := payments.headD default
   if receiving.length != 1 then return ← refuse false
+  -- the paying witness is taken from the consignment
+  let payingTx := (c.bundles.find? (·.witnessId == txid)).map (·.tx)
   let payingOpid := payingMintOpid schema c txid receiving
   -- the type the invoice requests, unless any, and an amount the policy accepts: a mint's is
   -- checked as exact, as the lock matches the amount minted; a donation's is not checked
   let policy : Option ReceiveAmountPolicy :=
     if payingOpid.isSome then some .exact
-    else if (confirmationsOf world.chain txid).isSome then none
+    else if payingTx.any Tx.fullySigned then none
     else some (tr.receiveAmountPolicy.getD .whatever)
   if let (some p, some req) := (policy, tr.requestedAssignment.filter (· != .any)) then
     if !(receiving.head?.any fun (o, st) => receivedMatchesRequested req p (assignmentOf o st)) then
@@ -723,8 +719,6 @@ def processReceived (w : Wallet) (b : DbBatchTransfer) (file : Payload) (mode : 
   if taken.assetAmount + received > Bound.u64 then return ← refuse false
   if receiving.any (fun (o, st) => assignmentOf o st == .mintRight) && taken.mintRights > 0 then
     return ← refuse false
-  -- the paying witness is taken from the consignment
-  let payingTx := (c.bundles.find? (·.witnessId == txid)).map (·.tx)
   let r := NoWallet.offchainResolver c (some txid) (ix.chain.resolver w.chainNet)
   let mut p := p
   let mut receivedMint : Option Evm.ReceivedMint := none
@@ -783,8 +777,7 @@ def processReceived (w : Wallet) (b : DbBatchTransfer) (file : Payload) (mode : 
     | _ => false
   if unsafeOthers then
     return (w.setStatus bi .waitingSafeHeight now, some .waitingSafeHeight)
-  let donation := if (confirmationsOf world.chain txid).isSome then payingTx else none
-  w.ackConsignment b tr mode donation (mint := payingClaim.isSome)
+  w.ackConsignment b tr mode (payingTx.filter Tx.fullySigned) (mint := payingClaim.isSome)
 
 /-- Hand over a consignment received out of band (`provide_out_of_band_consignment`):
 every pending out-of-band receive it pays is processed with the media files given, reported as
@@ -920,7 +913,7 @@ def waitSafeHeight (w : Wallet) (b : DbBatchTransfer) : Net (Wallet × Option Tr
       | _ => true
     if notSafe then return (w, none)
   let payingTx := (rc.consignment.bundles.find? (·.witnessId == txid)).map (·.tx)
-  let donation := if (confirmationsOf world.chain txid).isSome then payingTx else none
+  let donation := payingTx.filter Tx.fullySigned
   let mode ← if (w.db.endpointsOf tr.idx).isEmpty then pure (ReceiveMode.outOfBand []) else do
     let some e := (w.db.recipientProxiesOf tr.idx).find? (·.used)
       | throw (.internal "there should be 1 used transport endpoint")

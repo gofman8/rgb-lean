@@ -127,7 +127,8 @@ def indexersOn (c : Chain) (n : ChainNet := .bitcoinRegtest) : IndexerNet :=
   ⟨[(defaultIndexerUrl, .electrs n)], c⟩
 
 /-- The witness mined at height 3, then two more blocks: tip 5, three confirmations. -/
-def minedChain : Chain := (((chain0.broadcast niaW.tx).toOption.getD chain0).mine).mineN 2
+def minedChain : Chain :=
+  (((chain0.broadcast (chain0.ownerSigned niaW.tx)).toOption.getD chain0).mine).mineN 2
 
 def validateMined (minConf : Option Nat) :=
   validateConsignment "nia.rgb" niaFile (indexersOn minedChain) defaultIndexer noNet noWeb []
