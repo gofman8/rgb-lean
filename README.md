@@ -166,7 +166,8 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
   error, the crate's malformed texts; V0 consignments converted with and without a resolver.
 - `Wallet`, `Transfer`, `Operations2`: two rgb-lib wallets: setup, issuance,
   blind and witness receives, sends, donations, out-of-band exchange, refresh,
-  settlement, balances, inflate, burn, link, their begin and end and their
+  settlement, balances, inflate, burn, link (parent and child holding each other's contract
+  id), their begin and end and their
   listing, failing and deleting transfers; input selection shared by the assets
   of a send, the state it moves along, change slots, UTXOs reserved by another
   operation; unspents (with their derivation indexes), transfers and assets as the listings show them; vanilla
@@ -312,7 +313,8 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
   witnesses: signing returns the unsigned transaction, and finalizing never
   refuses one, where BDK refuses an input it cannot satisfy.
 - Ids in invoices and recipient ids use the wallets' symbolic text: a contract id
-  as its asset id text, a concealed seal or witness output as hex of its symbolic
+  as its asset id text (a linked contract id is read as the contract of that text the wallet
+  knows, else as an id holding the text), a concealed seal or witness output as hex of its symbolic
   data with an optional `utxob:`/`wvout:` prefix (as Baid64), rgb-lib's schemas by their
   Baid64 ids. A schema id rgb-lib does not know is refused as no schema id
   (`invalidSchemaId`), where rgb-lib refuses it as unknown (`unknownRgbSchema`). An external

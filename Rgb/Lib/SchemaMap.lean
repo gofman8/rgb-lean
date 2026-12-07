@@ -30,9 +30,15 @@ end AssetSchema
 that text, so the id holds the text. -/
 def assetIdContract (assetId : String) : ContractId := ⟨Digest.of "asset-id" [assetId]⟩
 
-/-- A linked contract as the wallet commits it: the contract id of the asset id's text. -/
-def linkedContractValue (assetId : String) : StrictValue :=
-  .contractId (assetIdContract assetId).d
+/-- `ContractId::from_str` of an asset id: the id of the contract among `known` with that text,
+else a contract id holding the text. -/
+def contractIdOfAssetId (known : List ContractId) (assetId : String) : ContractId :=
+  (known.find? (toString · == assetId)).getD (assetIdContract assetId)
+
+/-- A linked contract as the wallet commits it: the contract id of the asset id, among the
+contracts `known` to the wallet. -/
+def linkedContractValue (assetId : String) (known : List ContractId := []) : StrictValue :=
+  .contractId (contractIdOfAssetId known assetId).d
 
 /-- The asset id of a linked contract value: the text it holds, or a contract id's text. -/
 def linkedContractText (d : Digest) : String :=

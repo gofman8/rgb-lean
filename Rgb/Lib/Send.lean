@@ -577,7 +577,7 @@ def colorOperation (w : Wallet) (now : Nat) (tx : Tx) (btcChange : Option Nat)
       | .link linkedTo =>
         { base with
           globals := OrdMap.ofList
-            [(Schemas.gsLinkedToContract, [⟨linkedContractValue linkedTo⟩])] }
+            [(Schemas.gsLinkedToContract, [⟨linkedContractValue linkedTo w.knownContracts⟩])] }
       | .mint beforeBlock =>
         { base with
           globals := OrdMap.ofList [(Schemas.gsIssuedSupply, amountOf paidTotal)]

@@ -245,7 +245,7 @@ def issueAssetIfa (w : Wallet) (now : Nat) (ticker name : String) (precision : N
        , (Schemas.gsMaxSupply, [⟨.amount (issued + infl).toUInt64⟩]) ] ++
        (rejectListUrl.map fun u => (Schemas.gsRejectListUrl, [⟨.rejectListUrl ⟨u⟩⟩])).toList ++
        (linkedFrom.map fun l =>
-         (Schemas.gsLinkedFromContract, [⟨linkedContractValue l⟩])).toList)
+         (Schemas.gsLinkedFromContract, [⟨linkedContractValue l w.knownContracts⟩])).toList)
     assignments := OrdMap.ofList
       ((if amounts.isEmpty then [] else [(Schemas.osAsset, .fungible
           ((assetU.zip amounts).zipIdx.map fun ((t, a), i) => (issueSeal now i t, ⟨a.toUInt64⟩)))]) ++
@@ -292,7 +292,7 @@ def issueAssetBfa (w : Wallet) (now : Nat) (ticker name : String) (precision : N
        , (Schemas.gsBridgeLocation, [⟨.bridgeLocation (.evm bridge)⟩]) ] ++
        (rl.map fun a => (Schemas.gsRejectList, [⟨.rejectListLocation (.evm ⟨chainId.toUInt64, a⟩)⟩])).toList ++
        (linkedFrom.map fun l =>
-         (Schemas.gsLinkedFromContract, [⟨linkedContractValue l⟩])).toList)
+         (Schemas.gsLinkedFromContract, [⟨linkedContractValue l w.knownContracts⟩])).toList)
     assignments := OrdMap.ofList
       ([(Schemas.osMint, .declarative (mintU.zipIdx.map fun (t, i) => issueSeal now i t))] ++
        (if linkRight then [(Schemas.osLink, .declarative (linkU.zipIdx.map fun (t, i) => issueSeal now (200 + i) t))]

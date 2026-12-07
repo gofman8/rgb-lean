@@ -287,6 +287,9 @@ database changes of an operation roll back. -/
 def keepBdk (w other : Wallet) : Wallet :=
   { w with bdk := other.bdk, coloredNext := other.coloredNext, vanillaNext := other.vanillaNext }
 
+/-- The contracts of the wallet's stash. -/
+def knownContracts (w : Wallet) : List ContractId := w.stock.geneses.map (·.contractId)
+
 /-- A script of either keychain of the wallet (BDK's `is_mine`). -/
 def isMine (w : Wallet) (s : Script) : Bool := (w.ownerOf s).isSome
 

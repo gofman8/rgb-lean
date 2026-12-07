@@ -132,6 +132,22 @@ def linkSettled : Wallet := (linked.1.refresh w3 o).toOption.get!.1
 #guard (linkSettled.link w3 o inf kid).map (·.2.2) == .error (.insufficientAssignments inf {})
 -- once the link settles, its spent link right is not listed
 #guard !listsLinkRight linkSettled
+/-- The contract id of asset `id` in `w`'s stash. -/
+def cidOf (w : Wallet) (id : String) : ContractId := (w.contractIdOf? id).getD default
+/-- The one contract id the global of type `ty` of asset `id` holds in `w`'s stash. -/
+def linkOf (w : Wallet) (id : String) (ty : GlobalStateType) : Option ContractId :=
+  match w.stock.globalValues (cidOf w id) ty with
+  | [⟨.contractId d⟩] => some ⟨d⟩
+  | _ => none
+-- the child's genesis and the link hold each other's contract id: they link as parent and
+-- child (`validate_contracts_link`), and not the other way round
+#guard linkOf linkSettled kid Schemas.gsLinkedFromContract == some (cidOf linkSettled inf)
+#guard validateContractsLink (linkOf linkSettled inf Schemas.gsLinkedToContract)
+  (linkOf linkSettled kid Schemas.gsLinkedFromContract) (cidOf linkSettled inf)
+  (cidOf linkSettled kid) == .ok ()
+#guard validateContractsLink (linkOf linkSettled kid Schemas.gsLinkedToContract)
+  (linkOf linkSettled inf Schemas.gsLinkedFromContract) (cidOf linkSettled kid)
+  (cidOf linkSettled inf) == .error .noValue
 
 /-! ## Begin and end -/
 
@@ -188,6 +204,14 @@ def linkDryEnded : Result (Wallet × World × OperationResult) :=
         == hashesOf (keptOf w linkDry.2.txid),
       validOn (keptOf w linkDry.2.txid) { world with chain := world.chain.mine }))
   == .ok (some .waitingConfirmations, some "rgb:other", true, [true])
+-- a contract the wallet does not know is linked by a contract id holding its text, which the
+-- child does not link from
+#guard linkDryEnded.map (fun (w, _) => linkOf w inf Schemas.gsLinkedToContract)
+  == .ok (some (assetIdContract "rgb:other"))
+#guard linkDryEnded.map (fun (w, _) =>
+    validateContractsLink (linkOf w inf Schemas.gsLinkedToContract)
+      (linkOf linkSettled kid Schemas.gsLinkedFromContract) (cidOf w inf) (cidOf linkSettled kid))
+  == .ok (.error .valueMismatch)
 -- an inflation's rows carry no consignment hash: it has no consignment
 #guard (inflated.1.db.transfersOfBatch (batchOf inflated.1 inflated.2.2.txid)).map
   (·.consignmentHash) == [none]
