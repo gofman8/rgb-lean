@@ -5,16 +5,20 @@ import Rgb.Examples.Mint
 
 Alice issues an IFA asset of 30 and 100 with an inflation right of 50, its reject list at
 `rlUrl`. A burn, an inflation and a send leave out the inputs the list rejects and select inputs
-again for what they need and the rejected state, failing when the rest does not cover it. Bob
-refuses a transfer paying him state whose history the list rejects, unless an allowed opout
-shields it. Then a BFA mint: a receiver checking a mint refuses it when the list rejects what it
-pays, but a mint it checked before is accepted whatever the list says later.
+again for what they need and the rejected state, failing when the rest does not cover it; each
+attempt takes a change address of its own. rgb-lib's burn, inflation and link scenarios run on
+assets of their own. Bob refuses a transfer paying him state whose history the list rejects,
+unless an allowed opout shields it; through a proxy he NACKs it and Alice's send fails. A list he
+cannot read fails his refresh of the transfer, which waits. Once he holds a transfer, his sends
+follow the list on its history. Then a BFA mint: a receiver checking a mint refuses it when the
+list rejects what it pays, but a mint whose lock may have been made is accepted whatever the
+list says; a minter leaves rejected mint rights out; a list on a chain without an RPC URL.
 -/
 
 namespace Rgb.Examples.RejectListWalletScenario
 
-open Rgb Rgb.Lib Rgb.Lib.Evm Rgb.Examples.WalletScenario Rgb.Examples.TransferScenario
-  Rgb.Examples.ProxyTransferScenario Rgb.Examples.MintScenario
+open Rgb Rgb.Lib Rgb.Lib.Evm Rgb.Lib.ProxyCrypto Rgb.Examples.WalletScenario
+  Rgb.Examples.TransferScenario Rgb.Examples.ProxyTransferScenario Rgb.Examples.MintScenario
 
 def rlUrl : String := "https://rl.test/rj"
 def rlUtxos : Wallet × World × Nat := (alice5.createUtxos world2 aliceO false).toOption.get!
@@ -61,6 +65,63 @@ def burn20 : Result (Wallet × PendingOp) := aliceRl.burnBegin (wr (toString o30
   == .error (.rejectListService s!"error sending request for url ({rlUrl})")
 #guard spentOf (aliceRl.burnBegin (wr "" |>.withRejectList rlUrl "" 404) aliceO rj 20)
   == .error (.rejectListService "reject list request failed: HTTP 404 Not Found")
+-- each attempt builds its transaction with a new change address
+#guard (aliceRl.burnBegin (wr "") aliceO rj 20).map (·.1.coloredNext)
+    == .ok (aliceRl.coloredNext + 1) &&
+  burn20.map (·.1.coloredNext) == .ok (aliceRl.coloredNext + 2)
+
+/-! ## rgb-lib's burn and inflation amounts -/
+
+def rkUrl : String := "https://rl.test/rk"
+/-- An asset of 60 and 40 with inflation rights of 60 and 40, its list at `rkUrl`. -/
+def rkIssued : Wallet × DbAsset :=
+  (rlUtxos.1.issueAssetIfa rlW0.now "RK" "Kept" 0 [60, 40] [60, 40]
+    (rejectListUrl := some rkUrl)).toOption.get!
+def rk : String := rkIssued.2.id
+def aliceRk : Wallet := rkIssued.1
+/-- The opout holding an amount of assignment type `ty` in a wallet's stash. -/
+def amountOpout (w : Wallet) (ty : AssignmentType) (n : UInt64) : Opout :=
+  ((w.stock.allocs.find? fun a => a.opout.ty == ty && a.state == .amount n).map (·.opout)).getD
+    default
+/-- The world with both 60s rejected. -/
+def wk : World := rlW0.withRejectList rkUrl
+  s!"{amountOpout aliceRk Schemas.osAsset 60}\n{amountOpout aliceRk Schemas.osInflation 60}"
+/-- What an operation spends, moves along and keeps as change. -/
+def moves (r : Result (Wallet × PendingOp)) :
+    Result (List Assignment × List Assignment × List Assignment) :=
+  r.map fun (_, op) => (op.spent.map (·.2.2), op.extra.map (·.2.2.1), op.changes.map (·.2.1))
+
+-- a burn or an inflation only the rejected 60s could cover fails
+#guard spentOf (aliceRk.burnBegin wk aliceO rk 41)
+  == .error (.insufficientAssignments rk (fungible 100))
+#guard spentOf (aliceRk.inflateBegin wk aliceO rk [41])
+  == .error (.insufficientAssignments rk { inflation := 100 })
+-- one the 40s cover spends them, leaving the 60s out
+#guard moves (aliceRk.burnBegin wk aliceO rk 30) == .ok ([.fungible 40], [], [.fungible 10])
+#guard moves (aliceRk.inflateBegin wk aliceO rk [30])
+  == .ok ([.inflationRight 40], [], [.inflationRight 10])
+
+/-! ## Link -/
+
+def lkUrl : String := "https://rl.test/lk"
+/-- An asset with a link right, its list at `lkUrl`, and a contract issued linked from it. -/
+def lkIssued : Wallet × DbAsset :=
+  (rlUtxos.1.issueAssetIfa rlW0.now "LK" "Linkable" 0 [10] [] (rejectListUrl := some lkUrl)
+    (linkRight := true)).toOption.get!
+def lk : String := lkIssued.2.id
+def ltIssued : Wallet × DbAsset :=
+  (lkIssued.1.issueAssetIfa rlW0.now "LT" "Linked" 0 [5] [] (linkedFrom := some lk)).toOption.get!
+def oLink : Opout :=
+  ((ltIssued.1.stock.allocs.find? (·.opout.ty == Schemas.osLink)).map (·.opout)).getD default
+/-- Alice links `lk` to the other contract with the list serving `body`. -/
+def linkWith (body : String) : Result (Wallet × World × OperationResult) :=
+  ltIssued.1.link (rlW0.withRejectList lkUrl body) aliceO lk ltIssued.2.id
+
+-- the link right rejected: selected again, it is left out and nothing covers it
+#guard (linkWith (toString oLink)).map (·.2.2) == .error (.insufficientAssignments lk {})
+-- allowed by a later entry, it is spent and the asset records its link
+#guard (linkWith s!"{oLink}\n!{oLink}").map (fun r => (r.1.db.asset? lk).bind (·.linkedToContract))
+  == .ok (some ltIssued.2.id)
 
 /-! ## Send -/
 
@@ -86,7 +147,8 @@ def rlEnded : Wallet × World × List (String × Consignment) :=
 def rlCons : Consignment := (rlEnded.2.2.headD default).2
 /-- The opout paying Bob: the first output of the transition spending the 100. -/
 def paid : Opout := ((rlCons.bundles.flatMap (·.bundle.knownTransitions)).find?
-  (·.transition.inputs.toList.contains o100)).map (⟨·.opid, Schemas.osAsset, 0⟩) |>.getD default
+  (·.transition.inputs.toList.contains o100)).map (⟨·.opid, Schemas.osAsset, 0⟩)
+  |>.getD default
 /-- Bob's out-of-band receive with the list serving `body`: the status of his receive. -/
 def bobGets (body : String) : Result (List (Option TransferStatus)) :=
   (bobRl.1.provideOutOfBandConsignment (rlEnded.2.1.withRejectList rlUrl body) bobO rlCons).map
@@ -116,6 +178,79 @@ def rlDag : Option (List Rgb.DagNode) :=
   == .error (.consignmentRejected [toString paid])
 #guard bobRl.1.checkReceivedRejectList (wr (toString o100)) .ifa rlCons none [paid]
   == .error (.internal "no operations DAG to check against the reject list")
+-- the list is read before the DAG is looked for
+#guard bobRl.1.checkReceivedRejectList rlW0 .ifa rlCons none [paid]
+  == .error (.rejectListService s!"error sending request for url ({rlUrl})")
+-- an opout the list decides on is not looked for in the DAG; any other one is
+#guard NoWallet.rejectedOrigins [] { reject := [paid] } [paid] == .ok [paid] &&
+  NoWallet.rejectedOrigins [] { allow := [paid] } [paid] == .ok []
+#guard NoWallet.rejectedOrigins [] {} [paid] == .error (.internal "opout not found in DAG")
+
+/-! ## Through a proxy -/
+
+/-- Bob's invoice for 20 on the proxy at `url`, the list serving nothing. -/
+def rpRl : Wallet × World × ReceiveData :=
+  bobReceive bob1 ((wr "").withProxy (Proxy.Server.init url rlW0.now)) 20
+def rpIdx : Nat := rpRl.2.2.batchTransferIdx
+def begunRp : Wallet × PendingOp :=
+  (aliceRl.sendBegin rpRl.2.1 aliceO [(rj, [toProxy rpRl.2.2 20])] false 1 1 opExp
+    (some endpoint)).toOption.get!
+def endedRp : Wallet × World × List (String × Consignment) :=
+  (begunRp.1.sendEnd rpRl.2.1 aliceO begunRp.2.txid).toOption.get!
+def sendRpIdx : Nat := batchOf endedRp.1 begunRp.2.txid
+/-- The opout paying Bob, of the transition spending the 30, and Alice's change beside it. -/
+def paidP : Opout :=
+  (((endedRp.2.2.headD default).2.bundles.flatMap (·.bundle.knownTransitions)).find?
+    (·.transition.inputs.toList.contains o30)).map (⟨·.opid, Schemas.osAsset, 0⟩)
+    |>.getD default
+def changeP : Opout := { paidP with no := 1 }
+/-- Bob's refresh with the list serving `body`. -/
+def bobP (body : String) : Refreshed :=
+  refreshed rpRl.1 (endedRp.2.1.withRejectList rlUrl body) bobO
+def tidRp : String := transferId (invoiceId rpRl.2.2.recipientId rpRl.2.2.publicKey)
+  (SecretKey.pk ⟨begunRp.2.operationSecretKey.getD ""⟩)
+def nackedRp : Refreshed := bobP (toString paidP)
+
+-- with nothing rejected the send spends the 30
+#guard begunRp.2.spent.map (·.2.2) == [.fungible 30]
+-- what pays Bob rejected: he refuses it, NACKing it on the proxy
+#guard reported nackedRp rpIdx == some ⟨some .failed, none⟩ &&
+  ((proxyOf nackedRp.2.1).ackGet [tidRp]).map (·.acks) == .ok [(tidRp, false)]
+-- Alice reads the NACK: her send fails
+#guard reported (refreshed endedRp.1 nackedRp.2.1 aliceO) sendRpIdx == some ⟨some .failed, none⟩
+/-- The world where the list cannot be read. -/
+def noList : World := { endedRp.2.1 with rejectListServers := [] }
+/-- The error of a read of the list at `rlUrl` while it is not served. -/
+def unserved : Error := .rejectListService s!"error sending request for url ({rlUrl})"
+-- a list Bob cannot read fails his refresh of the transfer, which waits
+#guard reported (refreshed rpRl.1 noList bobO) rpIdx == some ⟨none, some (reprStr unserved)⟩
+-- failing it before it expires refreshes it first: the error stands
+#guard (rpRl.1.failTransfers noList bobO (some rpIdx)).2.2 == .error unserved
+
+def bobAcc : Refreshed := bobP ""
+def aliceAcc : Refreshed := refreshed endedRp.1 bobAcc.2.1 aliceO
+def bobSet : Refreshed := refreshed bobAcc.1 (mined aliceAcc.2.1) bobO
+def aliceSet : Refreshed := refreshed aliceAcc.1 bobSet.2.1 aliceO
+-- with nothing rejected he accepts it, and both settle once it is mined
+#guard reported bobAcc rpIdx == some ⟨some .waitingConfirmations, none⟩ &&
+  reported bobSet rpIdx == some ⟨some .settled, none⟩ &&
+  reported aliceSet sendRpIdx == some ⟨some .settled, none⟩
+/-- An invoice of Alice for Bob to pay. -/
+def aliceInv : Wallet × ReceiveData :=
+  received (aliceSet.1.blindReceive aliceSet.2.1 none (.fungible 20) (aliceSet.2.1.now + 86400))
+/-- Bob's send of his 20 to Alice, the list serving `body`. -/
+def bobSends (body : String) : Result (Wallet × PendingOp) :=
+  bobSet.1.sendBegin (aliceSet.2.1.withRejectList rlUrl body) bobO
+    [(rj, [{ recipientId := aliceInv.2.recipientId, assignment := .fungible 20 }])] false 1 1
+    (aliceSet.2.1.now + 3600)
+
+-- his 20 rejected, or the 30 in its history: he cannot send it
+#guard spentOf (bobSends (toString paidP)) == .error (.insufficientAssignments rj (fungible 20))
+#guard spentOf (bobSends (toString o30)) == .error (.insufficientAssignments rj (fungible 20))
+-- allowed again, allowed below the rejected 30, or with only Alice's change beside it rejected:
+-- he sends it
+#guard [s!"{paidP}\n!{paidP}", s!"{o30}\n!{paidP}", toString changeP].all fun b =>
+  (spentOf (bobSends b)).map (·.map (·.2.2)) == .ok [.fungible 20]
 
 /-! ## A BFA mint and the list on its chain -/
 
@@ -160,5 +295,56 @@ def bobRecorded : Refreshed := refreshed rcvRl.1
   (withLedger mRl.2.1 (ledgerRl 55 50 rejectMinted [⟨lockRl, 500, 52⟩] 500)) bobMO
 #guard reported bobRecorded bobIdx == some ⟨none, none⟩ &&
   (bobRecorded.1.getReceivedMint rcvRl.2.2.recipientId).length == 1
+
+-- so does one he sees first once its lock is finalized
+#guard reported (refreshed rcvRl.1
+    (withLedger mRl.2.1 (ledgerRl 60 55 rejectMinted [⟨lockRl, 500, 52⟩] 500)) bobMO) bobIdx
+  == some ⟨some .waitingBroadcast, none⟩
+
+/-- Alice's mint rights, in the order a selection meets them. -/
+def rightsRl : List Opout :=
+  (onRl.1.stock.allocs.filter (·.opout.ty == Schemas.osMint)).map (·.opout)
+/-- Alice's mint to Bob with the list contract rejecting `os`, not finalized yet. -/
+def mintRejecting (os : List Opout) : Result (Wallet × World × Wallet.MintBeginResult) :=
+  onRl.1.mintBegin (withLedger rcvRl.2.1 (ledgerRl 50 45 (os.map (⟨·, true, 46⟩)))) onRl.2.1
+    bfaRl.2.id (toMint rcvRl.2.2 500) 80 1 1 endpoint
+
+-- with every mint right rejected Alice cannot mint
+#guard (mintRejecting rightsRl).map (·.2.2.opid)
+  == .error (.insufficientAssignments bfaRl.2.id { mint := 3 })
+-- the first two rejected, the mint spends the third and moves them, each to a UTXO of its own:
+-- the bitcoin change and a UTXO holding no mint right
+#guard (mintRejecting (rightsRl.take 2)).map (fun r =>
+    (r.2.2.op.spent.map (·.2.1.vout),
+     r.2.2.op.extra.map fun e => (e.2.1.vout, e.2.2.2.map (·.vout))))
+  == .ok ([4], [(2, none), (3, some 0)])
+
+-- the list on a chain Alice has no RPC URL for: her send of a mint right fails
+#guard spentOf (bfaRl.1.sendBegin wRl0 aliceO
+    [(bfaRl.2.id, [{ recipientId := bobRl.2.recipientId, assignment := .mintRight }])] false 1 1
+    (wRl0.now + 3600)) == .error (.noEvmRpcUrl 1)
+/-- Bob's invoice for any assignment on the proxy, his wallet with no RPC URL. -/
+def bobMr : Wallet × World × ReceiveData :=
+  (bob1.blindReceive wRl0 none .any (wRl0.now + 86400) [endpoint] (online := some bobO))
+    |>.toOption.get!
+/-- A mint right paid to a proxy invoice. -/
+def rightTo (d : ReceiveData) : Recipient :=
+  { recipientId := d.recipientId, assignment := .mintRight, transportEndpoints := [endpoint]
+    publicKey := some d.publicKey, expirationTimestamp := some d.expirationTimestamp }
+def mrBegun : Wallet × PendingOp :=
+  (onRl.1.sendBegin bobMr.2.1 onRl.2.1 [(bfaRl.2.id, [rightTo bobMr.2.2])] false 1 1
+    (wRl0.now + 3600) (some endpoint)).toOption.get!
+def mrEnded : Wallet × World × List (String × Consignment) :=
+  (mrBegun.1.sendEnd bobMr.2.1 onRl.2.1 mrBegun.2.txid).toOption.get!
+def bobNoUrl : Refreshed := refreshed bobMr.1 mrEnded.2.1 bobO
+def bobUrl : Wallet × Online × Result Unit :=
+  bobNoUrl.1.goOnline bobNoUrl.2.1 (evmChains := chains)
+
+-- Bob cannot read the list of a mint right Alice sends him: his refresh fails, the transfer waits
+#guard reported bobNoUrl bobMr.2.2.batchTransferIdx
+  == some ⟨none, some (reprStr (Error.noEvmRpcUrl 1))⟩
+-- online with the chain, he accepts it
+#guard reported (refreshed bobUrl.1 bobNoUrl.2.1 bobUrl.2.1) bobMr.2.2.batchTransferIdx
+  == some ⟨some .waitingConfirmations, none⟩
 
 end Rgb.Examples.RejectListWalletScenario

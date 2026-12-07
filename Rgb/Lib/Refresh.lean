@@ -556,9 +556,10 @@ chain counts as a donation (the model's transactions carry no signatures). The r
 assignment must be of the type the invoice requests, unless any, with an amount the receive
 amount policy accepts: a mint is checked as `exact`, a donation is not checked. A mint paying the
 receiver is refused unless the wallet accepts mints, it came through a proxy, and the receiver
-gets the whole amount of its claim; claims are then resolved (`resolveReceivedClaims`). After phase 2 the opouts paying the receiver pass the asset's reject
-list, unless the consignment is a mint paying the receiver: its lock may have been made, so the
-mint completes whatever the wallet does. A rejected one is refused. -/
+gets the whole amount of its claim; claims are then resolved (`resolveReceivedClaims`). After
+phase 2 the opouts paying the receiver pass the asset's reject list, unless the consignment is a
+mint paying the receiver, its lock finalized: the mint completes whatever the wallet does. A
+rejected one is refused, NACKed when it came through a proxy. -/
 def processReceived (w : Wallet) (b : DbBatchTransfer) (file : Payload) (mode : ReceiveMode) :
     Net (Wallet × Option TransferStatus) := do
   let world ← get

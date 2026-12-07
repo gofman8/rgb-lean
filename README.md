@@ -231,11 +231,15 @@ that the model does not check (see Model simplifications).
   UTXO gone refusing its payments, going online again, an output reported again,
   the wallet's own transaction kept; a refresh rolled back, whose proxy releases wait
   for its changes to be saved, discovering its transfer again.
-- `RejectListWallet`: a burn, an inflation and a send leaving out rejected inputs
-  and selecting again, or failing when the rest does not cover them; lists that
-  cannot be read; a receiver refusing a transfer whose history the list rejects
-  unless an allowed opout shields it; a BFA mint refused when checked, accepted
-  once checked or once its lock is recorded.
+- `RejectListWallet`: a burn, an inflation, a link, a send and a mint leaving out
+  rejected inputs and selecting again (a new change address each time), or failing
+  when the rest does not cover them; lists that cannot be read; a receiver refusing
+  a transfer whose history the list rejects unless an allowed opout shields it, out
+  of band and through a proxy, where the sender reads the NACK; a list the receiver
+  cannot read (a URL not served, a chain without an RPC URL) failing the refresh of
+  the transfer, which waits; sends from a received allocation with its history
+  rejected, allowed or beside a rejected one; a BFA mint refused when checked,
+  accepted once checked, once its lock is recorded or first seen finalized.
 - `Invoice`: amounts and allocations as text, the test invoices of
   rgb-invoicing read back unchanged, every parse error and which one wins,
   the builder, the assignment each schema accepts.
