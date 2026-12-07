@@ -453,44 +453,55 @@ def VmState.accComplexity (s : VmState) (c : Nat) : VmState × Bool :=
   | some l => if s.ca0 ≥ l then ({ s with st0 := false }, false) else (s, true)
   | none => (s, true)
 
+/-- How a run ends: the final state, or the state before the instruction that panicked. -/
+structure VmEnd where
+  state : VmState
+  panicked : Bool := false
+
+/-- The result of a run: `st0` unless it panicked. -/
+def VmEnd.result (e : VmEnd) : VmResult :=
+  ⟨e.state.st0 && !e.panicked, (e.state.a8 0).map Nat.toUInt8, e.state.claims, e.panicked⟩
+
 /-- The run loop of `Vm::exec` and `exec_with_id`. -/
-def runLoop (libs : List LoadedLib) (ctx : VmContext) : Nat → VmPos → VmState → VmResult
-  | 0, _, s => finish { s with st0 := false }
+def runLoop (libs : List LoadedLib) (ctx : VmContext) : Nat → VmPos → VmState → VmEnd
+  | 0, _, s => ⟨{ s with st0 := false }, false⟩
   | fuel + 1, .site site, s => match libs.find? (·.id == site.lib) with
     | some lib => if site.offset < lib.len then runLoop libs ctx fuel (.at lib site.offset) s
-      else finish { s with st0 := false }
-    | none => finish { s with st0 := false }
+      else ⟨{ s with st0 := false }, false⟩
+    | none => ⟨{ s with st0 := false }, false⟩
   | fuel + 1, .at lib pc, s =>
     -- running off the end acts as `ret`
-    if pc ≥ lib.len then match s.cs0 with
-      | back :: rest => runLoop libs ctx fuel (.site back) { s with cs0 := rest }
-      | [] => finish s
+    if pc ≥ lib.len then match s.ret? with
+      | some (back, r) => runLoop libs ctx fuel (.site back) { s with toCoreRegs := r }
+      | none => ⟨s, false⟩
     else match (lib.at?[pc]?).join with
-      | none => finish { s with st0 := false }
+      | none => ⟨{ s with st0 := false }, false⟩
       | some instr => match exec ctx ⟨lib.id, pc⟩ s instr with
-        | .panic => ⟨false, (s.a8 0).map Nat.toUInt8, s.claims, true⟩
+        | .panic => ⟨s, true⟩
         | step =>
           match step.state.accComplexity instr.complexity, step with
-          | (s, false), _ => finish s
+          | (s, false), _ => ⟨s, false⟩
           | (s, true), .next _ => runLoop libs ctx fuel (.at lib (pc + instr.size)) s
           | (s, true), .jump _ off =>
             if off < lib.len then runLoop libs ctx fuel (.at lib off) s
-            else finish { s with st0 := false }
+            else ⟨{ s with st0 := false }, false⟩
           | (s, true), .call _ site => runLoop libs ctx fuel (.site site) s
-          | (s, true), _ => finish s
-where
-  finish (s : VmState) : VmResult := ⟨s.st0, (s.a8 0).map Nat.toUInt8, s.claims, false⟩
+          | (s, true), _ => ⟨s, false⟩
 
 /-- Run from `entry` over the libraries `libs` (`Vm::exec`), with an empty call stack. A site whose
 library is absent, or whose offset is at or past the end of the code, fails; so does an entry or a
 jump inside an instruction, where AluVM decodes from that byte. -/
-def runVm (libs : List Lib) (entry : LibSite) (ctx : VmContext) (init : VmState := {}) :
-    VmResult :=
+def runVmEnd (libs : List Lib) (entry : LibSite) (ctx : VmContext) (init : VmState := {}) :
+    VmEnd :=
   -- a run ends after at most `u16::MAX` counted transfers and as many returns, and between two of
   -- them executes each instruction of a library at most once: this fuel never ends a run
   let longest := (libs.map (·.code.length)).foldl max 0
   runLoop (libs.map Lib.load) ctx ((2 * Bound.u16 + 3) * (longest + 2)) (.site entry)
-    { init with cs0 := [] }
+    { init with cs0 := [], cp0 := 0 }
+
+def runVm (libs : List Lib) (entry : LibSite) (ctx : VmContext) (init : VmState := {}) :
+    VmResult :=
+  (runVmEnd libs entry ctx init).result
 
 /-- Run one library from a byte offset. -/
 def Lib.run (lib : Lib) (entry : Nat) (ctx : VmContext) (init : VmState := {}) : VmResult :=

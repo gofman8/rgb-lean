@@ -243,8 +243,10 @@ structure CoreRegs where
   ca0 : Nat := 0
   /-- Complexity limit; rgb-consensus sets none. -/
   cl0 : Option Nat := none
-  /-- Return sites, the top first (`cs0` up to `cp0`). -/
+  /-- Return sites, the top first. -/
   cs0 : List LibSite := []
+  /-- Return sites held (a `u16`). -/
+  cp0 : Nat := 0
   deriving Inhabited
 
 namespace CoreRegs
@@ -301,9 +303,15 @@ def jmp (r : CoreRegs) : Option CoreRegs :=
 
 /-- `CoreRegs::call`: count the call and push its return site; none past either bound. -/
 def call (r : CoreRegs) (ret : LibSite) : Option CoreRegs :=
-  if r.cy0 < Bound.u16 && r.cs0.length < Bound.u16 then
-    some { r with cy0 := r.cy0 + 1, cs0 := ret :: r.cs0 }
+  if r.cy0 < Bound.u16 && r.cp0 < Bound.u16 then
+    some { r with cy0 := r.cy0 + 1, cs0 := ret :: r.cs0, cp0 := r.cp0 + 1 }
   else none
+
+/-- `CoreRegs::ret`: pop the top return site. -/
+def ret? (r : CoreRegs) : Option (LibSite × CoreRegs) :=
+  match r.cs0 with
+  | back :: rest => some (back, { r with cs0 := rest, cp0 := r.cp0 - 1 })
+  | [] => none
 
 end CoreRegs
 
@@ -355,9 +363,9 @@ def eval (r : CoreRegs) (site : LibSite) : ControlFlowOp → AluStep
     | some r => .call r target
     | none => .stop r.failed
   | .exec target => match r.jmp with | some r => .call r target | none => .stop r.failed
-  | .ret => match r.cs0 with
-    | back :: rest => .call { r with cs0 := rest } back
-    | [] => .stop r
+  | .ret => match r.ret? with
+    | some (back, r) => .call r back
+    | none => .stop r
 
 end ControlFlowOp
 

@@ -129,6 +129,11 @@ that the model does not check (see Model simplifications).
 - `Schemas`: IFA inflation, burn and link; UDA fractions; BFA mints and their
   bridge claims, confirmed in `Claim` order; PFA signatures; script offsets as in
   rgb-schemas; schema ids; the VM's entries, jumps, jump counter and `extr`.
+- `AluVm`: every AluVM instruction group on its registers and `st0` (AluVM's own
+  `bitwise.rs`, `bytes_con_test` and `vm.rs` cases among them), the stores that drop the
+  top bytes of negative values, the panics, routines and calls between libraries, the
+  call depth and complexity limits; a hash-locked custom schema whose routine checks a
+  SHA-256 preimage and calls a helper library, refused without it.
 - `Stock`: stashes through a transfer and a reorganisation; seal witnesses that
   do not merge; the SPV proofs a stash stores, keeps or drops; stored and
   composed bundle order; ancestors spending several outputs of one parent;

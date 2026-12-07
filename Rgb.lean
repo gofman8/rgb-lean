@@ -36,6 +36,7 @@ import Rgb.Ops.Psbt
 import Rgb.Ops.Witness
 import Rgb.Examples.Validation
 import Rgb.Examples.Schemas
+import Rgb.Examples.AluVm
 import Rgb.Ops.Stock
 import Rgb.Examples.Stock
 import Rgb.Ops.Builder
