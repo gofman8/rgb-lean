@@ -193,6 +193,9 @@ def storeSecretSeal (s : Stock) (g : GraphSeal) : Stock :=
 private def putWitnessOrd (s : Stock) (t : Txid) (o : WitnessOrd) : Stock :=
   { s with ords := (s.ords.filter (·.1 != t)) ++ [(t, o)] }
 
+/-- Set the status of a witness, stored or not (`upsert_witness`); validity is not derived again. -/
+def upsertWitness (s : Stock) (t : Txid) (o : WitnessOrd) : Stock := putWitnessOrd s t o
+
 /-- Index and store an operation's assignments: revealed seals give rows and
 outpoint entries (a witness-output seal under `witness`), concealed ones give
 secret-seal entries. -/
@@ -559,23 +562,26 @@ def schemata (s : Stock) : List SchemaInfo :=
 /-! ## Witness updates -/
 
 /-- Re-resolve stored witnesses (`update_witnesses`): mined at or above
-`afterHeight`, tentative and archived ones (ignored ones are skipped), each by its
-stored SPV proof first, then by the resolver; a refuted proof is dropped. A witness
-that becomes archived invalidates the operations of its bundles left without a valid
+`afterHeight`, tentative and archived ones (ignored ones are skipped) and the stored ones in
+`force`, each by its stored SPV proof first, then by the resolver; a refuted proof is dropped. A
+witness that becomes archived invalidates the operations of its bundles left without a valid
 witness; one that becomes valid revalidates from the operations of its bundles.
-Returns the stash and the witnesses whose resolution failed, which keep their status. -/
-def updateWitnesses (s : Stock) (r : Resolver) (afterHeight : Nat := 1) : Stock × List Txid :=
+Returns the stash, how many witnesses resolved, and those whose resolution failed with the error,
+which keep their status. -/
+def updateWitnessesWith (s : Stock) (r : Resolver) (afterHeight : Nat := 1)
+    (force : List Txid := []) : Stock × Nat × List (Txid × StockError) :=
   let l := (s.geneses.head?.map (·.chainNet.layer1)).getD .bitcoin
-  let candidates := s.ords.filter fun (_, o) => match o with
+  let candidates := s.ords.filter fun (t, o) => force.contains t || match o with
     | .mined p => p.height ≥ max afterHeight 1
     | .tentative | .archived => true
     | .ignored => false
   -- every status first, with the witnesses that became archived and those that became valid
-  let step (acc : Stock × List Txid × List Txid × List Txid) (e : Txid × WitnessOrd) :=
+  let step (acc : Stock × List (Txid × StockError) × List Txid × List Txid)
+      (e : Txid × WitnessOrd) :=
     let (s, failed, archived, restored) := acc
     let (t, old) := e
     match resolveWitnessOrd r l t ((s.witness? t).bind (·.spvProof)) with
-    | .error _ => (s, failed ++ [t], archived, restored)
+    | .error e => (s, failed ++ [(t, e)], archived, restored)
     | .ok (o, check) =>
       let s := if check == .refuted then s.setSpvProof t none else s
       let archived := if old.isValid && !o.isValid then archived ++ [t] else archived
@@ -588,7 +594,13 @@ def updateWitnesses (s : Stock) (r : Resolver) (afterHeight : Nat := 1) : Stock 
   -- then from the operations of the bundles of each witness that became valid, in txid order
   let restored := restored.mergeSort fun a b => compare a b != .gt
   let seeds := restored.flatMap fun t => (s.bundlesOfWitness t).flatMap s.opsInBundle
-  (s.revalidate seeds, failed)
+  (s.revalidate seeds, candidates.length - failed.length, failed)
+
+/-- `updateWitnessesWith`: the stash and the witnesses whose resolution failed. -/
+def updateWitnesses (s : Stock) (r : Resolver) (afterHeight : Nat := 1) (force : List Txid := []) :
+    Stock × List Txid :=
+  let (s, _, failed) := s.updateWitnessesWith r afterHeight force
+  (s, failed.map (·.1))
 
 /-! ## Composing consignments -/
 

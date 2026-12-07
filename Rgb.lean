@@ -114,3 +114,5 @@ import Rgb.Examples.RejectListWallet
 import Rgb.Examples.ReceiveChecks
 import Rgb.Examples.Indexer
 import Rgb.Examples.Signing
+import Rgb.Lib.RustOnly
+import Rgb.Examples.RustOnly
