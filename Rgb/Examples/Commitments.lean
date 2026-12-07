@@ -4,7 +4,8 @@ import Rgb.Commit.Dbc
 # Commitment scenarios
 
 Multi-protocol commitments and the merkle blocks witnesses keep, opret and tapret
-anchoring (tapret partners on either side), and SPV proofs.
+anchoring (tapret partners on either side), the output rule, and SPV proofs, one through
+a 64-byte transaction.
 -/
 
 namespace Rgb.Examples.CommitScenario
@@ -120,5 +121,22 @@ def fundTxid : Txid := chain.blocks.head!.txs.head!.txid
   p.validate fundTxid h) == some (.ok ())
 #guard ((chain.spvProof? fundTxid).bind fun p => (chain.header? p.blockHeight).map fun h =>
   ({ p with pos := 4 } : SpvProof).validate fundTxid h) == some (.error .positionOutOfBounds)
+
+-- a block of four transactions, the last one of 64 bytes, and its SPV proof
+def tx64 : Tx := { inputs := [spend], outputs := [⟨0, .other "4-byte script"⟩] }
+def txAt (i : Nat) : Tx := { inputs := [], outputs := [⟨i.toUInt64, .opReturn none⟩] }
+def leaves4 : List Digest := ((List.range 3).map fun i => (txAt i).txid.d) ++ [tx64.txid.d]
+def header4 : BlockHeader := ⟨1, merkleRoot leaves4, 0⟩
+def proof64 : SpvProof := ⟨1, 3, merkleBranch leaves4 3⟩
+#guard proof64.validate tx64.txid header4 == .ok ()
+-- a node made of its halves has its id, so a path one level below it reaches the root as a leaf
+-- of either half would; the proof is refused at that node
+#guard merkleParent tx64.halves.1 tx64.halves.2 == tx64.txid.d
+#guard [(7, tx64.halves.1, tx64.halves.2), (6, tx64.halves.2, tx64.halves.1)].all
+  fun (pos, sibling, fake) =>
+    let merkle := sibling :: proof64.merkle
+    rootFromBranch fake pos merkle == header4.merkleRoot &&
+    ({ proof64 with pos, merkle } : SpvProof).validate ⟨fake⟩ header4
+      == .error .innerNodeIsTransaction
 
 end Rgb.Examples.CommitScenario

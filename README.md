@@ -41,7 +41,10 @@ outpoint) is assumed, not modelled. Where RGB reads a hash as a number (MPC leaf
 positions, the order of tap nodes), the model reads a 64-bit hash of the digest
 (built on `Digest.fingerprint`). The text of an id shows 32 bits of that hash; the
 wallet layer keys assets by these texts. Invoices and recipient ids write ids in a
-text the wallets read back (`Lib.InvoiceCodec`).
+text the wallets read back (`Lib.InvoiceCodec`). A block merkle node and a 64-byte
+transaction hash the same 64 bytes when the node's children are the transaction's
+halves, so that node has the transaction's id (`Bitcoin.Merkle`); the model does not
+size transactions and takes any it splits as 64 bytes long.
 
 The proxy layer uses a 32-byte stand-in for SHA-256 that the model assumes free of
 collisions (`Lib.ProxyCrypto`): a key is a seed, its public key the hash of it, a
@@ -56,12 +59,12 @@ sealed with (`Lib.ProxyCrypto`, `Lib.Backup`); secrecy is assumed, not modelled.
 | Area | Modules | Content |
 |---|---|---|
 | Core | `Core.Digest`, `Core.Collections`, `Core.Hex` | tagged commitments, ordered maps and sets, confinement bounds, hex text |
-| Bitcoin | `Bitcoin.Tx`, `Bitcoin.Chain`, `Bitcoin.Merkle` | transactions, outpoints, chain networks; a chain with mempool, blocks, confirmations, reorgs and the rules it relays by (double spends, duplicate inputs, fee rates); block merkle trees |
+| Bitcoin | `Bitcoin.Tx`, `Bitcoin.Chain`, `Bitcoin.Merkle` | transactions, outpoints, chain networks; a chain with mempool, blocks, confirmations, reorgs and the rules it relays by (double spends, duplicate inputs, fee rates); block merkle trees, with the node a 64-byte transaction's halves make |
 | Seals | `Consensus.Seal` | genesis and graph seals, witness-output seals, concealment |
 | Operations | `Consensus.Ids`, `Consensus.Operation`, `Consensus.Bundle` | genesis, transitions, assignments, global state, metadata, operation ids, transition bundles |
 | Schemas | `Consensus.Schema`, `Consensus.Occurrences`, `Schemas.Numbers`, `Schemas.Standard` | schema structure, occurrences; NIA, CFA, UDA, IFA, BFA and PFA with their AluVM scripts written out instruction by instruction |
 | VM | `Consensus.Vm` | an interpreter of the RGB opcodes (`svs`, `sas`, `sps`, `ldg`, `ldc`, `ldm`, `vts`, `plc`, ...) and the AluVM base instructions the scripts use; error codes from `a8[0]`; the jump counter that bounds a run; bridge lock claims |
-| Commitments | `Commit.Mpc`, `Commit.Dbc` | multi-protocol commitment trees, proofs and the merkle blocks witnesses keep; opret and tapret commitments, each in the first `OP_RETURN` or taproot output when that output is of its kind; anchors; SPV proofs |
+| Commitments | `Commit.Mpc`, `Commit.Dbc` | multi-protocol commitment trees, proofs and the merkle blocks witnesses keep; opret and tapret commitments, each in the first `OP_RETURN` or taproot output when that output is of its kind; anchors; SPV proofs, refused through a node that is a transaction |
 | Validation | `Consensus.Validation`, `Consensus.Resolver` | both validation phases with every failure and warning (those that never arise are marked); witness resolvers |
 | Standard types | `Stl.Types`, `Stl.Value` | ticker, name, details, precision, terms, token data, EVM and bridge types, with their bounds, strict-encoded sizes and the errors of building them from text; what the strict-types check of consensus accepts and what rgb-lib's StrictDecode reads (ASCII control characters too) |
 | Containers and stash | `Ops.State`, `Ops.Consignment`, `Ops.Psbt`, `Ops.Witness`, `Ops.Stock` | consignments, fascia; RGB data in a PSBT (transitions, consumer maps, opret host) and its commit; the stash: import, acceptance with merge-revealed copies, composition with retrieved SPV proofs, visibility, reorg (in)validation |
@@ -111,7 +114,7 @@ that the model does not check (see Model simplifications).
   type numbers as text, signatures.
 - `Commitments`: MPC trees for five contracts and their merkle blocks, opret and
   tapret (partners on either side), the output a proof's method must find first, SPV
-  proofs.
+  proofs, one through a 64-byte transaction.
 - `Validation`: an NIA contract and transfer; refusals by its script, schema, contract,
   operation id, inputs, seals and commitments (the seals before the output rule),
   consignment type, chain network and resolver; a witness-output seal closed by a later witness; a transition without

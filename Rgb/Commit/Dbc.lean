@@ -214,15 +214,24 @@ structure SpvProof where
 inductive SpvValidationError where
   | positionOutOfBounds
   | merkleRootMismatch
+  /-- The path goes through a node whose 64 bytes decode as a transaction. -/
+  | innerNodeIsTransaction
   deriving DecidableEq, Repr
 
-/-- Check the proof against the header (`SpvProof::validate`): the position must be
-fully consumed by the path, and the computed root must be the header's. -/
+/-- Check the proof against the header (`SpvProof::validate`): no node on the path may be a
+transaction, which would let a proof reach one level below a mined 64-byte transaction; the
+position must be fully consumed by the path, and the computed root must be the header's. -/
 def SpvProof.validate (p : SpvProof) (txid : Txid) (header : BlockHeader) :
-    Except SpvValidationError Unit :=
-  if p.pos >>> p.merkle.length != 0 then .error .positionOutOfBounds
-  else if rootFromBranch txid.d p.pos p.merkle != header.merkleRoot then .error .merkleRootMismatch
-  else .ok ()
+    Except SpvValidationError Unit := do
+  let mut hash := txid.d
+  let mut pos := p.pos
+  for sib in p.merkle do
+    let (l, r) := if pos % 2 == 0 then (hash, sib) else (sib, hash)
+    if (txOfNode? l r).isSome then throw .innerNodeIsTransaction
+    hash := merkleParent l r
+    pos := pos / 2
+  if pos != 0 then throw .positionOutOfBounds
+  if hash != header.merkleRoot then throw .merkleRootMismatch
 
 /-- The mined position an SPV proof shows (`verified_pos`); `none` when the block
 time is before the first block of the layer 1. -/

@@ -6,11 +6,34 @@ import Rgb.Bitcoin.Chain
 Bitcoin's transaction merkle tree: pairs of nodes are hashed upward and a layer
 with an odd number of nodes repeats its last node. A merkle branch proves that a
 transaction sits at a position in a block.
+
+A node hashes the 64 bytes of its two children, and a transaction of 64 bytes hashes
+the same way: a node whose children are the two halves of such a transaction has its
+id. The model does not size transactions; it takes the one it splits (`Tx.halves`) as
+64 bytes long.
 -/
 
 namespace Rgb
 
-def merkleParent (a b : Digest) : Digest := Digest.of "bitcoin:merkle-node" [encode a, encode b]
+/-- Tag of half `i` of a 64-byte transaction read as a node hash. -/
+def txHalfTag (i : Nat) : String := s!"bitcoin:tx-half:{i}"
+
+/-- The two 32-byte halves of a 64-byte transaction, read as two node hashes. -/
+def Tx.halves (tx : Tx) : Digest × Digest :=
+  (⟨txHalfTag 0, encode tx⟩, ⟨txHalfTag 1, encode tx⟩)
+
+/-- The transaction the 64 bytes of two node hashes decode as, if any. -/
+def txOfNode? (a b : Digest) : Option Txid :=
+  if a.tag == txHalfTag 0 && b.tag == txHalfTag 1 && a.data == b.data then
+    some ⟨Digest.of Tag.txid [a.data]⟩
+  else none
+
+/-- The parent of two nodes: the id of the transaction their bytes are, if any, else the hash
+of the node. -/
+def merkleParent (a b : Digest) : Digest :=
+  match txOfNode? a b with
+  | some t => t.d
+  | none => Digest.of "bitcoin:merkle-node" [encode a, encode b]
 
 /-- One layer up: pair nodes, repeating the last one of an odd layer. -/
 def merkleLayerUp : List Digest → List Digest
