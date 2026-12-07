@@ -212,7 +212,7 @@ def receiveStep (w : Wallet) (witness : Bool) (assetId : Option String)
     transfers := db.transfers.map share ++ [tr]
     endpoints := db.endpoints ++ urls.map (⟨ti, ·, .recipientProxy, false⟩)
     pendingWitnessScripts := match beneficiary with
-      | .witnessVout s => db.pendingWitnessScripts ++ [s]
+      | .witnessVout s => addScript db.pendingWitnessScripts s
       | _ => db.pendingWitnessScripts
     backupInfo := { db.backupInfo with lastOperationTimestamp := now } }
   let address := match beneficiary with

@@ -58,7 +58,7 @@ def onl : Online := online.2.1
 
 -- going online checks the UTXO set
 #guard online.2.2 == .ok ()
-#guard (alice2.btcBalance world0.chain).vanilla == ⟨100000, 100000, 100000⟩
+#guard alice2.btcBalance.vanilla == ⟨100000, 100000, 100000⟩
 -- nothing can be issued before colored UTXOs exist
 #guard (alice2.issueAssetNia 1 "USDT" "Tether" 2 [1000]).map (·.2.id) == .error .insufficientAllocationSlots
 
@@ -69,12 +69,12 @@ def world1 : World := { created.2.1 with chain := created.2.1.chain.mine }
 
 #guard created.2.2 == 5
 -- the five colored UTXOs, then the vanilla change, which cannot be colored
-#guard (alice3.listUnspents world1.chain).map (·.utxo.colorable)
+#guard (alice3.listUnspents).map (·.utxo.colorable)
   == [true, true, true, true, true, false]
 -- each with the derivation index of its script on its keychain: colored #0 to #4, vanilla #1
 -- (the change) after vanilla #0 (the funding output) is spent
-#guard (alice2.listUnspents world0.chain).map (·.utxo.derivationIndex) == [some 0]
-#guard (alice3.listUnspents world1.chain).map (·.utxo.derivationIndex)
+#guard (alice2.listUnspents).map (·.utxo.derivationIndex) == [some 0]
+#guard (alice3.listUnspents).map (·.utxo.derivationIndex)
   == [some 0, some 1, some 2, some 3, some 4, some 1]
 -- with up_to, enough free UTXOs means nothing to do
 #guard (alice3.createUtxosBegin world1 onl true (feeRate := 1)).map (·.2.txid)
@@ -103,7 +103,7 @@ def usdt : String := issued.2.id
 
 -- two allocations on two UTXOs, the whole supply settled and spendable
 #guard alice4.assetBalance usdt == .ok ⟨1000, 1000, 1000⟩
-#guard ((alice4.listUnspents world1.chain).filter (·.rgbAllocations.length > 0)).length == 2
+#guard ((alice4.listUnspents).filter (·.rgbAllocations.length > 0)).length == 2
 #guard alice4.transferStatuses usdt == [(alice4.db.batchTransfers.getLast!.idx, .settled, .issuance)]
 -- created settled, a path of the status machine
 #guard follows alice4.db.batchTransfers.getLast!.idx [alice3, alice4] [.settled]
@@ -176,7 +176,7 @@ def addr1 : String := "0x0000000000000000000000000000000000000001"
 #guard (alice3.issueAssetBfa 1 "₿" "Bridged" 0 2 1 "0000").map (·.2.id)
   == .error (.invalidEvmContractAddress "address must start with 0x")
 #guard ((alice3.issueAssetBfa 1 "₿" "Bridged" 0 2 1 "0x0000000000000000000000000000000000000001").map
-  fun (w, a) => ((w.listUnspents world1.chain).filter
+  fun (w, a) => ((w.listUnspents).filter
     (·.rgbAllocations.any (·.assignment == .mintRight))).length == 2 &&
     a.initialSupply == 0) == .ok true
 -- the bridge contract address is read as its 20 bytes, from hex of either case
@@ -272,8 +272,10 @@ def cbMined : Chain × Outpoint := world0.chain.mineTo cbAddr.1 50000
 def cbWorld (blocks : Nat) : World := { world0 with chain := cbMined.1.mineN blocks }
 
 -- an immature coinbase output counts in the future balance only
-#guard (cbAddr.2.btcBalance (cbWorld 98).chain).vanilla == ⟨100000, 150000, 100000⟩
-#guard (cbAddr.2.btcBalance (cbWorld 99).chain).vanilla == ⟨150000, 150000, 150000⟩
+#guard (cbAddr.2.getBtcBalance (cbWorld 98) (some onl) false).map (·.2.vanilla)
+  == .ok ⟨100000, 150000, 100000⟩
+#guard (cbAddr.2.getBtcBalance (cbWorld 99) (some onl) false).map (·.2.vanilla)
+  == .ok ⟨150000, 150000, 150000⟩
 -- the coin selection of `send_btc` and `drain_to` skips it until then
 #guard (cbAddr.2.sendBtc (cbWorld 98) onl payee 120000 1).map (·.2.2)
   matches .error (.insufficientBitcoins _ 100000)

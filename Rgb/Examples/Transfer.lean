@@ -53,7 +53,7 @@ def invoice : ReceiveData := recv.2
   == .error (.assetNotFound usdt)
 -- the receive waits for its counterparty and reserves a slot on a Bob UTXO
 #guard statusOf bob2 invoice.batchTransferIdx == some .waitingCounterparty
-#guard ((bob2.listUnspents world2.chain).filter (·.pendingBlinded == 1)).length == 1
+#guard ((bob2.listUnspents).filter (·.pendingBlinded == 1)).length == 1
 
 def toBob : Recipient := { recipientId := invoice.recipientId, assignment := .fungible 600 }
 
@@ -97,7 +97,7 @@ def world3 : World := { acked.2.1 with chain := acked.2.1.chain.mine, now := wor
 #guard (world3.chain.confirmations begun.2.txid) == 1
 /-- Alice's colored UTXOs as `list_unspents` shows them: amounts and settled flags. -/
 def aliceListed (settledOnly : Bool) : List (List (Assignment × Bool)) :=
-  ((alice7.listUnspents world3.chain settledOnly).filter (·.utxo.colorable)).map
+  ((alice7.listUnspents settledOnly).filter (·.utxo.colorable)).map
     (·.rgbAllocations.map fun a => (a.assignment, a.settled))
 -- the spent inputs of the send waiting for confirmations stay listed, their allocations settled
 #guard aliceListed false
@@ -105,7 +105,7 @@ def aliceListed (settledOnly : Bool) : List (List (Assignment × Bool)) :=
 -- `settledOnly` hides the 400 change still to settle, not its UTXO
 #guard aliceListed true == [[(.fungible 600, true)], [(.fungible 400, true)], [], [], [], []]
 -- the send's spent inputs are listed while it waits for confirmations
-#guard ((alice7.listUnspents world3.chain).filter (·.utxo.colorable)).map
+#guard ((alice7.listUnspents).filter (·.utxo.colorable)).map
   (begun.2.tx.spends ·.utxo.outpoint) == [true, true, false, false, false, false]
 
 /-- Both refresh: one confirmation is enough. -/
@@ -116,7 +116,7 @@ def aliceDone : Wallet × World × List (Nat × RefreshedTransfer) := (alice7.re
 #guard bobDone.1.assetBalance usdt == .ok ⟨600, 600, 600⟩
 #guard aliceDone.1.assetBalance usdt == .ok ⟨400, 400, 400⟩
 -- once settled, the send's spent inputs leave the listing: only its change keeps an allocation
-#guard ((aliceDone.1.listUnspents world3.chain).filter (·.utxo.colorable)).map
+#guard ((aliceDone.1.listUnspents).filter (·.utxo.colorable)).map
   (fun u => (u.utxo.outpoint.txid == begun.2.txid, u.rgbAllocations.map (·.assignment)))
   == [(false, []), (false, []), (false, []), (true, [.fungible 400])]
 -- settling changes only the sender's status: its stash keeps the witness as the broadcast left
@@ -268,12 +268,14 @@ def confDone : Wallet × World × List (Nat × RefreshedTransfer) :=
 #guard statusOf confDone.1 conf1.2.batchTransferIdx == some .settled &&
   statusOf confDone.1 conf3.2.batchTransferIdx == some .waitingConfirmations &&
   pendingOuts confDone.1 confBegun.2.txid == [2]
-/-- The refusal of the first receive's consignment. -/
+/-- The refusal of the first receive's consignment, after a colored fast sync showed BDK the
+donation. -/
 def confRefused : Result (Wallet × Option TransferStatus) :=
-  let b := (confGot.1.db.batch? conf1.2.batchTransferIdx).getD default
-  let tr := ((confGot.1.db.incomingTransfer? b.idx).map (·.2)).getD default
-  ((confGot.1.refuseConsignment b tr .outOfBand).exec confGot.2.1).1
--- a refusal frees the outputs paying the refused receive's script only
+  let w := confGot.1.fastSyncColored confGot.2.1
+  let b := (w.db.batch? conf1.2.batchTransferIdx).getD default
+  let tr := ((w.db.incomingTransfer? b.idx).map (·.2)).getD default
+  ((w.refuseConsignment b tr .outOfBand).exec confGot.2.1).1
+-- a refusal frees the outputs BDK's graph shows paying the refused receive's script only
 #guard confRefused.map (fun r => (pendingOuts r.1 confBegun.2.txid, r.2)) == .ok ([2], some .failed)
 
 /-! ## A donated witness output on chain before its receive is refreshed -/
@@ -304,7 +306,7 @@ def carolGot : Wallet × World × List (Nat × RefreshedTransfer) :=
 def carolDone : Wallet × World × List (Nat × RefreshedTransfer) :=
   (carolGot.1.refresh carolGot.2.1 carolO).toOption.get!
 #guard carolDone.2.2 == [(carolRecv.2.batchTransferIdx, ⟨some .settled, none⟩)]
-#guard ((carolDone.1.listUnspents carolDone.2.1.chain).filter
+#guard ((carolDone.1.listUnspents).filter
     (·.utxo.outpoint.txid == carolBegun.2.txid)).map
       (fun u => (u.utxo.btcAmount, u.rgbAllocations))
   == [(1000, [⟨some usdt, .fungible 66, true⟩])]
@@ -447,7 +449,7 @@ def late : World := { world2 with now := world2.now + 86400 + 1 }
 def bobFailed : Wallet × World × Result Bool := bob2.failTransfers late bobO
 #guard bobFailed.2.2 == .ok true && statusOf bobFailed.1 invoice.batchTransferIdx == some .failed
 -- the reserved slot is free again
-#guard ((bobFailed.1.listUnspents late.chain).filter (·.pendingBlinded == 1)).length == 0
+#guard ((bobFailed.1.listUnspents).filter (·.pendingBlinded == 1)).length == 0
 #guard ((bobFailed.1.deleteTransfers late.now (some invoice.batchTransferIdx)).map fun (w, d) =>
   (d, statusOf w invoice.batchTransferIdx)) == .ok (true, none)
 -- a settled transfer cannot be failed
@@ -494,9 +496,9 @@ def sendAllAfter (secs : Nat) : Option TransferStatus :=
   sendAllAfter (proxyClockSkewMarginSecs + 1) == some .failed
 -- its failed input colorings are not listed, the settled issuance allocations are; the change
 -- output, registered before broadcast, is listed as not existing
-#guard ((sendAllFailed.1.listUnspents world2.chain).flatMap (·.rgbAllocations)).map
+#guard ((sendAllFailed.1.listUnspents).flatMap (·.rgbAllocations)).map
   (fun a => (a.assignment, a.settled)) == [(.fungible 600, true), (.fungible 400, true)]
-#guard ((sendAllFailed.1.listUnspents world2.chain).filter fun u =>
+#guard ((sendAllFailed.1.listUnspents).filter fun u =>
   u.utxo.colorable && !u.utxo.exists_).map (·.utxo.derivationIndex) == [none]
 
 /-! ## The paths taken are allowed by the status machine -/

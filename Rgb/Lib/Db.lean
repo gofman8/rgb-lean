@@ -233,16 +233,17 @@ def coloringsOf (d : Db) (at_ : Nat) : List DbColoring := d.colorings.filter (·
 def batchOfAssetTransfer? (d : Db) (at_ : Nat) : Option DbBatchTransfer :=
   (d.assetTransfers.find? (·.idx == at_)).bind fun a => d.batch? a.batchTransferIdx
 
-/-- Insert or update a TXO: `exists` only turns true, an amount only replaces zero. -/
-def setTxo (d : Db) (o : Outpoint) (amount : Nat) (exists_ : Bool := true) (pendingWitness : Bool := false) :
-    Nat × Db :=
+/-- Insert or update a TXO (`set_txo`): of an existing row, `exists` only turns true and an amount
+only replaces zero; `spent` and `pendingWitness` are those of a new row. -/
+def setTxo (d : Db) (o : Outpoint) (amount : Nat) (exists_ : Bool := true)
+    (pendingWitness : Bool := false) (spent : Bool := false) : Nat × Db :=
   match d.txo? o with
   | some t =>
     let t' := { t with exists_ := t.exists_ || exists_, btcAmount := if amount != 0 then amount else t.btcAmount }
     (t.idx, { d with txos := d.txos.map fun x => if x.idx == t.idx then t' else x })
   | none =>
     let (i, d) := d.fresh
-    (i, { d with txos := d.txos ++ [⟨i, o, amount, false, exists_, pendingWitness⟩] })
+    (i, { d with txos := d.txos ++ [⟨i, o, amount, spent, exists_, pendingWitness⟩] })
 
 def updateBatch (d : Db) (i : Nat) (f : DbBatchTransfer → DbBatchTransfer) : Db :=
   { d with batchTransfers := d.batchTransfers.map fun b => if b.idx == i then f b else b }

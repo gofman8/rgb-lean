@@ -26,7 +26,7 @@ def o : Online := on0.2.1
 
 -- the allowance is not part of the balance; it is an inflation right
 #guard a1.assetBalance inf == .ok ⟨100, 100, 100⟩
-#guard ((a1.listUnspents w0.chain).flatMap (·.rgbAllocations)).any
+#guard ((a1.listUnspents).flatMap (·.rgbAllocations)).any
   (·.assignment == .inflationRight 50)
 
 /-! ## Inflate -/
@@ -37,7 +37,7 @@ def a2 : Wallet := (inflated.1.refresh w1 o).toOption.get!.1
 
 -- 30 new units on a new output; 20 of the allowance remain
 #guard a2.assetBalance inf == .ok ⟨130, 130, 130⟩
-#guard ((a2.listUnspents w1.chain).flatMap (·.rgbAllocations)).any
+#guard ((a2.listUnspents).flatMap (·.rgbAllocations)).any
   (·.assignment == .inflationRight 20)
 #guard ((a2.db.asset? inf).bind (·.knownCirculatingSupply)) == some 130
 -- the history the wallet built is valid for the IFA scripts
@@ -117,11 +117,11 @@ def linked : Wallet × World × OperationResult := (a4.link w2 o inf kid).toOpti
 -- the link right is spent and the asset records its link
 #guard ((linked.1.db.asset? inf).bind (·.linkedToContract)) == some kid
 /-- Whether a wallet lists a settled link right of the asset. -/
-def listsLinkRight (w : Wallet) (c : Chain) : Bool :=
-  ((w.listUnspents c).flatMap (·.rgbAllocations)).any fun a =>
+def listsLinkRight (w : Wallet) : Bool :=
+  ((w.listUnspents).flatMap (·.rgbAllocations)).any fun a =>
     a.assetId == some inf && a.assignment == .linkRight && a.settled
 -- while the link waits for confirmations its spent link right is listed, as settled
-#guard listsLinkRight linked.1 linked.2.1.chain
+#guard listsLinkRight linked.1
 -- linking to itself, to an unknown contract, or to one not issued linked from this asset
 #guard (a4.link w2 o inf inf) matches .error .cannotLinkToItself
 #guard (a4.link w2 o inf "rgb:unknown") matches .error (.unknownLinkedContract _)
@@ -131,7 +131,7 @@ def w3 : World := { linked.2.1 with chain := linked.2.1.chain.mine }
 def linkSettled : Wallet := (linked.1.refresh w3 o).toOption.get!.1
 #guard (linkSettled.link w3 o inf kid).map (·.2.2) == .error (.insufficientAssignments inf {})
 -- once the link settles, its spent link right is not listed
-#guard !listsLinkRight linkSettled w3.chain
+#guard !listsLinkRight linkSettled
 
 /-! ## Begin and end -/
 

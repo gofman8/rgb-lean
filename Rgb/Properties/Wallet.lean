@@ -1,5 +1,6 @@
 import Rgb.Lib.Receive
 import Rgb.Lib.Vanilla
+import Rgb.Lib.Sync
 
 /-!
 # Wallet: expected behaviour
@@ -89,6 +90,69 @@ theorem invoiceAssignment_of_receive (s : Option AssetSchema) (a d : Assignment)
         AssetSchema.anyAssignment] at h <;>
       subst h <;> rfl
 
+/-! ## Syncs -/
+
+/-- Skipping the sync checks nothing, not even the online handle. -/
+theorem syncIfRequested_skip (w : Wallet) (world : World) (o : Option Online) (kc : KeychainKind) :
+    w.syncIfRequested world o true kc = .ok w := rfl
+
+/-- A sync not skipped needs an online handle. -/
+theorem syncIfRequested_noOnline (w : Wallet) (world : World) (kc : KeychainKind) :
+    w.syncIfRequested world none false kc = .error .onlineNeeded := rfl
+
+/-- An offline wallet cannot sync. -/
+theorem sync_offline (w : Wallet) (world : World) (o : Online) (opts : SyncOptions)
+    (h : w.onlineId = none) : w.sync world o opts = .error .offline := by
+  simp [Wallet.sync, Wallet.checkOnline, h]; rfl
+
+/-- Folding steps that keep the database keeps it. -/
+theorem foldl_keeps_db {α : Type} (f : Wallet → α → Wallet) (hf : ∀ w a, (f w a).db = w.db) :
+    ∀ (l : List α) (w : Wallet), (l.foldl f w).db = w.db
+  | [], _ => rfl
+  | a :: l, w => by simp only [List.foldl]; rw [foldl_keeps_db f hf l (f w a), hf]
+
+/-- Revealing scripts keeps the database. -/
+theorem revealTo_db (w : Wallet) (kc : KeychainKind) (i : Nat) : (w.revealTo kc i).db = w.db := by
+  cases kc <;> rfl
+
+/-- Indexing a transaction only reveals scripts. -/
+theorem indexTx_db (w : Wallet) (tx : Tx) : (w.indexTx tx).db = w.db := by
+  unfold Wallet.indexTx
+  apply foldl_keeps_db
+  intro w o
+  cases w.ownerOf o.script with
+  | none => rfl
+  | some p => exact revealTo_db w p.1 p.2
+
+/-- A vanilla sync changes BDK's view and the revealed scripts, never the database. -/
+theorem syncBdkAndDbTxos_vanilla_db (w : Wallet) (world : World) (l : Nat) (s : SyncStrategy)
+    (i : Bool) : (w.syncBdkAndDbTxos world ⟨.vanilla l, s⟩ i).db = w.db := by
+  have hu : ∀ (v : Wallet) txs ev la, (v.applyUpdate world txs ev la).db = v.db := by
+    intro v txs ev la
+    unfold Wallet.applyUpdate
+    rw [foldl_keeps_db _ (fun w tx => indexTx_db w tx)]
+    cases la with
+    | none => rfl
+    | some p => exact revealTo_db v p.1 p.2
+  cases s <;> simp only [Wallet.syncBdkAndDbTxos, Wallet.syncBdk, Wallet.requestSpks, hu]
+
+/-- With no pending witness script and no TXO flagged, reconciling changes nothing and watches
+nothing. -/
+theorem reconcilePendingWitness_noop (w : Wallet) (now : Nat) (hs : w.db.pendingWitnessScripts = [])
+    (ht : w.db.txos.filter (·.pendingWitness) = []) : w.reconcilePendingWitness now = (w, []) := by
+  simp [Wallet.reconcilePendingWitness, hs, ht]
+
+/-- A vanilla fast sync keeps the database. -/
+theorem fastSyncVanilla_db (w : Wallet) (world : World) : (w.fastSyncVanilla world).db = w.db :=
+  syncBdkAndDbTxos_vanilla_db w world _ _ _
+
+/-- With no vanilla script revealed, a vanilla fast sync queries no script of its own. -/
+theorem fastSyncVanillaSpks_unrevealed (w : Wallet) (l : Nat) (h : w.vanillaNext = 0) :
+    w.fastSyncVanillaSpks l = [] := by
+  simp [Wallet.fastSyncVanillaSpks, h]
+
+/-! ## Vanilla operations -/
+
 /-- A vanilla end needs the wallet online. -/
 theorem sendBtcEnd_offline (w : Wallet) (world : World) (o : Online) (tx : Tx)
     (h : w.onlineId = none) : w.sendBtcEnd world o tx = .error .offline := by
@@ -110,10 +174,13 @@ theorem Db.reserveVanilla_taken (db : Db) (tx : Tx) (ty : WalletTransactionType)
     db.reserveVanilla tx ty = .error (.database reservedTxoTaken) := by
   simp only [Db.reserveVanilla, h]; rfl
 
-/-- A drain's dry run leaves the wallet as it was. -/
+/-- A drain's dry run leaves the wallet as its colored and vanilla fast syncs left it: it reserves
+nothing. -/
 theorem drainToBeginImpl_dryRun (w w' : Wallet) (world : World) (s : Script) (r : Nat) (tx : Tx)
-    (h : w.drainToBeginImpl world s r true = .ok (w', tx)) : w' = w := by
+    (h : w.drainToBeginImpl world s r true = .ok (w', tx)) :
+    w' = (w.fastSyncColored world).fastSyncVanilla world := by
   unfold Wallet.drainToBeginImpl at h
+  generalize (w.fastSyncColored world).fastSyncVanilla world = ws at h ⊢
   cases hc : checkFeeRate r with
   | error e => simp [hc, bind, Except.bind] at h
   | ok u =>
@@ -128,10 +195,13 @@ theorem drainToBeginImpl_dryRun (w w' : Wallet) (world : World) (s : Script) (r 
 theorem vanillaAddress_db (w : Wallet) : w.vanillaAddress.2.db = w.db := by
   unfold Wallet.vanillaAddress; split <;> rfl
 
-/-- A payment's dry run reserves nothing and adds no row: the database stays as it was. -/
+/-- A payment's dry run reserves nothing and adds no row: the database stays as it was, its
+vanilla fast sync changing BDK's view only. -/
 theorem sendBtcBeginImpl_dryRun_db (w w' : Wallet) (world : World) (s : Script) (a r : Nat)
     (tx : Tx) (h : w.sendBtcBeginImpl world s a r true = .ok (w', tx)) : w'.db = w.db := by
   unfold Wallet.sendBtcBeginImpl at h
+  rw [← fastSyncVanilla_db w world]
+  generalize w.fastSyncVanilla world = ws at h ⊢
   cases hc : checkFeeRate r with
   | error e => simp [hc, bind, Except.bind] at h
   | ok u =>
@@ -143,5 +213,4 @@ theorem sendBtcBeginImpl_dryRun_db (w w' : Wallet) (world : World) (s : Script) 
       · simp at h
         rw [← h.1]
         split <;> simp [vanillaAddress_db]
-
 end Rgb.Lib

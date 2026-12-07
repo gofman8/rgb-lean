@@ -54,7 +54,7 @@ def bobMO : Online := onB.2.1
 
 /-- The mint rights a wallet holds settled. -/
 def rights (w : Wallet) : Nat :=
-  (((w.listUnspents wm0.chain).flatMap (·.rgbAllocations)).filter fun a =>
+  (((w.listUnspents).flatMap (·.rgbAllocations)).filter fun a =>
     a.assetId == some bfa && a.assignment == .mintRight && a.settled).length
 
 -- three mint rights on three UTXOs; a BFA asset issues nothing at genesis

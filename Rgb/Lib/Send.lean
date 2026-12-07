@@ -928,7 +928,8 @@ def sendBegin (w : Wallet) (world : World) (o : Online) (recipientMap : List (St
   if !dryRun then w := (saveTransfers w op .initiated).updateBackupInfo now
   return (w, op)
 
-/-- Broadcast an operation and consume its fascia (`broadcast_batch`). -/
+/-- Broadcast an operation, apply its transaction (`afterBroadcast`) and consume its fascia
+(`broadcast_batch`). -/
 def broadcastOp (w : Wallet) (bi : Nat) : Net Wallet := do
   let some b := w.db.batch? bi | throw (.batchTransferNotFound bi)
   let some t := b.txid | throw (.internal "missing txid")
@@ -939,7 +940,8 @@ def broadcastOp (w : Wallet) (bi : Nat) : Net Wallet := do
       Net.ofResult ((w.stock.consumeFascia f .tentative).mapError fun e => .internal (reprStr e))
     | none => pure w.stock
   let now ← Net.now
-  let db := (w.db.markBroadcast op.tx).updateBatch bi fun b =>
+  let w := w.afterBroadcast op.tx now
+  let db := w.db.updateBatch bi fun b =>
     { b with status := .waitingConfirmations, updatedAt := now }
   return { w with db, stock }
 

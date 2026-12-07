@@ -1,4 +1,5 @@
 import Rgb.Lib.Backup
+import Rgb.Lib.Bdk
 import Rgb.Lib.Evm
 import Rgb.Lib.Keys
 import Rgb.Lib.SchemaMap
@@ -125,9 +126,18 @@ structure Wallet where
   keys : SinglesigKeys
   db : Db := {}
   stock : Stock := {}
+  /-- Scripts revealed on the colored keychain (BDK's last revealed index plus one). -/
   coloredNext : Nat := 0
+  /-- Scripts revealed on the vanilla keychain. -/
   vanillaNext : Nat := 0
+  /-- BDK's view of the chain, which syncs and the wallet's broadcasts change. -/
+  bdk : BdkView := {}
   onlineId : Option Nat := none
+  /-- Vanilla scripts a fast sync checks before the last used one (`vanilla_sync_lookback`). -/
+  vanillaSyncLookback : Nat := 0
+  /-- How long a failed witness receive's script stays watched
+  (`failed_witness_receive_grace_secs`). -/
+  failedWitnessReceiveGraceSecs : Nat := 0
   pending : List PendingOp := []
   inbox : List Received := []
   /-- EVM chains checked when going online (`evm_chains`). -/
@@ -217,22 +227,76 @@ def script (w : Wallet) (keychain : String) (i : Nat) : Script :=
 def coloredScript (w : Wallet) (i : Nat) : Script := w.script "colored" i
 def vanillaScript (w : Wallet) (i : Nat) : Script := w.script "vanilla" i
 
-def isColored (w : Wallet) (s : Script) : Bool :=
-  (List.range (w.coloredNext + indexerStopGap)).any fun i => w.coloredScript i == s
+/-- The script at index `i` of a keychain. -/
+def spk (w : Wallet) : KeychainKind → Nat → Script
+  | .external => w.coloredScript
+  | .internal => w.vanillaScript
 
-def isVanilla (w : Wallet) (s : Script) : Bool :=
-  (List.range (w.vanillaNext + indexerStopGap)).any fun i => w.vanillaScript i == s
+/-- Scripts revealed on a keychain. -/
+def revealed (w : Wallet) : KeychainKind → Nat
+  | .external => w.coloredNext
+  | .internal => w.vanillaNext
+
+/-- The keychain and index of a script BDK indexes: revealed or within the lookahead past the last
+revealed one, colored first (`index_of_spk`). -/
+def ownerOf (w : Wallet) (s : Script) : Option (KeychainKind × Nat) :=
+  [KeychainKind.external, .internal].findSome? fun kc =>
+    ((List.range (w.revealed kc + bdkLookahead)).find? (w.spk kc · == s)).map (kc, ·)
+
+def isColored (w : Wallet) (s : Script) : Bool := (w.ownerOf s).any (·.1 == .external)
+
+def isVanilla (w : Wallet) (s : Script) : Bool := (w.ownerOf s).any (·.1 == .internal)
+
+/-- Reveal a keychain up to index `i` (`reveal_to_target`). -/
+def revealTo (w : Wallet) (kc : KeychainKind) (i : Nat) : Wallet :=
+  match kc with
+  | .external => { w with coloredNext := max w.coloredNext (i + 1) }
+  | .internal => { w with vanillaNext := max w.vanillaNext (i + 1) }
+
+/-- Index a transaction entering BDK's graph: an output paying a script within the lookahead
+reveals its keychain up to it. -/
+def indexTx (w : Wallet) (tx : Tx) : Wallet :=
+  tx.outputs.foldl (fun w o => match w.ownerOf o.script with
+    | some (kc, i) => w.revealTo kc i
+    | none => w) w
+
+/-- An output of a graph transaction paying a script BDK indexes (`spk_index().txout`). -/
+def indexedTxout? (w : Wallet) (o : Outpoint) : Option (KeychainKind × Nat × TxOut) :=
+  (w.bdk.txout? o).bind fun out => (w.ownerOf out.script).map fun (kc, i) => (kc, i, out)
+
+/-- The highest index of a keychain an output of BDK's graph pays (`last_used_index`). -/
+def lastUsedIndex (w : Wallet) (kc : KeychainKind) : Option Nat :=
+  (w.bdk.txs.flatMap fun b => b.tx.outputs.filterMap fun o =>
+    (w.ownerOf o.script).bind fun (k, i) => if k == kc then some i else none).max?
+
+/-- Outputs of BDK's canonical transactions paying the wallet (`list_output`). -/
+def localOutputs (w : Wallet) : List LocalOutput := w.bdk.outputs w.ownerOf
+
+/-- Unspent outputs of BDK's canonical transactions paying the wallet (`list_unspent`). -/
+def localUnspents (w : Wallet) : List LocalOutput := w.localOutputs.filter (!·.isSpent)
+
+/-- BDK's canonical transactions relevant to the wallet, with the height each is confirmed at
+(`transactions`): paying one of its scripts or spending an output that pays one. -/
+def canonicalTxs (w : Wallet) : List (Tx × Option BlockHeader) :=
+  w.bdk.canonical.filter fun (tx, _) =>
+    tx.outputs.any (w.ownerOf ·.script |>.isSome) ||
+      tx.inputs.any (w.indexedTxout? ·.prevout |>.isSome)
+
+/-- `w` with the BDK view and revealed scripts of `other`, which BDK keeps in memory when the
+database changes of an operation roll back. -/
+def keepBdk (w other : Wallet) : Wallet :=
+  { w with bdk := other.bdk, coloredNext := other.coloredNext, vanillaNext := other.vanillaNext }
 
 /-- A script of either keychain of the wallet (BDK's `is_mine`). -/
-def isMine (w : Wallet) (s : Script) : Bool := w.isVanilla s || w.isColored s
+def isMine (w : Wallet) (s : Script) : Bool := (w.ownerOf s).isSome
 
 /-- Derivation index of a colored script of the wallet. -/
 def coloredIndex? (w : Wallet) (s : Script) : Option Nat :=
-  (List.range (w.coloredNext + indexerStopGap)).find? (w.coloredScript · == s)
+  (w.ownerOf s).bind fun (kc, i) => if kc == .external then some i else none
 
 /-- Derivation index of a vanilla script of the wallet. -/
 def vanillaIndex? (w : Wallet) (s : Script) : Option Nat :=
-  (List.range (w.vanillaNext + indexerStopGap)).find? (w.vanillaScript · == s)
+  (w.ownerOf s).bind fun (kc, i) => if kc == .internal then some i else none
 
 /-- A new colored address, or colored #0 when colored reuse is on (`get_output_address`). -/
 def coloredOutputAddress (w : Wallet) : Script × Wallet :=
@@ -282,54 +346,14 @@ def checkOnline (w : Wallet) (o : Online) : Result Unit :=
   | none => .error .offline
   | some id => if id == o.id then .ok () else .error .cannotChangeOnline
 
-/-- Whether the wallet made transaction `t`: an outgoing operation's or a vanilla one's. -/
-def ownTx (w : Wallet) (t : Txid) : Bool :=
-  w.db.batchTransfers.any (fun b => !b.incoming && b.txid == some t) ||
-    w.db.walletTransactions.any (·.txid == t)
-
-/-- `bdk_dropped_tx`: the chain no longer holds transaction `t`, replaced or evicted before
-confirming; the wallet's own transactions stay, as BDK keeps them. -/
-def droppedTx (w : Wallet) (c : Chain) (t : Txid) : Bool := (c.findTx? t).isNone && !w.ownTx t
-
-/-- An output BDK lists as unspent: unspent on the chain, or an output of the wallet's own
-transaction the chain does not hold (BDK keeps it), not spent on the chain. -/
-def bdkUnspent (w : Wallet) (c : Chain) (o : Outpoint) : Bool :=
-  c.isUnspent o || (w.ownTx o.txid && (c.findTx? o.txid).isNone && (c.spender? o).isNone)
-
-/-- `drop_db_txos_of_replaced_txs`: the unspent TXOs of dropped transactions go, as their outputs
-do not exist; one with receive colorings only is marked as not existing instead, one with any
-other coloring stays. The model flags only a receive's own output as pending witness, which has
-a receive coloring, so no script is watched again. -/
-def dropReplacedTxos (w : Wallet) (c : Chain) : Wallet :=
-  let keep (t : DbTxo) : Option DbTxo :=
-    if !t.exists_ || t.spent || !w.droppedTx c t.outpoint.txid then some t else
-    match (w.db.colorings.filter (·.txoIdx == t.idx)).map (·.type) with
-    | [] => none
-    | types => if types.all (· == .receive) then some { t with exists_ := false } else some t
-  { w with db := { w.db with txos := w.db.txos.filterMap keep } }
-
-/-- Register the unspent colored outputs the chain shows (`sync_wallet` of the colored keychain
-without spent outputs, `list_unspent`), after dropping the TXOs of dropped transactions. -/
-def sync (w : Wallet) (c : Chain) : Wallet :=
-  let w := w.dropReplacedTxos c
-  let outs := c.allTxs.flatMap fun tx => tx.outputs.zipIdx.filterMap fun (o, i) =>
-    if w.isColored o.script && c.isUnspent (tx.outpoint i) then some (tx.outpoint i, o.value.toNat)
-    else none
-  let db := outs.foldl (fun db (op, v) =>
-    let known := db.txos.any fun t => t.outpoint == op && t.exists_
-    if known then db else (db.setTxo op v).2) w.db
-  { w with db }
-
-/-- Unspent vanilla outputs, as the BDK view of the chain shows them. -/
-def vanillaUtxos (w : Wallet) (c : Chain) : List (Outpoint × Nat) :=
-  c.allTxs.flatMap fun tx => tx.outputs.zipIdx.filterMap fun (o, i) =>
-    let op := tx.outpoint i
-    if w.isVanilla o.script && c.isUnspent op then some (op, o.value.toNat) else none
-
 /-- Vanilla UTXOs BDK's coin selection may spend: mature and not reserved by a pending vanilla
-transaction. -/
-def selectableVanilla (w : Wallet) (c : Chain) : List (Outpoint × Nat) :=
-  (w.vanillaUtxos c).filter fun (o, _) => c.isMature o && !w.db.reservedVanilla.contains o
+transaction; in the order of the blocks confirming them, the unconfirmed last (BDK shuffles
+them). -/
+def selectableVanilla (w : Wallet) : List (Outpoint × Nat) :=
+  let height (u : LocalOutput) : Nat := u.confirmedAt.getD (w.bdk.tip + 1)
+  ((w.localUnspents.filter fun u => u.keychain == .internal && u.mature &&
+    !w.db.reservedVanilla.contains u.outpoint).mergeSort fun a b => height a ≤ height b).map
+    fun u => (u.outpoint, u.txout.value.toNat)
 
 /-- `parse_proxy_auth_keys`: each key under its endpoint's proxy URL. A seed must be hex of
 32 bytes; two endpoints of one URL are refused. -/
@@ -346,31 +370,6 @@ def parseProxyAuthKeys (keys : List (String × String)) :
         s!"endpoint {endpoint} resolves to a proxy URL ({url}) already covered by another entry")
     out := out ++ [(url, ⟨Hex.ofBytes b⟩)]
   return out
-
-/-- `go_online`: proxy keys, EVM chains, the session (one indexer: an existing id stays), then the
-consistency check; a failed check keeps the session and rolls back what its sync added. -/
-def goOnline (w : Wallet) (world : World) (skipConsistencyCheck : Bool := false)
-    (evmChains : List (Nat × Evm.EvmChain) := []) (proxyAuthKeys : List (String × String) := []) :
-    Wallet × Online × Result Unit :=
-  match parseProxyAuthKeys proxyAuthKeys with
-  | .error e => (w, ⟨w.onlineId.getD 0⟩, .error e)
-  | .ok keys =>
-  match Evm.checkEvmChains world.evmNet (w.data.supportedSchemas.contains .bfa) evmChains with
-  | .error e => (w, ⟨w.onlineId.getD 0⟩, .error e)
-  | .ok chains =>
-  let o : Online := ⟨w.onlineId.getD world.now⟩
-  let w := { w with onlineId := some o.id, evmChains := chains, proxyAuthKeys := keys }
-  if skipConsistencyCheck then (w, o, .ok ()) else
-  let synced := w.sync world.chain
-  let ownWaiting := synced.db.batchTransfers.filter fun b =>
-    !b.incoming && b.status == .waitingCounterparty
-  let spentByOwn (op : Outpoint) : Bool := ownWaiting.any fun b =>
-    b.txid.any fun t => (synced.pending.find? (·.txid == t)).any (·.tx.spends op)
-  let diff := synced.db.txos.filter fun t =>
-    !t.spent && t.exists_ && !synced.bdkUnspent world.chain t.outpoint && !spentByOwn t.outpoint
-  if diff.isEmpty then (synced, o, .ok ())
-  else
-    (w, o, .error (.inconsistency s!"spent bitcoins with another wallet: {diff.map (·.outpoint)}"))
 
 /-- A fresh operation key (`gen_ed25519`); its seed names the wallet, the time and a counter. -/
 def newOperationKey (w : Wallet) (now : Nat) : ProxyCrypto.SecretKey × Wallet :=
@@ -444,18 +443,16 @@ def balanceOf (w : Wallet) (assetId : String) (now : Option Nat := none) : Balan
   let cap (n : Nat) : Nat := min n Bound.u64
   ⟨cap settled, cap future, cap (settled - unspendable.sum)⟩
 
-/-- Bitcoin balance per keychain (`get_btc_balance`): settled = confirmed and mature, future = all,
-spendable = future minus immature coinbase outputs, and on the vanilla keychain minus the outputs
-reserved by pending vanilla operations. -/
-def btcBalance (w : Wallet) (c : Chain) : BtcBalance :=
-  let van := w.vanillaUtxos c
-  let reserved := w.db.reservedVanilla
-  let col := (w.db.txos.filter fun t => !t.spent && c.isUnspent t.outpoint).map fun t => (t.outpoint, t.btcAmount)
-  let sum (l : List (Outpoint × Nat)) : Nat := (l.map (·.2)).sum
-  let bal (l : List (Outpoint × Nat)) (res : List Outpoint) : Balance :=
-    ⟨sum (l.filter fun (o, _) => c.confirmations o.txid > 0 && c.isMature o), sum l,
-     sum l - sum (l.filter (!c.isMature ·.1)) - sum (l.filter (res.contains ·.1))⟩
-  ⟨bal van reserved, bal col []⟩
+/-- Bitcoin balance per keychain over BDK's unspent outputs (`get_btc_balance`): settled =
+confirmed and mature, future = all, spendable = future minus immature coinbase outputs, and on the
+vanilla keychain minus the outputs reserved by pending vanilla operations. -/
+def btcBalance (w : Wallet) : BtcBalance :=
+  let bal (kc : KeychainKind) (res : List Outpoint) : Balance :=
+    let l := w.localUnspents.filter (·.keychain == kc)
+    let sum (l : List LocalOutput) : Nat := (l.map (·.txout.value.toNat)).sum
+    ⟨sum (l.filter fun u => u.confirmedAt.isSome && u.mature), sum l,
+     sum l - sum (l.filter (!·.mature)) - sum (l.filter (res.contains ·.outpoint))⟩
+  ⟨bal .internal w.db.reservedVanilla, bal .external []⟩
 
 /-! ## Views -/
 
@@ -471,34 +468,41 @@ def assetBalance (w : Wallet) (assetId : String) (now : Option Nat := none) : Re
 
 /-- `list_unspents`: the colored TXOs not spent, or spent by a transfer waiting for confirmations,
 with their settled or future allocations (only the settled ones with `settledOnly`), a spent one
-only with some; then the vanilla UTXOs. A derivation index is given when the chain knows the
-output's transaction; `now` tells which reusable invoices are live. -/
-def listUnspents (w : Wallet) (c : Chain) (settledOnly : Bool := false)
-    (now : Option Nat := none) : List Unspent :=
+only with some; then BDK's unspent vanilla outputs. A colored TXO's derivation index is given when
+BDK's index holds its output; `now` tells which reusable invoices are live. -/
+def listUnspents (w : Wallet) (settledOnly : Bool := false) (now : Option Nat := none) :
+    List Unspent :=
   let waiting := (w.db.assetTransfers.filter fun a =>
     (w.db.batch? a.batchTransferIdx).any (·.status == .waitingConfirmations)).map (·.idx)
   let almostSpent := (w.db.colorings.filter (waiting.contains ·.assetTransferIdx)).map (·.txoIdx)
   let colored := (w.db.txos.filter fun t => !t.spent || almostSpent.contains t.idx).filterMap
     fun t =>
       let allocs := (w.db.allocationsOn t).filter fun a => a.settled || a.future
-      let index := (c.output? t.outpoint).bind (w.coloredIndex? ·.script)
+      let index := (w.indexedTxout? t.outpoint).bind fun (kc, i, _) =>
+        if kc == .external then some i else none
       if allocs.isEmpty && t.spent then none
       else some ⟨{ outpoint := t.outpoint, btcAmount := t.btcAmount, colorable := true
                    exists_ := t.exists_, derivationIndex := index },
         (allocs.filter fun a => !settledOnly || a.settled).map
           fun a => ⟨a.assetId, a.assignment, a.settled⟩,
         w.db.pendingBlinded t now⟩
-  colored ++ (w.vanillaUtxos c).map fun (op, v) =>
-    ⟨{ outpoint := op, btcAmount := v, colorable := false, exists_ := true
-       derivationIndex := (c.output? op).bind (w.vanillaIndex? ·.script) }, [], 0⟩
+  colored ++ (w.localUnspents.filter (·.keychain == .internal)).map fun o =>
+    ⟨{ outpoint := o.outpoint, btcAmount := o.txout.value.toNat, colorable := false
+       exists_ := true, derivationIndex := some o.index }, [], 0⟩
 
-/-- `list_transactions`: the chain's transactions paying or spending the wallet's scripts, newest
-first: the mempool's from the last, then each block's from the highest block, a block's
-transactions from the last. The type is the first that matches: a drain, a create-UTXOs, the TXID
-of a batch transfer (an incoming one too), a send-BTC, else incoming. A coinbase pays no fee. -/
-def listTransactions (w : Wallet) (c : Chain) : List Transaction :=
-  let spent (o : Outpoint) : Option Nat :=
-    (c.output? o).bind fun out => if w.isMine out.script then some out.value.toNat else none
+/-- `a` goes before `b` in a descending lexicographic order. -/
+def lexGe : List Nat → List Nat → Bool
+  | [], _ => true
+  | _, [] => true
+  | x :: xs, y :: ys => x > y || (x == y && lexGe xs ys)
+
+/-- `list_transactions`: BDK's canonical transactions of the wallet, newest position first: the
+unconfirmed ones (those never seen first), by when first then last seen, then the confirmed ones
+by block, one block's in the canonical order. The type is the first that matches: a drain, a
+create-UTXOs, the TXID of a batch transfer (an incoming one too), a send-BTC, else incoming. Sent
+and received are the sats of the wallet's outputs it spends and pays (`sent_and_received`), the
+fee is computed from the outputs it spends (a funding transaction without inputs pays none). -/
+def listTransactions (w : Wallet) : List Transaction :=
   let rows (t : WalletTransactionType) : List Txid :=
     (w.db.walletTransactions.filter (·.type == t)).map (·.txid)
   let batchTxids := w.db.batchTransfers.filterMap (·.txid)
@@ -508,16 +512,19 @@ def listTransactions (w : Wallet) (c : Chain) : List Transaction :=
     else if batchTxids.contains t then .rgbSend
     else if (rows .sendBtc).contains t then .sendBtc
     else .incoming
-  let newest : List (Tx × Option BlockTime) := c.mempool.reverse.map (·, none) ++
-    c.blocks.reverse.flatMap fun b => b.txs.reverse.map (·, some ⟨b.height, b.timestamp⟩)
-  newest.filterMap fun (tx, time) =>
-    let sentSats := tx.inputs.filterMap (spent ·.prevout)
-    let ownOuts := tx.outputs.filter (w.isMine ·.script)
-    if sentSats.isEmpty && ownOuts.isEmpty then none
-    else some { transactionType := kind tx.txid, txid := tx.txid
-                received := (ownOuts.map (·.value.toNat)).sum, sent := sentSats.sum
-                fee := if tx.isCoinbase then 0 else c.inputValue tx - tx.totalOut
-                confirmationTime := time }
+  let opt (o : Option Nat) : List Nat := [if o.isNone then 1 else 0, o.getD 0]
+  let key (x : Tx × Option BlockHeader) : List Nat := match x.2 with
+    | some b => [0, b.height]
+    | none =>
+      let seen := (w.bdk.tx? x.1.txid).map fun b => (b.firstSeen, b.lastSeen)
+      1 :: opt (seen.bind (·.1)) ++ opt (seen.bind (·.2))
+  (w.canonicalTxs.mergeSort fun a b => lexGe (key a) (key b)).map fun (tx, h) =>
+    let sent := (tx.inputs.filterMap fun i => (w.indexedTxout? i.prevout).map (·.2.2)).map
+      (·.value.toNat)
+    let received := (tx.outputs.filter (w.ownerOf ·.script |>.isSome)).map (·.value.toNat)
+    { transactionType := kind tx.txid, txid := tx.txid, received := received.sum
+      sent := sent.sum, fee := (w.bdk.fee? tx).getD 0
+      confirmationTime := h.map fun b => ⟨b.height, b.time⟩ }
 
 /-- `psbt_signature_count`: the ECDSA and taproot script-path signatures of every input, refused
 past the `u16` bound. -/

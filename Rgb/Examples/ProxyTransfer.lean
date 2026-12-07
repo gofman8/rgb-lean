@@ -510,7 +510,7 @@ def iidQ : String := invoiceId rq.2.2.recipientId rq.2.2.publicKey
 -- the invoice row is live until the retention deadline plus the clock skew margin
 #guard rq.1.db.invoices.map (fun i => (i.quota, i.deadline)) == [(2, exp + 86400 + 300)]
 -- its UTXO keeps a slot for each transfer it can still take
-#guard ((rq.1.listUnspents rq.2.1.chain).map (·.pendingBlinded)).contains 2
+#guard ((rq.1.listUnspents).map (·.pendingBlinded)).contains 2
 def q1 : Wallet × PendingOp := (aliceBegin alice5 rq.2.1 [toProxy rq.2.2 100]).toOption.get!
 def q1e : Wallet × World × List (String × Consignment) := aliceEnd q1 rq.2.1
 def q2 : Wallet × PendingOp := (aliceBegin q1e.1 q1e.2.1 [toProxy rq.2.2 100]).toOption.get!
@@ -553,7 +553,7 @@ def quotaReceive (eps : List String) (q : Nat) : Result String :=
   == .error (.invalidQuota "a blind invoice can receive at most 5 transfers")
 /-- The most slots a UTXO of Bob's keeps at time `t`. -/
 def slotsAt (t : Nat) : Nat :=
-  ((rq.1.listUnspents rq.2.1.chain (now := some t)).map (·.pendingBlinded)).foldl max 0
+  ((rq.1.listUnspents (now := some t)).map (·.pendingBlinded)).foldl max 0
 -- the invoice keeps both its slots until its deadline, then only its receive's
 #guard slotsAt (exp + 86400 + 299) == 2 && slotsAt (exp + 86400 + 300) == 1
 
@@ -574,7 +574,7 @@ def bobRBatch : DbBatchTransfer := (bobR.db.batch? inv1.batchTransferIdx).getD d
 def expired : Wallet × World × Result Bool := bobR.failTransfers (wR.setTime (exp + 301)) bobO
 #guard expired.2.2 == .ok true && statusOf expired.1 inv1.batchTransferIdx == some .failed
 -- its UTXO is free again
-#guard ((expired.1.listUnspents expired.2.1.chain).filter (·.pendingBlinded > 0)).isEmpty
+#guard ((expired.1.listUnspents).filter (·.pendingBlinded > 0)).isEmpty
 
 /-! ## Failing a send: the signed transaction is revoked -/
 
@@ -775,8 +775,13 @@ def aliceGone : Refreshed := refreshed aliceP gone aliceO
 def inputSpent : World :=
   let tx := mkTx (begunP.2.tx.inputs.map (·.prevout)) [⟨500, .p2wpkh "elsewhere"⟩]
   { gone with chain := ((gone.chain.broadcast tx).toOption.getD gone.chain).mine }
--- with an input spent elsewhere she fails
-#guard reported (refreshed aliceP inputSpent aliceO) sendIdx == some ⟨some .failed, none⟩
+-- with an input spent elsewhere she fails once a sync shows BDK the transaction spending it: a
+-- refresh syncs no outgoing transfer, and her colored fast sync does not query its scripts
+#guard reported (refreshed aliceP inputSpent aliceO) sendIdx == some ⟨none, none⟩
+#guard ((aliceP.sync inputSpent aliceO ⟨.colored, .fastSync⟩).map fun w =>
+  reported (refreshed w inputSpent aliceO) sendIdx) == .ok (some ⟨none, none⟩)
+#guard ((aliceP.sync inputSpent aliceO ⟨.colored, .fullSync⟩).map fun w =>
+  reported (refreshed w inputSpent aliceO) sendIdx) == .ok (some ⟨some .failed, none⟩)
 
 /-! ## Failing a send a proxy recipient already holds -/
 

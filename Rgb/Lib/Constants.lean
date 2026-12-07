@@ -57,6 +57,8 @@ def backupVersion : Nat := 1
 def proxyProtocolVersion : String := "1.0"
 /-- Stop gap of a full scan (`INDEXER_STOP_GAP`). -/
 def indexerStopGap : Nat := 20
+/-- How long a fast sync watches the scripts of a dropped transaction (`DROPPED_TX_WATCH_SECS`). -/
+def droppedTxWatchSecs : Nat := 14 * 24 * 60 * 60
 
 /-! ## Wallet directory -/
 

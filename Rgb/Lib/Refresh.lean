@@ -66,17 +66,24 @@ def confirmationsOf (c : Chain) (t : Txid) : Option Nat :=
   | _ => some (c.confirmations t)
 
 /-- Fail a batch (`fail_batch_transfer`): drop its reservations; the outputs of an incoming
-batch's witness receives stop waiting for it (`clean_failed_witness_receives`; the model flags a
-receive's own output only, so the receive's script adds no output). -/
+batch's witness receives stop waiting for it, by outpoint or by the script BDK's graph shows them
+paying, when the receive's script is its own (`clean_failed_witness_receives`). -/
 def failBatch (w : Wallet) (now bi : Nat) : Wallet :=
-  let txid := (w.db.batch? bi).bind fun b => if b.incoming then b.txid else none
-  let witnessOut (t : DbTransfer) : Option Outpoint :=
-    match txid, t.recipientType with
-    | some x, some (.witness (some v)) => some ⟨x, v⟩
+  let incoming := (w.db.batch? bi).any (·.incoming)
+  let txid := (w.db.batch? bi).bind (·.txid)
+  let witness := (w.db.transfersOfBatch bi).filter fun t => match t.recipientType with
+    | some (.witness _) => incoming
+    | _ => false
+  let outs := witness.filterMap fun t => match txid, t.recipientType with
+    | some x, some (.witness (some v)) => some (⟨x, v⟩ : Outpoint)
     | _, _ => none
-  let outs := (w.db.transfersOfBatch bi).filterMap witnessOut
+  let scripts := (witness.filter (·.receiveDir.isNone)).filterMap fun t =>
+    t.recipientId.bind scriptOfRecipientId
+  let pays (t : DbTxo) : Bool := (w.bdk.txout? t.outpoint).any (scripts.contains ·.script)
   let unflag (t : DbTxo) : DbTxo :=
-    if outs.contains t.outpoint then { t with pendingWitness := false } else t
+    if t.pendingWitness && (outs.contains t.outpoint || pays t) then
+      { t with pendingWitness := false }
+    else t
   let db := w.db.updateBatch bi fun b => { b with status := .failed, updatedAt := now }
   { w with db := { db with
       reserved := db.reserved.filter (·.forColored != some bi)
@@ -338,7 +345,7 @@ def runReleases (w : Wallet) : Net Wallet := do
 mint (an ACK already recorded, or no operation on the sender proxy, does not stop the refusal;
 any other error does); then the receive fails, its valid copy goes, and the outputs waiting for
 a witness receive that pay its script stop waiting, unless the script is shared with other
-receives (`unflag_pending_witness_txos`; the chain tells what a known output pays). -/
+receives (`unflag_pending_witness_txos`; BDK's graph tells what a known output pays). -/
 def refuseConsignment (w : Wallet) (b : DbBatchTransfer) (tr : DbTransfer) (mode : ReceiveMode)
     (mint : Bool := false) : Net (Wallet × Option TransferStatus) := do
   let now ← Net.now
@@ -349,13 +356,9 @@ def refuseConsignment (w : Wallet) (b : DbBatchTransfer) (tr : DbTransfer) (mode
       match ← Net.attempt (nack recipient) with
       | .ok _ | .error (.proxyCannotChange _) | .error .operationNotFound => pure ()
       | .error e => throw e
-  let chain := (← get).chain
-  let script? : Option Script := (tr.recipientId.bind fun r => (Beneficiary.parse r).toOption).bind
-    fun (_, b) => match b with
-      | .witnessVout s => some s
-      | .blindedSeal _ => none
+  let script? : Option Script := tr.recipientId.bind scriptOfRecipientId
   let pays (t : DbTxo) : Bool :=
-    script?.any fun s => (chain.output? t.outpoint).any (·.script == s)
+    script?.any fun s => (w.bdk.txout? t.outpoint).any (·.script == s)
   let db := w.db.updateBatch b.idx fun x => { x with status := .failed, updatedAt := now }
   let unflag (t : DbTxo) : DbTxo :=
     if tr.receiveDir.isNone && t.pendingWitness && pays t then { t with pendingWitness := false }
@@ -581,7 +584,7 @@ def processReceived (w : Wallet) (b : DbBatchTransfer) (file : Payload) (mode : 
     if id != toString c.contractId then return ← refuse false
   -- the blinded UTXO is gone, or does not exist, if its transaction was dropped
   if let some (.blind o) := tr.recipientType then
-    if !((w.db.txo? o).any fun t => t.exists_ || !w.droppedTx world.chain t.outpoint.txid) then
+    if !((w.db.txo? o).any fun t => t.exists_ || !w.bdk.dropped t.outpoint.txid) then
       return ← refuse false
   let mut blinding : Option UInt64 := none
   if let .proxy d := mode then
@@ -845,12 +848,12 @@ def waitSafeHeight (w : Wallet) (b : DbBatchTransfer) : Net (Wallet × Option Tr
 
 /-- Wait for confirmations (`wait_confirmations`): enough confirmations settle the transfer. An
 incoming one is accepted into the stash, raising an IFA asset's known circulating supply to what
-the stash knows was issued; a witness receive first syncs the colored outputs, then its own
-output stops waiting. An outgoing one changes only its status. An incoming transfer with a
-broadcast deadline whose transaction is not confirmed fails a day after the deadline; before the
-deadline a released transaction missing from the chain is broadcast again (a failure is only
-logged). -/
-def waitConfirmations (w : Wallet) (b : DbBatchTransfer) :
+the stash knows was issued; a witness receive first syncs the colored outputs (a fast sync,
+unless skipped), then its own output stops waiting. An outgoing one changes only its status. An
+incoming transfer with a broadcast deadline whose transaction is not confirmed fails a day after
+the deadline; before the deadline a released transaction missing from the chain is broadcast
+again (a failure is only logged). -/
+def waitConfirmations (w : Wallet) (b : DbBatchTransfer) (skipSync : Bool := false) :
     Net (Wallet × Option TransferStatus) := do
   let some txid := b.txid | return (w, none)
   let world ← get
@@ -872,10 +875,11 @@ def waitConfirmations (w : Wallet) (b : DbBatchTransfer) :
       else return (w, none)
     let mut w := w
     if b.incoming then
-      -- a witness receive syncs the colored outputs, then its own output stops waiting
+      -- a witness receive syncs the colored outputs unless skipped, then its own output stops
+      -- waiting
       if let some (_, tr) := w.db.incomingTransfer? b.idx then
         if let some (.witness (some v)) := tr.recipientType then
-          let w1 := w.sync world.chain
+          let w1 := if skipSync then w else w.fastSyncColored world
           let settle (t : DbTxo) : DbTxo :=
             if t.outpoint == ⟨txid, v⟩ then { t with pendingWitness := false } else t
           w := { w1 with db := { w1.db with txos := w1.db.txos.map settle } }
@@ -936,13 +940,13 @@ def waitBroadcast (w : Wallet) (b : DbBatchTransfer) : Net (Wallet × Option Tra
 
 /-! ## Sending -/
 
-/-- `tx_inputs_spent_elsewhere`: a confirmed transaction other than the operation's spends one
-of its inputs, so it can never confirm. -/
-def txInputsSpentElsewhere (w : Wallet) (b : DbBatchTransfer) (c : Chain) : Bool :=
+/-- `tx_inputs_spent_elsewhere`: a transaction BDK's view holds as confirmed, other than the
+operation's, spends one of its inputs, so it can never confirm. -/
+def txInputsSpentElsewhere (w : Wallet) (b : DbBatchTransfer) : Bool :=
   match b.txid.bind fun t => w.pending.find? (·.txid == t) with
   | none => false
   | some op => op.tx.inputs.any fun i =>
-    c.minedTxs.any fun (x, _) => x.txid != op.txid && x.spends i.prevout
+    w.canonicalTxs.any fun (x, h) => h.isSome && x.txid != op.txid && x.spends i.prevout
 
 /-- `complete_batch_if_tx_on_chain`: an outgoing operation whose transaction a recipient
 broadcast is completed. -/
@@ -975,7 +979,7 @@ def tryCompleteBatch (w : Wallet) (b : DbBatchTransfer) : Net (Wallet × Option 
   if !released && b.isExpired now then return (w.failBatch now b.idx, some .failed)
   if released && trs.any (·.invoiceExpiration.any (· ≤ now + proxyClockSkewMarginSecs)) then
     if let some (w', st) ← w.completeBatchIfTxOnChain b then return (w', some st)
-    if w.txInputsSpentElsewhere b (← get).chain then return (w.failBatch now b.idx, some .failed)
+    if w.txInputsSpentElsewhere b then return (w.failBatch now b.idx, some .failed)
     return (w, none)
   return (← w.broadcastOp b.idx, some .waitingConfirmations)
 
@@ -1040,9 +1044,10 @@ def provideOutOfBandAck (w : Wallet) (world : World) (o : Online) (recipientId :
 
 /-- `refresh_transfer`: one waiting transfer, unless the filter leaves it out. A legacy transfer
 waiting for its counterparty fails. A proxy recipient waiting for the broadcast asks the sender
-proxy for the transaction when the chain does not show it yet. -/
-def refreshTransfer (w : Wallet) (b : DbBatchTransfer) (filter : List RefreshFilter) :
-    Net (Wallet × Option TransferStatus) := do
+proxy for the transaction when the chain does not show it yet. `skipSync` skips the sync of a
+witness receive reaching its confirmations. -/
+def refreshTransfer (w : Wallet) (b : DbBatchTransfer) (filter : List RefreshFilter)
+    (skipSync : Bool := false) : Net (Wallet × Option TransferStatus) := do
   if !filter.isEmpty then
     let requested := (RefreshTransferStatus.ofStatus? b.status).map (⟨·, b.incoming⟩)
     if !(requested.any filter.contains) then return (w, none)
@@ -1053,12 +1058,12 @@ def refreshTransfer (w : Wallet) (b : DbBatchTransfer) (filter : List RefreshFil
   | .waitingSafeHeight => w.waitSafeHeight b
   | .waitingBroadcast =>
     let some (_, tr) := w.db.incomingTransfer? b.idx | throw (.internal "missing transfer")
-    if w.db.usesOutOfBand tr then w.waitConfirmations b
+    if w.db.usesOutOfBand tr then w.waitConfirmations b skipSync
     else
-      let (w, st) ← w.waitConfirmations b
+      let (w, st) ← w.waitConfirmations b skipSync
       if st.isSome then return (w, st)
       w.waitBroadcast b
-  | .waitingConfirmations => w.waitConfirmations b
+  | .waitingConfirmations => w.waitConfirmations b skipSync
   | _ => return (w, none)
 
 /-- `add_invoice_transfer`: a later transfer to a reusable invoice gets an incoming transfer of
@@ -1170,8 +1175,8 @@ def discoverInvoiceTransfers (w : Wallet) (assetId : Option String) : Net Wallet
 transfer, of an asset if given, that the filter keeps is refreshed independently. A failure is
 reported for its batch and leaves it unchanged, its queued releases dropped, while what it did on
 the proxies, the chain and the wallet's files stays. The releases queued stay for the commit. -/
-def refreshStep (w : Wallet) (assetId : Option String) (filter : List RefreshFilter) :
-    Net (Wallet × List (Nat × RefreshedTransfer)) := do
+def refreshStep (w : Wallet) (assetId : Option String) (filter : List RefreshFilter)
+    (skipSync : Bool := false) : Net (Wallet × List (Nat × RefreshedTransfer)) := do
   let discover := filter.isEmpty || filter.contains ⟨.waitingCounterparty, true⟩
   let mut w ← if discover then w.discoverInvoiceTransfers assetId else pure w
   let mut out : List (Nat × RefreshedTransfer) := []
@@ -1179,7 +1184,7 @@ def refreshStep (w : Wallet) (assetId : Option String) (filter : List RefreshFil
     b.status.isWaiting &&
       assetId.all fun id => (w.db.assetTransfersOf b.idx).any (·.assetId == some id)
   for b in batches do
-    match ← Net.attempt (w.refreshTransfer b filter) with
+    match ← Net.attempt (w.refreshTransfer b filter skipSync) with
     | .ok (w', st) =>
       w := w'
       out := out ++ [(b.idx, ⟨st, none⟩)]
@@ -1189,13 +1194,13 @@ def refreshStep (w : Wallet) (assetId : Option String) (filter : List RefreshFil
 /-- Refresh every waiting transfer (`refresh`): `refreshStep`, then its changes are saved and the
 releases it queued run. -/
 def refresh (w : Wallet) (world : World) (o : Online) (assetId : Option String := none)
-    (filter : List RefreshFilter := []) :
+    (filter : List RefreshFilter := []) (skipSync : Bool := false) :
     Result (Wallet × World × List (Nat × RefreshedTransfer)) := do
   w.checkOnline o
   let now := world.now
   if let some id := assetId then discard (w.asset? id)
   let step : Net (Wallet × List (Nat × RefreshedTransfer)) := do
-    let (w, out) ← w.refreshStep assetId filter
+    let (w, out) ← w.refreshStep assetId filter skipSync
     return (← w.runReleases, out)
   let (r, world) := step.exec world
   let (w, out) ← r
@@ -1253,7 +1258,7 @@ def tryFailBatchTransfer (w : Wallet) (b : DbBatchTransfer) (revokeReleased : Bo
   let expired := if b.incoming then b.incomingExpired now else b.expiredBeyondSkewMargin now
   let mut w := w
   let mut st : Option TransferStatus := none
-  match ← Net.attempt (w.refreshTransfer b []) with
+  match ← Net.attempt (w.refreshTransfer b [] (skipSync := true)) with
   | .ok (w', s) =>
     w := w'
     st := s
@@ -1322,15 +1327,18 @@ def failTransfersStep (w : Wallet) (batchIdx : Option Nat) (noAssetOnly : Bool) 
         | .error _ => pure ()
     return (w, changed, false)
 
-/-- Fail transfers (`fail_transfers`): with an index, a fallible transfer that no counterparty
-can still complete; without, every expired fallible one and every sent mint whose lock expired.
-What it did is kept even when it then reports that the requested transfer cannot be failed. -/
+/-- Fail transfers (`fail_transfers`): a colored fast sync unless skipped, then with an index, a
+fallible transfer that no counterparty can still complete; without, every expired fallible one
+and every sent mint whose lock expired. What it did is kept even when it then reports that the
+requested transfer cannot be failed; a failure keeps only what its sync brought into BDK's
+view. -/
 def failTransfers (w : Wallet) (world : World) (o : Online) (batchIdx : Option Nat := none)
-    (noAssetOnly : Bool := false) : Wallet × World × Result Bool :=
+    (noAssetOnly : Bool := false) (skipSync : Bool := false) : Wallet × World × Result Bool :=
   match w.checkOnline o with
   | .error e => (w, world, .error e)
   | .ok () =>
-    match (w.failTransfersStep batchIdx noAssetOnly).exec world with
+    let synced := if skipSync then w else w.fastSyncColored world
+    match (synced.failTransfersStep batchIdx noAssetOnly).exec world with
     | (.ok (w', changed, cannotFail), world') =>
       -- saved: the releases queued by the transfers refreshed run
       let (w', world') := match w'.runReleases.exec world' with
@@ -1338,7 +1346,7 @@ def failTransfers (w : Wallet) (world : World) (o : Online) (batchIdx : Option N
         | (.error _, world'') => (w', world'')
       let w' := if changed then w'.updateBackupInfo world.now else w'
       (w', world', if cannotFail then .error .cannotFailBatchTransfer else .ok changed)
-    | (.error e, world') => (w, world', .error e)
+    | (.error e, world') => (w.keepBdk synced, world', .error e)
 
 /-- Delete failed transfers (`delete_transfers`); their colorings, their transport endpoints and
 the outputs they registered but never saw go too: those they color and those of their transaction
@@ -1379,14 +1387,6 @@ def deleteTransfers (w : Wallet) (now : Nat) (batchIdx : Option Nat := none) (no
       reserved := db.reserved.filter (·.forColored != some bi) }) w.db
   let w := { w with db }
   return (if targets.isEmpty then w else w.updateBackupInfo now, !targets.isEmpty)
-
-/-- `sync`: sync a keychain; the colored one registers new TXOs and drops those of dropped
-transactions (`Wallet.sync`), the vanilla one changes only BDK's view, which the model reads from
-the chain. -/
-def syncKeychain (w : Wallet) (world : World) (o : Online) (colored : Bool := true) :
-    Result Wallet := do
-  w.checkOnline o
-  return if colored then w.sync world.chain else w
 
 end Wallet
 

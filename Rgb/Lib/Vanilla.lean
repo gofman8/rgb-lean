@@ -1,4 +1,4 @@
-import Rgb.Lib.Wallet
+import Rgb.Lib.Sync
 
 /-!
 # Bitcoin-only operations
@@ -60,16 +60,6 @@ def Db.finalizeVanilla (db : Db) (txid : Txid) (type : WalletTransactionType) : 
   | none =>
     let (i, d) := db.fresh
     { d with walletTransactions := d.walletTransactions ++ [⟨i, txid, type⟩] }
-
-/-- After a broadcast: the transaction's inputs are spent, its outputs exist. -/
-def Db.markBroadcast (db : Db) (tx : Tx) : Db :=
-  let upd (t : DbTxo) : DbTxo :=
-    if tx.spends t.outpoint then { t with spent := true }
-    else if t.outpoint.txid == tx.txid then { t with exists_ := true } else t
-  { db with txos := db.txos.map upd
-            reserved := db.reserved.filter fun r => !(r.forColored.isSome && tx.spends r.outpoint) }
-
-/-! ## BDK's coin selection -/
 
 /-- A UTXO BDK may spend, with its sats. -/
 abbrev Coin := Outpoint × Nat
@@ -176,19 +166,21 @@ def buildTx (inputs : List (Outpoint × Nat)) (outputs : List TxOut) (change : S
 /-- Vanilla change address: #0 with vanilla reuse, else the next one. -/
 def vanillaChange (w : Wallet) : Script × Wallet := w.vanillaAddress
 
-/-- `create_utxos_begin`: online, then how many colored outputs to make and the unsigned
-transaction; unless a dry run, its inputs are reserved and a backup becomes required. -/
+/-- `create_utxos_begin`: online and the fee rate, then a vanilla fast sync unless skipped, how many
+colored outputs to make and the unsigned transaction spending BDK's selectable vanilla outputs;
+unless a dry run, its inputs are reserved and a backup becomes required. -/
 def createUtxosBegin (w : Wallet) (world : World) (o : Online) (upTo : Bool)
     (num : Option Nat := none) (size : Option Nat := none) (feeRate : Nat)
-    (dryRun : Bool := false) : Result (Wallet × Tx) := do
+    (dryRun : Bool := false) (skipSync : Bool := false) : Result (Wallet × Tx) := do
   w.checkOnline o
   checkFeeRate feeRate
+  let w := if skipSync then w else w.fastSyncVanilla world
   let mut n := num.getD utxoNum
   if upTo then
     let free := (w.availableAllocations w.db.reservedColored (now := some world.now)).length
     if free ≥ n then throw .allocationsAlreadyAvailable
     n := n - free
-  let inputs := w.selectableVanilla world.chain
+  let inputs := w.selectableVanilla
   let usable := (inputs.map (·.2)).sum
   let sz := size.getD utxoSize
   if sz == 0 then throw .invalidAmountZero
@@ -225,8 +217,9 @@ def checkVanillaEnd (w : Wallet) (txid : Txid) (type : WalletTransactionType) : 
 
 /-- End a vanilla operation (`create_utxos_end`, `send_btc_end`, `drain_to_end`): online,
 `checkVanillaEnd`, finalize its row, register the wallet's colored outputs, broadcast
-(`broadcastOn`), mark the spent inputs; a backup becomes required. Finalizing cannot fail, so the
-order rgb-lib gives each end leaves the same result. Returns the colored outputs made. -/
+(`broadcastOn`) and apply the transaction (`afterBroadcast`); a backup becomes required.
+Finalizing cannot fail, so the order rgb-lib gives each end leaves the same result. Returns the
+colored outputs BDK lists for the transaction. -/
 def vanillaEnd (w : Wallet) (world : World) (o : Online) (tx : Tx)
     (type : WalletTransactionType) : Result (Wallet × World × Nat) := do
   w.checkOnline o
@@ -237,8 +230,9 @@ def vanillaEnd (w : Wallet) (world : World) (o : Online) (tx : Tx)
   for (o, i) in colored do
     db := (db.setTxo (tx.outpoint i) o.value.toNat (exists_ := false)).2
   let chain ← broadcastOn world.chain tx
-  db := db.markBroadcast tx
-  return ({ w with db }.updateBackupInfo world.now, { world with chain }, colored.length)
+  let w := { w with db }.afterBroadcast tx world.now
+  let made := w.localUnspents.filter fun u => u.outpoint.txid == txid && u.keychain == .external
+  return (w.updateBackupInfo world.now, { world with chain }, made.length)
 
 /-- Vanilla transactions begun and not ended: they still reserve their inputs
 (`list_pending_vanilla_txs`). -/
@@ -262,22 +256,24 @@ def createUtxosEnd (w : Wallet) (world : World) (o : Online) (tx : Tx) :
 
 /-- `create_utxos`: begin, sign, end. A watch-only wallet cannot sign. -/
 def createUtxos (w : Wallet) (world : World) (o : Online) (upTo : Bool) (num : Option Nat := none)
-    (size : Option Nat := none) (feeRate : Nat := 1) : Result (Wallet × World × Nat) := do
+    (size : Option Nat := none) (feeRate : Nat := 1) (skipSync : Bool := false) :
+    Result (Wallet × World × Nat) := do
   if w.keys.watchOnly then throw .watchOnly
   w.checkOnline o
-  let (w, tx) ← w.createUtxosBegin world o upTo num size feeRate (dryRun := true)
+  let (w, tx) ← w.createUtxosBegin world o upTo num size feeRate (dryRun := true) skipSync
   w.vanillaEnd world o tx .createUtxos
 
-/-- `send_btc_begin_impl`: the fee rate, a recipient at its dust limit or above, then BDK's coin
-selection over the mature vanilla UTXOs that no DB TXO or reservation holds (colored UTXOs, those
-the DB does not know yet too, stay out). The recipient comes first and the change last; the change
-address is taken when there is change or with vanilla reuse. Unless a dry run, the inputs are
-reserved. -/
+/-- `send_btc_begin_impl`: the fee rate, a vanilla fast sync unless skipped, a recipient at its
+dust limit or above, then BDK's coin selection over the mature vanilla UTXOs that no DB TXO or
+reservation holds (colored UTXOs, those the DB does not know yet too, stay out). The recipient
+comes first and the change last; the change address is taken when there is change or with vanilla
+reuse. Unless a dry run, the inputs are reserved. -/
 def sendBtcBeginImpl (w : Wallet) (world : World) (script : Script) (amount feeRate : Nat)
-    (dryRun : Bool) : Result (Wallet × Tx) := do
+    (dryRun : Bool) (skipSync : Bool := false) : Result (Wallet × Tx) := do
   checkFeeRate feeRate
+  let w := if skipSync then w else w.fastSyncVanilla world
   let unspendable := w.db.txos.map (·.outpoint)
-  let cands := (w.selectableVanilla world.chain).filter (!unspendable.contains ·.1)
+  let cands := w.selectableVanilla.filter (!unspendable.contains ·.1)
   let (chg, wChg) := w.vanillaAddress
   if amount < dustLimit script then throw .outputBelowDustLimit
   let cs ← coinSelect cands feeRate (amount + feeRate * Tx.vsizeOf 0 1) chg
@@ -290,9 +286,9 @@ def sendBtcBeginImpl (w : Wallet) (world : World) (script : Script) (amount feeR
 /-- `send_btc_begin`: online, then `sendBtcBeginImpl`; a backup becomes required unless a dry
 run. -/
 def sendBtcBegin (w : Wallet) (world : World) (o : Online) (script : Script) (amount feeRate : Nat)
-    (dryRun : Bool := false) : Result (Wallet × Tx) := do
+    (dryRun : Bool := false) (skipSync : Bool := false) : Result (Wallet × Tx) := do
   w.checkOnline o
-  let (w, tx) ← w.sendBtcBeginImpl world script amount feeRate dryRun
+  let (w, tx) ← w.sendBtcBeginImpl world script amount feeRate dryRun skipSync
   return (if dryRun then w else w.updateBackupInfo world.now, tx)
 
 /-- `send_btc_end`: the TXID. -/
@@ -302,15 +298,16 @@ def sendBtcEnd (w : Wallet) (world : World) (o : Online) (tx : Tx) :
   return (w, world, tx.txid)
 
 /-- `send_btc`: a wallet that can sign, online; a dry-run begin, then the end. -/
-def sendBtc (w : Wallet) (world : World) (o : Online) (script : Script) (amount feeRate : Nat) :
-    Result (Wallet × World × Txid) := do
+def sendBtc (w : Wallet) (world : World) (o : Online) (script : Script) (amount feeRate : Nat)
+    (skipSync : Bool := false) : Result (Wallet × World × Txid) := do
   if w.keys.watchOnly then throw .watchOnly
   w.checkOnline o
-  let (w, tx) ← w.sendBtcBeginImpl world script amount feeRate (dryRun := true)
+  let (w, tx) ← w.sendBtcBeginImpl world script amount feeRate (dryRun := true) skipSync
   w.sendBtcEnd world o tx
 
-/-- `drain_to_begin_impl`: the fee rate, then a sweep of every mature UTXO of both keychains to
-`script`, reserved ones too; colored UTXOs are spent, so their allocations are lost. BDK's coin
+/-- `drain_to_begin_impl`: the fee rate, a colored then a vanilla fast sync, then a sweep of every
+mature UTXO BDK lists to `script`, reserved ones too; colored UTXOs are spent, so their
+allocations are lost. BDK's coin
 selection refuses inputs that do not pay the fee without the output (needing that fee), then an
 output below dust once its own fee is paid (needing the dust limit, with what is left after the
 whole fee available). Unless a dry run, the inputs are reserved: the reservation index refuses
@@ -318,9 +315,8 @@ one reserved already. -/
 def drainToBeginImpl (w : Wallet) (world : World) (script : Script) (feeRate : Nat)
     (dryRun : Bool) : Result (Wallet × Tx) := do
   checkFeeRate feeRate
-  let colored := (w.db.txos.filter fun t => !t.spent && world.chain.isUnspent t.outpoint).map
-    fun t => (t.outpoint, ((world.chain.output? t.outpoint).map (·.value.toNat)).getD 0)
-  let inputs := (w.vanillaUtxos world.chain ++ colored).filter (world.chain.isMature ·.1)
+  let w := (w.fastSyncColored world).fastSyncVanilla world
+  let inputs := (w.localUnspents.filter (·.mature)).map fun u => (u.outpoint, u.txout.value.toNat)
   let total := (inputs.map (·.2)).sum
   let feeNoOutput := feeRate * Tx.vsizeOf inputs.length 0
   if total < feeNoOutput then throw (.insufficientBitcoins feeNoOutput total)

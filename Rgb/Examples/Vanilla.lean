@@ -52,7 +52,7 @@ def rowTypes (w : Wallet) : List WalletTransactionType := w.db.walletTransaction
 def sb : Wallet × Tx := (alice2.sendBtcBegin later onl payee 1000 1).toOption.get!
 #guard sb.1.db.reservedVanilla == sb.2.inputs.map (·.prevout)
 #guard pendingTypes sb.1 == [.sendBtc]
-#guard (sb.1.btcBalance later.chain).vanilla == ⟨100000, 100000, 0⟩
+#guard sb.1.btcBalance.vanilla == ⟨100000, 100000, 0⟩
 #guard lastOp sb.1 == later.now
 /-- The same begin as a dry run: nothing reserved, no row, no backup required, the same PSBT. -/
 def sbDry : Wallet × Tx :=
@@ -185,7 +185,7 @@ def d1 : Wallet × Tx := (t0.drainToBegin tri tOn payee 1).toOption.get!
   == .error (.wrongOperation (toString tb1.2.txid))
 -- after a drain nothing is pending and nothing is left unspent
 def d1End : Wallet × World × Txid := (d1.1.drainToEnd tri tOn d1.2).toOption.get!
-#guard pendingTypes d1End.1 == [] && d1End.1.listUnspents d1End.2.1.chain == []
+#guard pendingTypes d1End.1 == [] && d1End.1.listUnspents == []
 -- a drain over another begin's inputs leaves that begin pending, and its end then fails
 def overB1 : Wallet × World × Txid :=
   (tb1.1.drainToEnd tri tOn (tb1.1.drainToBegin tri tOn payee 1 (dryRun := true)).toOption.get!.2
@@ -206,40 +206,42 @@ def bobDrain : Wallet × World × Txid :=
     ).toOption.get!
 #guard ((bobDrain.2.1.chain.findTx? bobDrain.2.2).map (·.outputs.map (·.value)))
   == some [50213]
-#guard bobDrain.1.listUnspents bobDrain.2.1.chain == []
+#guard bobDrain.1.listUnspents == []
 
 /-! ## list_transactions -/
 
-/-- Type, received, sent, fee and confirmation height of each listed transaction. -/
-def listed (w : Wallet) (c : Chain) : List (TransactionType × Nat × Nat × Nat × Option Nat) :=
-  (w.listTransactions c).map fun t =>
+/-- Type, received, sent, fee and confirmation height of each transaction listed after a sync. -/
+def listed (w : Wallet) (world : World) (o : Online) :
+    List (TransactionType × Nat × Nat × Nat × Option Nat) :=
+  (((w.listTransactionsWithSync world (some o) false).map (·.2)).toOption.getD []).map fun t =>
     (t.transactionType, t.received, t.sent, t.fee, t.confirmationTime.map (·.height))
 
 -- a funding transaction without inputs pays no fee
-#guard listed alice2 world0.chain == [(.incoming, 100000, 0, 0, some 1)]
+#guard listed alice2 world0 onl == [(.incoming, 100000, 0, 0, some 1)]
 -- newest first: an unconfirmed transaction has no confirmation time
-#guard listed alice3 created.2.1.chain
+#guard listed alice3 created.2.1 onl
   == [(.createUtxos, 99673, 100000, 327, none), (.incoming, 100000, 0, 0, some 1)]
-#guard (alice3.listTransactions world1.chain).map (·.confirmationTime)
-  == [some ⟨2, (world1.chain.blocks[1]?.map (·.timestamp)).getD 0⟩,
+#guard (alice3.listTransactionsWithSync world1 (some onl) false).map (·.2.map (·.confirmationTime))
+  == .ok [some ⟨2, (world1.chain.blocks[1]?.map (·.timestamp)).getD 0⟩,
       some ⟨1, (world1.chain.blocks[0]?.map (·.timestamp)).getD 0⟩]
 -- an RGB send, a send-BTC and a drain by their rows
-#guard listed TransferScenario.aliceDone.1 TransferScenario.world3.chain
+#guard listed TransferScenario.aliceDone.1 TransferScenario.world3 TransferScenario.aliceO
   == [(.rgbSend, 1787, 2000, 213, some 5), (.createUtxos, 99673, 100000, 327, some 2),
       (.incoming, 100000, 0, 0, some 1)]
-#guard listed sbEnd.1 sbEnd.2.1.chain
+#guard listed sbEnd.1 sbEnd.2.1 onl
   == [(.sendBtc, 98845, 100000, 155, none), (.incoming, 100000, 0, 0, some 1)]
-#guard (listed d1End.1 d1End.2.1.chain).map (·.1)
+#guard (listed d1End.1 d1End.2.1 tOn).map (·.1)
   == [.drain, .incoming, .incoming, .incoming]
 -- a witness receive's transaction pays the receiver: an RGB send by its batch transfer
-#guard listed TransferScenario.bobWitDone.1 TransferScenario.witWorld.chain
+#guard listed TransferScenario.bobWitDone.1 TransferScenario.witWorld TransferScenario.bobO
   == [(.rgbSend, 1000, 0, 256, some 5), (.createUtxos, 49673, 50000, 327, some 4),
       (.incoming, 50000, 0, 0, some 3)]
 -- a blind receive's transaction neither pays nor spends the receiver's scripts: not listed
-#guard (listed TransferScenario.bobDone.1 TransferScenario.world3.chain).map (·.1)
+#guard (listed TransferScenario.bobDone.1 TransferScenario.world3 TransferScenario.bobO).map
+  (·.1)
   == [.createUtxos, .incoming]
 -- a coinbase pays no fee
-#guard listed cbAddr.2 cbMined.1
+#guard listed cbAddr.2 { world0 with chain := cbMined.1 } onl
   == [(.incoming, 50000, 0, 0, some 2), (.incoming, 100000, 0, 0, some 1)]
 
 /-! ## inspect_psbt -/

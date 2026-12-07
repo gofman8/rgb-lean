@@ -417,7 +417,7 @@ def onRe : Wallet × Online × Result Unit := reopenedA.1.goOnline reopenedA.2
 #guard onRe.2.2 == .ok ()
 #guard onRe.1.assetBalance inf == begunA.1.assetBalance inf
 #guard onRe.1.listTransfers (.id inf) == begunA.1.listTransfers (.id inf)
-#guard onRe.1.listUnspents worldC.chain == begunA.1.listUnspents worldC.chain
+#guard onRe.1.listUnspents == begunA.1.listUnspents
 -- its transfer directory is read back: the begun operation ends
 #guard ((onRe.1.inflateEnd reopenedA.2 onRe.2.1 begunA.2.txid).map (·.2.2.batchTransferIdx))
   == .ok (((begunA.1.db.batchByTxid? begunA.2.txid false).map (·.idx)).getD 0)
@@ -445,9 +445,9 @@ def recovered : Wallet × World :=
   opened (Wallet.new { dataOf with dataDir := "/recover" } alice4.keys) recWorld
 def onRec : Wallet × Online × Result Unit := recovered.1.goOnline recovered.2
 def colored (w : Wallet) : List Unspent :=
-  (w.listUnspents world1.chain).filter (·.utxo.colorable)
+  (w.listUnspents).filter (·.utxo.colorable)
 #guard onRec.2.2 == .ok ()
-#guard onRec.1.btcBalance world1.chain == alice4.btcBalance world1.chain
+#guard (alice4.getBtcBalance world1 (some onl) false).map (·.2) == .ok onRec.1.btcBalance
 #guard onRec.1.listAssets.isEmpty && onRec.1.assetBalance usdt == .error (.assetNotFound usdt)
 #guard (colored onRec.1).map (·.utxo.outpoint) == (colored alice4).map (·.utxo.outpoint)
 #guard (colored onRec.1).all (·.rgbAllocations.isEmpty)

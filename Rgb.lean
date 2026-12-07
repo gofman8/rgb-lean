@@ -50,7 +50,9 @@ import Rgb.Ops.Container
 import Rgb.Examples.Container
 import Rgb.Lib.SchemaMap
 import Rgb.Lib.Db
+import Rgb.Lib.Bdk
 import Rgb.Lib.Wallet
+import Rgb.Lib.Sync
 import Rgb.Lib.Vanilla
 import Rgb.Lib.Issue
 import Rgb.Examples.Wallet
@@ -87,6 +89,7 @@ import Rgb.Examples.Proxy
 import Rgb.Lib.Recipient
 import Rgb.Lib.ProxyClient
 import Rgb.Examples.ProxyTransfer
+import Rgb.Examples.Sync
 import Rgb.Lib.Mint
 import Rgb.Examples.Mint
 import Rgb.Lib.Lifecycle
