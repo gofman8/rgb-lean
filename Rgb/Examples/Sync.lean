@@ -137,11 +137,11 @@ def eveRecv : Wallet × ReceiveData :=
     (online := some eveO))
 def recvIdx : Nat := eveRecv.2.batchTransferIdx
 /-- Alice's donation of 66 USDT and 1000 sats to the receive. -/
-def donation : Wallet × PendingOp :=
+def donation : Wallet × SendBeginResult :=
   let r : Recipient := { recipientId := eveRecv.2.recipientId, assignment := .fungible 66
                          witnessData := some ⟨1000, none⟩ }
   (alice5.sendBegin world2 aliceO [(usdt, [r])] true 1 1 (world2.now + 3600)).toOption.get!
-def donated : Wallet × World × List (String × Consignment) :=
+def donated : Wallet × World × OperationResult :=
   (donation.1.sendEnd world2 aliceO donation.2.txid).toOption.get!
 def donationTxid : Txid := donation.2.txid
 def wDonated : World := mined donated.2.1
@@ -209,7 +209,7 @@ def eveI2 : Wallet := failThenSync eveI1 eveP2.2.2.batchTransferIdx
 
 /-- Eve takes the donation's consignment once it is mined. -/
 def eveGot : Wallet × World × List (Nat × RefreshedTransfer) :=
-  (eveRecv.1.provideOutOfBandConsignment wDonated eveO (donated.2.2.headD default).2).toOption.get!
+  (eveRecv.1.provideOutOfBandConsignment wDonated eveO (sentOf donated)).toOption.get!
 def eveSettled : Wallet :=
   (eveGot.1.refresh (mined eveGot.2.1) eveO (skipSync := true)).toOption.get!.1
 -- skipping the sync, it settles with its TXO not existing, no longer waiting

@@ -829,13 +829,13 @@ def rejectedInputs (w : Wallet) (world : World) (main : MainTransition) (fascia 
 before, so the wallet's allocations bound them. -/
 def rejectRetries (w : Wallet) : Nat := w.stock.allocs.length + 1
 
-/-- Prepare a send (`send_begin`): checks, selection, transaction and coloring.
-`recipientMap` maps asset ids to their recipients. The proxies it asks (`server.info`,
-`invoice.check`) do not change, so no world is returned. -/
-def sendBegin (w : Wallet) (world : World) (o : Online) (recipientMap : List (String × List Recipient))
+/-- Prepare a send (`send_begin_impl`): checks, selection, transaction and coloring; the rows
+are saved unless a dry run. `recipientMap` maps asset ids to their recipients. The proxies it asks
+(`server.info`, `invoice.check`) do not change, so no world is returned. -/
+def sendBeginImpl (w : Wallet) (world : World) (recipientMap : List (String × List Recipient))
     (donation : Bool) (feeRate : Nat) (minConfirmations : Nat) (expiration : Nat)
-    (senderEndpoint : Option String := none) (dryRun : Bool := false) : Result (Wallet × PendingOp) := do
-  w.checkOnline o
+    (senderEndpoint : Option String := none) (dryRun : Bool := false) :
+    Result (Wallet × PendingOp) := do
   let now := world.now
   if recipientMap.isEmpty || recipientMap.any (·.2.isEmpty) then throw .invalidRecipientMap
   checkOperationExpiration now expiration
@@ -940,8 +940,26 @@ def sendBegin (w : Wallet) (world : World) (o : Online) (recipientMap : List (St
                           btcChange }
   -- database rows
   w := { w with pending := (w.pending.filter (·.txid != tx.txid)) ++ [op] }
-  if !dryRun then w := (saveTransfers w op .initiated).updateBackupInfo now
+  if !dryRun then w := saveTransfers w op .initiated
   return (w, op)
+
+/-- The batch transfer a begin saved: none after a dry run. -/
+def savedBatch? (w : Wallet) (op : PendingOp) (dryRun : Bool) : Option Nat :=
+  if dryRun then none else (w.db.batchByTxid? op.txid false).map (·.idx)
+
+/-- `send_begin`: online, then `sendBeginImpl`; a backup becomes required unless a dry run. The
+result names the PSBT, the batch transfer and the fascia file with the MPC entropy. -/
+def sendBegin (w : Wallet) (world : World) (o : Online)
+    (recipientMap : List (String × List Recipient)) (donation : Bool) (feeRate : Nat)
+    (minConfirmations : Nat) (expiration : Nat) (senderEndpoint : Option String := none)
+    (dryRun : Bool := false) : Result (Wallet × SendBeginResult) := do
+  w.checkOnline o
+  let (w, op) ← w.sendBeginImpl world recipientMap donation feeRate minConfirmations expiration
+    senderEndpoint dryRun
+  let w := if dryRun then w else w.updateBackupInfo world.now
+  return (w, { psbt := op.tx, batchTransferIdx := w.savedBatch? op dryRun
+               details := { fasciaPath := w.fasciaPath op.txid, minConfirmations
+                            entropy := op.entropy, isDonation := donation } })
 
 /-- Broadcast an operation, apply its transaction (`afterBroadcast`) and consume its fascia
 (`broadcast_batch`). -/
@@ -1063,9 +1081,9 @@ def prepareAck (w : Wallet) (op : PendingOp) (sender : ProxyCrypto.SecretKey)
     return (some (expiration + grace), true)
   | .error e => throw e
 
-/-- `send_end` as a step: consignments, `ack.prepare` and the posts for proxy recipients, then a
-donation is broadcast and waits for confirmations while a transfer waits for the ACKs. -/
-def sendEndStep (w : Wallet) (txid : Txid) : Net (Wallet × List (String × Consignment)) := do
+/-- `send_end_impl` as a step: consignments, `ack.prepare` and the posts for proxy recipients,
+then a donation is broadcast and waits for confirmations while a transfer waits for the ACKs. -/
+def sendEndStep (w : Wallet) (txid : Txid) : Net (Wallet × OperationResult) := do
   if let some b := w.db.batchByTxid? txid false then
     if b.status != .initiated && b.status != .waitingCounterparty then
       throw (.cannotEndTransfer (toString txid))
@@ -1110,21 +1128,33 @@ def sendEndStep (w : Wallet) (txid : Txid) : Net (Wallet × List (String × Cons
   if op.donation then
     let w := w.updateOrSaveTransfers op .waitingConfirmations hashes now
     let bi := ((w.db.batchByTxid? txid false).map (·.idx)).getD 0
-    return (← w.broadcastOp bi, cons)
+    return (← w.broadcastOp bi, ⟨txid, bi, op.entropy⟩)
   let w := w.updateOrSaveTransfers op .waitingCounterparty hashes now
   let bi := ((w.db.batchByTxid? txid false).map (·.idx)).getD 0
   let db := match deadline with
     | some d => w.db.updateBatch bi fun b => { b with broadcastDeadline := some d }
     | none => w.db
-  return ({ w with db }, cons)
+  return ({ w with db }, ⟨txid, bi, op.entropy⟩)
 
-/-- End a send (`send_end`). -/
+/-- End a send (`send_end`): the consignments it writes are in the operation's directory. -/
 def sendEnd (w : Wallet) (world : World) (o : Online) (txid : Txid) :
-    Result (Wallet × World × List (String × Consignment)) := do
+    Result (Wallet × World × OperationResult) := do
   w.checkOnline o
   let (r, world) := (w.sendEndStep txid).exec world
-  let (w, cons) ← r
-  return (w.updateBackupInfo world.now, world, cons)
+  let (w, res) ← r
+  return (w.updateBackupInfo world.now, world, res)
+
+/-- `send`: a wallet that can sign, online; a dry-run begin, then the end. -/
+def send (w : Wallet) (world : World) (o : Online) (recipientMap : List (String × List Recipient))
+    (donation : Bool) (feeRate : Nat) (minConfirmations : Nat) (expiration : Nat)
+    (senderEndpoint : Option String := none) : Result (Wallet × World × OperationResult) := do
+  if w.keys.watchOnly then throw .watchOnly
+  w.checkOnline o
+  let (w, op) ← w.sendBeginImpl world recipientMap donation feeRate minConfirmations expiration
+    senderEndpoint (dryRun := true)
+  let (r, world') := (w.sendEndStep op.txid).exec world
+  let (w, res) ← r
+  return (w.updateBackupInfo world.now, world', res)
 
 end Wallet
 

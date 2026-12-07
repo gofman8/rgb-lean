@@ -341,4 +341,89 @@ structure OperationResult where
   entropy : UInt64
   deriving DecidableEq, Repr, Inhabited
 
+/-- Details of a send begin (`SendDetails`). -/
+structure SendDetails where
+  /-- The fascia file, to inspect before signing. -/
+  fasciaPath : String
+  minConfirmations : Nat
+  /-- Entropy of the MPC commitment. -/
+  entropy : UInt64
+  isDonation : Bool
+  deriving DecidableEq, Repr, Inhabited
+
+/-- What `send_begin` returns (`SendBeginResult`): the PSBT to sign (its unsigned transaction),
+the batch transfer (none after a dry run) and the details. -/
+structure SendBeginResult where
+  psbt : Tx
+  batchTransferIdx : Option Nat
+  details : SendDetails
+  deriving DecidableEq, Repr, Inhabited
+
+/-- Details of an inflate begin (`InflateDetails`). -/
+structure InflateDetails where
+  fasciaPath : String
+  minConfirmations : Nat
+  entropy : UInt64
+  deriving DecidableEq, Repr, Inhabited
+
+/-- What `inflate_begin` returns (`InflateBeginResult`). -/
+structure InflateBeginResult where
+  psbt : Tx
+  batchTransferIdx : Option Nat
+  details : InflateDetails
+  deriving DecidableEq, Repr, Inhabited
+
+/-- Details of a burn begin (`BurnDetails`). -/
+structure BurnDetails where
+  fasciaPath : String
+  minConfirmations : Nat
+  entropy : UInt64
+  /-- The 32-byte reason committed in the burn transition, as hex. -/
+  burnReason : Option String
+  deriving DecidableEq, Repr, Inhabited
+
+/-- What `burn_begin` returns (`BurnBeginResult`). -/
+structure BurnBeginResult where
+  psbt : Tx
+  batchTransferIdx : Option Nat
+  details : BurnDetails
+  deriving DecidableEq, Repr, Inhabited
+
+/-- Details of a link begin (`LinkDetails`). -/
+structure LinkDetails where
+  fasciaPath : String
+  minConfirmations : Nat
+  entropy : UInt64
+  deriving DecidableEq, Repr, Inhabited
+
+/-- What `link_begin` returns (`LinkBeginResult`). -/
+structure LinkBeginResult where
+  psbt : Tx
+  batchTransferIdx : Option Nat
+  details : LinkDetails
+  deriving DecidableEq, Repr, Inhabited
+
+/-- Details of a mint begin (`MintDetails`). -/
+structure MintDetails where
+  fasciaPath : String
+  minConfirmations : Nat
+  entropy : UInt64
+  /-- The mint operation the lock commits to. -/
+  opid : OpId
+  deriving DecidableEq, Repr, Inhabited
+
+/-- What `mint_begin` returns (`MintBeginResult`): a mint is always saved. -/
+structure MintBeginResult where
+  psbt : Tx
+  batchTransferIdx : Nat
+  details : MintDetails
+  deriving DecidableEq, Repr, Inhabited
+
+/-- The TXID of a begin's PSBT, which its end takes. -/
+def SendBeginResult.txid (r : SendBeginResult) : Txid := r.psbt.txid
+def InflateBeginResult.txid (r : InflateBeginResult) : Txid := r.psbt.txid
+def BurnBeginResult.txid (r : BurnBeginResult) : Txid := r.psbt.txid
+def LinkBeginResult.txid (r : LinkBeginResult) : Txid := r.psbt.txid
+def MintBeginResult.txid (r : MintBeginResult) : Txid := r.psbt.txid
+
 end Rgb.Lib

@@ -151,27 +151,27 @@ def linkOf (w : Wallet) (id : String) (ty : GlobalStateType) : Option ContractId
 
 /-! ## Begin and end -/
 
-def infBegun : Wallet × PendingOp := (a1.inflateBegin w0 o inf [30]).toOption.get!
+def infBegun : Wallet × InflateBeginResult := (a1.inflateBegin w0 o inf [30]).toOption.get!
 def infBegunIdx : Nat := batchOf infBegun.1 infBegun.2.txid
 def infEnded : Result (Wallet × World × OperationResult) :=
   infBegun.1.inflateEnd w0 o infBegun.2.txid
 -- a begin that is not a dry run saves the operation as initiated, its inputs reserved; the known
 -- supply waits for the end
 #guard statusOf infBegun.1 infBegunIdx == some .initiated &&
-  infBegun.1.db.reservedColored == infBegun.2.tx.inputs.map (·.prevout) &&
+  infBegun.1.db.reservedColored == infBegun.2.psbt.inputs.map (·.prevout) &&
   (infBegun.1.db.asset? inf).bind (·.knownCirculatingSupply) == some 100
 -- its end broadcasts it as the same batch, releases the inputs and raises the known supply
 #guard infEnded.map (fun (w, _, r) => (r.batchTransferIdx == infBegunIdx,
     statusOf w infBegunIdx, w.db.reservedColored,
     (w.db.asset? inf).bind (·.knownCirculatingSupply)))
   == .ok (true, some .waitingConfirmations, [], some 130)
-def burnBegun : Wallet × PendingOp := (a2.burnBegin w1 o inf 40).toOption.get!
+def burnBegun : Wallet × BurnBeginResult := (a2.burnBegin w1 o inf 40).toOption.get!
 def burnBegunIdx : Nat := batchOf burnBegun.1 burnBegun.2.txid
 def burnEnded : Result (Wallet × World × OperationResult) :=
   burnBegun.1.burnEnd w1 o burnBegun.2.txid
 -- so does a burn's begin
 #guard statusOf burnBegun.1 burnBegunIdx == some .initiated &&
-  burnBegun.1.db.reservedColored == burnBegun.2.tx.inputs.map (·.prevout)
+  burnBegun.1.db.reservedColored == burnBegun.2.psbt.inputs.map (·.prevout)
 -- its end also gives the burn's row the hash of the consignment it keeps
 #guard burnEnded.map (fun (w, _, r) => (r.batchTransferIdx == burnBegunIdx,
     statusOf w burnBegunIdx, w.db.reservedColored,
@@ -190,7 +190,7 @@ def endOf (r : Result (Wallet × World × OperationResult)) : Result OperationRe
 #guard endOf (a2.burnEnd w1 o burned.2.2.txid)
   == .error (.unknownTransfer (toString burned.2.2.txid))
 /-- A link begun as a dry run, to a contract the wallet does not check, then ended. -/
-def linkDry : Wallet × PendingOp :=
+def linkDry : Wallet × LinkBeginResult :=
   (a2.linkBegin w1 o inf "rgb:other" (skipContractChecks := true) (dryRun := true)).toOption.get!
 def linkDryEnded : Result (Wallet × World × OperationResult) :=
   linkDry.1.linkEnd w1 o linkDry.2.txid

@@ -28,14 +28,6 @@ namespace Rgb.Lib
 
 namespace Wallet
 
-/-- What `mint_begin` gives (`MintBeginResult`): the prepared operation (its PSBT), its batch
-transfer and the mint operation the lock commits to (`MintDetails.opid`). -/
-structure MintBeginResult where
-  op : PendingOp
-  batchTransferIdx : Nat
-  opid : OpId
-  deriving Repr, Inhabited
-
 /-- `mint_begin`: mint `recipient`'s amount of a BFA asset, the lock included before bridge
 block `beforeBlock`. Checks in rgb-lib's order; the consignment is posted before signing. -/
 def mintBegin (w : Wallet) (world : World) (o : Online) (assetId : String) (recipient : Recipient)
@@ -98,7 +90,9 @@ def mintBegin (w : Wallet) (world : World) (o : Online) (assetId : String) (reci
   let info := { w.db.backupInfo with lastOperationTimestamp := now }
   let w := { w with pending := w.pending.map fun p => if p.txid == op.txid then op else p
                     db := { w.db with backupInfo := info } }
-  return (w, world, ⟨op, b.idx, opid⟩)
+  return (w, world, { psbt := op.tx, batchTransferIdx := b.idx
+                      details := { fasciaPath := w.fasciaPath op.txid, minConfirmations
+                                   entropy := op.entropy, opid } })
 
 /-- `mint_end` as a step: an initiated mint whose lock the bridge records as of a finalized
 block, included in time, is broadcast; the known circulating supply becomes the bridge's. A mint
@@ -121,8 +115,7 @@ def mintEndStep (w : Wallet) (txid : Txid) : Net (Wallet × OperationResult) := 
   let some b := w.db.batchByTxid? txid false | throw (.internal "missing batch transfer")
   let w ← w.broadcastOp b.idx
   let info := { w.db.backupInfo with lastOperationTimestamp := world.now }
-  let entropy := (op.fascia.bind (·.sealWitness.mpcBlock.entropy)).getD 0
-  return ({ w with db := { w.db with backupInfo := info } }, ⟨txid, b.idx, entropy⟩)
+  return ({ w with db := { w.db with backupInfo := info } }, ⟨txid, b.idx, op.entropy⟩)
 
 /-- `mint_end`: a lock not confirmed yet gives `mintLockNotFound` and leaves the mint initiated;
 one that expired fails the mint, releasing its inputs, and gives `mintLockExpired`. -/

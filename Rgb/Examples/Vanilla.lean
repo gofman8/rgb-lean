@@ -105,7 +105,7 @@ def cu : Wallet × Tx :=
 #guard (alice1.sendBtcEnd world0 onl sb.2).map (·.2.2) == .error .offline
 #guard (sb.1.sendBtcEnd world0 ⟨0⟩ sb.2).map (·.2.2) == .error .cannotChangeOnline
 -- the PSBT of an RGB operation, or of another vanilla operation, is refused
-#guard (burnBegun.1.sendBtcEnd w1 o burnBegun.2.tx).map (·.2.2)
+#guard (burnBegun.1.sendBtcEnd w1 o burnBegun.2.psbt).map (·.2.2)
   == .error (.wrongOperation (toString burnBegun.2.txid))
 #guard (pendingUtxos.1.sendBtcEnd world0 onl pendingUtxos.2).map (·.2.2)
   == .error (.wrongOperation (toString pendingUtxos.2.txid))
@@ -179,7 +179,7 @@ def d1 : Wallet × Tx := (t0.drainToBegin tri tOn payee 1).toOption.get!
 
 #guard (alice1.drainToEnd tri tOn d1.2).map (·.2.2) == .error .offline
 #guard (d1.1.drainToEnd tri ⟨0⟩ d1.2).map (·.2.2) == .error .cannotChangeOnline
-#guard (burnBegun.1.drainToEnd w1 o burnBegun.2.tx).map (·.2.2)
+#guard (burnBegun.1.drainToEnd w1 o burnBegun.2.psbt).map (·.2.2)
   == .error (.wrongOperation (toString burnBegun.2.txid))
 #guard (tb1.1.drainToEnd tri tOn tb1.2).map (·.2.2)
   == .error (.wrongOperation (toString tb1.2.txid))
@@ -262,7 +262,7 @@ def cuSeen : PsbtInspection := (alice2.inspectPsbt (.ok cuPsbt)).toOption.get!
   (fun i => i.inputs.any (·.isMine) || i.outputs.any (·.isMine)) == .ok false
 -- an RGB send's PSBT: its OP_RETURN output first, without an address
 #guard (TransferScenario.alice5.inspectPsbt (.ok (Psbt.ofTx TransferScenario.world2.chain
-    TransferScenario.begun.2.tx))).map (·.outputs.map fun o =>
+    TransferScenario.begun.2.psbt))).map (·.outputs.map fun o =>
     (o.address.isSome, o.amountSat, o.isOpReturn, o.isMine))
   == .ok [(false, 0, true, false), (true, 1787, false, true)]
 -- the text must parse, then every input must carry the output it spends

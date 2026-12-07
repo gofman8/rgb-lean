@@ -56,8 +56,8 @@ def ifaPaid (asked paid : Assignment) (donation : Bool := false) :
   let r := received (bob1.blindReceive wInf none asked (wInf.now + 86400))
   let to : Recipient := { recipientId := r.2.recipientId, assignment := paid }
   let (a, op) ← aliceInf.1.sendBegin wInf aliceO [(ifaId, [to])] donation 1 1 (wInf.now + 3600)
-  let (_, world, cs) ← a.sendEnd wInf aliceO op.txid
-  let (w, _, out) ← r.1.provideOutOfBandConsignment world bobO (cs.headD default).2
+  let e ← a.sendEnd wInf aliceO op.txid
+  let (w, _, out) ← r.1.provideOutOfBandConsignment e.2.1 bobO (sentOf e)
   return (w, out)
 /-- The statuses a handover reports. -/
 def handover (r : Result (Wallet × List (Nat × RefreshedTransfer))) :
@@ -98,10 +98,10 @@ def exactUnder : Wallet × World × ReceiveData := ask66 bob1 wp .exact false
 def exactOver : Wallet × World × ReceiveData := ask66 exactUnder.1 exactUnder.2.1 .exact true
 def atLeastUnder : Wallet × World × ReceiveData :=
   ask66 exactOver.1 exactOver.2.1 .atLeast true
-def begunU : Wallet × PendingOp :=
+def begunU : Wallet × SendBeginResult :=
   (aliceBegin alice5 atLeastUnder.2.1 [pay exactUnder.2.2 65 false, pay exactOver.2.2 67 true,
     pay atLeastUnder.2.2 65 true]).toOption.get!
-def endedU : Wallet × World × List (String × Consignment) := aliceEnd begunU atLeastUnder.2.1
+def endedU : Wallet × World × OperationResult := aliceEnd begunU atLeastUnder.2.1
 def bobU : Refreshed := refreshed atLeastUnder.1 endedU.2.1 bobO
 -- exact paid less (blind), exact paid more and at least paid less (witness): all refused
 #guard outcomes bobU == List.replicate 3 ⟨some .failed, none⟩
@@ -116,10 +116,10 @@ def exact : Wallet × World × ReceiveData := ask66 bob1 wp .exact false
 def atLeastOver : Wallet × World × ReceiveData := ask66 exact.1 exact.2.1 .atLeast true
 def whateverUnder : Wallet × World × ReceiveData :=
   ask66 atLeastOver.1 atLeastOver.2.1 .whatever true
-def begunA : Wallet × PendingOp :=
+def begunA : Wallet × SendBeginResult :=
   (aliceBegin alice5 whateverUnder.2.1 [pay exact.2.2 66 false, pay atLeastOver.2.2 67 true,
     pay whateverUnder.2.2 65 true]).toOption.get!
-def endedA : Wallet × World × List (String × Consignment) := aliceEnd begunA whateverUnder.2.1
+def endedA : Wallet × World × OperationResult := aliceEnd begunA whateverUnder.2.1
 def bobA : Refreshed := refreshed whateverUnder.1 endedA.2.1 bobO
 -- exact paid exactly (blind), at least paid more and whatever paid less (witness): accepted
 #guard outcomes bobA == [⟨some .waitingBroadcast, none⟩, ⟨some .waitingBroadcast, none⟩,
@@ -133,10 +133,10 @@ def bobADone : Refreshed := refreshed bobA.1 (mined aliceA.2.1) bobO
 #guard bobADone.1.assetBalance usdt == .ok ⟨198, 198, 198⟩
 
 def donated : Wallet × World × ReceiveData := ask66 bob1 wp .exact false
-def begunDn : Wallet × PendingOp :=
+def begunDn : Wallet × SendBeginResult :=
   (alice5.sendBegin donated.2.1 aliceO [(usdt, [pay donated.2.2 65 false])] true 1 1 opExp
     (some endpoint)).toOption.get!
-def endedDn : Wallet × World × List (String × Consignment) := aliceEnd begunDn donated.2.1
+def endedDn : Wallet × World × OperationResult := aliceEnd begunDn donated.2.1
 def bobDn : Refreshed := refreshed donated.1 endedDn.2.1 bobO
 -- a donation paying less than an exact policy asks is accepted, as it is broadcast already
 #guard outcomes bobDn == [⟨some .waitingConfirmations, none⟩]
@@ -147,16 +147,16 @@ def bobDn : Refreshed := refreshed donated.1 endedDn.2.1 bobO
 def rqE : Wallet × World × ReceiveData :=
   (bob1.blindReceive wp none (.fungible 66) exp [endpoint] (online := some bobO) (quota := 3)
     (policy := .exact)).toOption.get!
-def e1 : Wallet × World × List (String × Consignment) :=
+def e1 : Wallet × World × OperationResult :=
   aliceEnd (aliceBegin alice5 rqE.2.1 [toProxy rqE.2.2 66]).toOption.get! rqE.2.1
-def e2 : Wallet × World × List (String × Consignment) :=
+def e2 : Wallet × World × OperationResult :=
   aliceEnd (aliceBegin e1.1 e1.2.1 [toProxy rqE.2.2 67]).toOption.get! e1.2.1
 def bobE : Refreshed := refreshed rqE.1 e2.2.1 bobO
 -- each transfer to it is checked with its policy: 66 accepted, 67 refused
 #guard outcomes bobE == [⟨some .waitingConfirmations, none⟩, ⟨some .failed, none⟩]
 #guard policiesOf bobE.1 == .ok [(.waitingConfirmations, some .exact), (.failed, some .exact)]
 def aliceE : Refreshed := refreshed e2.1 bobE.2.1 aliceO
-def e3 : Wallet × World × List (String × Consignment) :=
+def e3 : Wallet × World × OperationResult :=
   aliceEnd (aliceBegin aliceE.1 aliceE.2.1 [toProxy rqE.2.2 66]).toOption.get! aliceE.2.1
 def bobE3 : Refreshed := refreshed bobE.1 e3.2.1 bobO
 -- a third transfer paying 66 again is accepted: the second was refused for its amount
@@ -192,7 +192,7 @@ def oneIssued : Wallet × AssetNIA :=
   (alice5.issueAssetNia world2.now "ONE" "One" 0 [1000]).toOption.get!
 def rR : Wallet × World × ReceiveData := bobReceive bob1 wp 66 (quota := 2)
 /-- Alice's send of 66 of that asset to the reusable invoice, through the proxy. -/
-def payOne (w : Wallet) (world : World) : Wallet × World × List (String × Consignment) :=
+def payOne (w : Wallet) (world : World) : Wallet × World × OperationResult :=
   let b := (w.sendBegin world aliceO [(oneIssued.2.assetId, [toProxy rR.2.2 66])] false 1 1 opExp
     (some endpoint)).toOption.get!
   aliceEnd b world
@@ -203,12 +203,12 @@ def settle (bob alice : Wallet) (world : World) : Wallet × Wallet × World :=
   let b2 := refreshed b1.1 (mined a1.2.1) bobO
   let a2 := refreshed a1.1 b2.2.1 aliceO
   (b2.1, a2.1, a2.2.1)
-def p1 : Wallet × World × List (String × Consignment) := payOne oneIssued.1 rR.2.1
+def p1 : Wallet × World × OperationResult := payOne oneIssued.1 rR.2.1
 def s1 : Wallet × Wallet × World := settle rR.1 p1.1 p1.2.1
-def p2 : Wallet × World × List (String × Consignment) := payOne s1.2.1 s1.2.2
+def p2 : Wallet × World × OperationResult := payOne s1.2.1 s1.2.2
 -- the second send carries the first payment, to the same seal, in its history
 #guard ((Beneficiary.parse rR.2.2.recipientId).toOption.map fun (_, b) =>
-    (Wallet.findPayments (p2.2.2.headD default).2 b).length) == some 2
+    (Wallet.findPayments (sentOf p2) b).length) == some 2
 def s2 : Wallet × Wallet × World := settle s1.1 p2.1 p2.2.1
 -- the received one is left out: both transfers settle, each credited once
 #guard creditsOf s2.1 == .ok [(.settled, [.fungible 66]), (.settled, [.fungible 66])] &&
@@ -235,8 +235,9 @@ def bobLate : Refreshed := refreshed bobQ1.1 lateCopy bobO
 /-! ## A refresh rolled back -/
 
 /-- Alice's second transfer to the reusable invoice `rq`, once Bob received her first. -/
-def q2Late : Wallet × PendingOp := (aliceBegin q1e.1 bobQ1.2.1 [toProxy rq.2.2 100]).toOption.get!
-def q2LateE : Wallet × World × List (String × Consignment) := aliceEnd q2Late bobQ1.2.1
+def q2Late : Wallet × SendBeginResult :=
+  (aliceBegin q1e.1 bobQ1.2.1 [toProxy rq.2.2 100]).toOption.get!
+def q2LateE : Wallet × World × OperationResult := aliceEnd q2Late bobQ1.2.1
 /-- Bob's refresh discovering it, its changes never saved: its result and the world after it. -/
 def rolled : Result (Wallet × List (Nat × RefreshedTransfer)) × World :=
   (bobQ1.1.refreshStep none []).exec q2LateE.2.1
@@ -290,8 +291,9 @@ def wBR : World := replacedTo daveB.2.1 (bob1.coloredScript 0)
 def daveBS : Wallet := (daveB.1.sync wBR daveO ⟨.colored, .fastSync⟩).toOption.get!
 -- the UTXO Dave blinded is dropped once the payer replaces its transaction
 #guard utxosOf daveBS == []
-def begunBR : Wallet × PendingOp := (aliceBegin alice5 wBR [toProxy daveB.2.2 66]).toOption.get!
-def sentB : Wallet × World × List (String × Consignment) := aliceEnd begunBR wBR
+def begunBR : Wallet × SendBeginResult :=
+  (aliceBegin alice5 wBR [toProxy daveB.2.2 66]).toOption.get!
+def sentB : Wallet × World × OperationResult := aliceEnd begunBR wBR
 def daveBR : Refreshed := refreshed daveBS sentB.2.1 daveO
 -- a payment to it is refused before its asset is registered; the send fails
 #guard outcomes daveBR == [⟨some .failed, none⟩] &&
@@ -303,7 +305,7 @@ def daveBR : Refreshed := refreshed daveBS sentB.2.1 daveO
 def daveQ : Wallet × World × ReceiveData :=
   (daveOn.1.blindReceive wPaid none (.fungible 66) exp [endpoint] (online := some daveO)
     (quota := 2)).toOption.get!
-def dq1 : Wallet × World × List (String × Consignment) :=
+def dq1 : Wallet × World × OperationResult :=
   aliceEnd (aliceBegin alice5 daveQ.2.1 [toProxy daveQ.2.2 66]).toOption.get! daveQ.2.1
 def daveQ1 : Refreshed := refreshed daveQ.1 dq1.2.1 daveO
 def aliceQ1 : Refreshed := refreshed dq1.1 daveQ1.2.1 aliceO
@@ -314,8 +316,9 @@ def wQR : World := replacedTo aliceQ1.2.1 (bob1.coloredScript 0)
 def daveQS : Wallet := (daveQ1.1.sync wQR daveO ⟨.colored, .fastSync⟩).toOption.get!
 -- once replaced, the UTXO the payment refers to stays, not existing
 #guard utxosOf daveQS == [⟨daveUtxo, 5000, true, false, some 0⟩]
-def dq2b : Wallet × PendingOp := (aliceBegin aliceQ1.1 wQR [toProxy daveQ.2.2 66]).toOption.get!
-def dq2 : Wallet × World × List (String × Consignment) := aliceEnd dq2b wQR
+def dq2b : Wallet × SendBeginResult :=
+  (aliceBegin aliceQ1.1 wQR [toProxy daveQ.2.2 66]).toOption.get!
+def dq2 : Wallet × World × OperationResult := aliceEnd dq2b wQR
 def daveQ2 : Refreshed := refreshed daveQS dq2.2.1 daveO
 -- the second payment is refused, and its send fails
 #guard outcomes daveQ2 == [⟨none, none⟩, ⟨some .failed, none⟩] &&

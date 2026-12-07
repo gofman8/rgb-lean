@@ -1090,9 +1090,10 @@ def waitAck (w : Wallet) (b : DbBatchTransfer) : Net (Wallet × Option TransferS
         { x with ack := some ack, ackSignature := some (ProxyClient.sigHex sig) } }
     w.tryCompleteBatch b
 
-/-- ACK a recipient out of band (`provide_out_of_band_ack`). -/
+/-- ACK a recipient out of band (`provide_out_of_band_ack`): the operation's result when this
+ACK completes and broadcasts its batch, none while other recipients still have to ACK. -/
 def provideOutOfBandAck (w : Wallet) (world : World) (o : Online) (recipientId : String) :
-    Result (Wallet × World × Option Txid) := do
+    Result (Wallet × World × Option OperationResult) := do
   w.checkOnline o
   let now := world.now
   let some tr := w.db.transfers.find? (·.recipientId == some recipientId)
@@ -1109,7 +1110,10 @@ def provideOutOfBandAck (w : Wallet) (world : World) (o : Online) (recipientId :
   let w := w.updateBackupInfo now
   match st with
   | none => return (w, world, none)
-  | some .waitingConfirmations => return (w, world, b.txid)
+  | some .waitingConfirmations =>
+    -- the entropy read back from the operation's directory
+    let res := b.txid.map fun t => ⟨t, b.idx, ((w.operation? t).map (·.entropy)).getD 0⟩
+    return (w, world, res)
   | some _ => throw (.cannotProvideOutOfBandAck "transfer could not be completed")
 
 /-! ## Refresh -/

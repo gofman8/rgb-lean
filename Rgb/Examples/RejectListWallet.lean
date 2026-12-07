@@ -37,19 +37,25 @@ def o100 : Opout := opoutOf aliceRl (.amount 100)
 def o50 : Opout := opoutOf aliceRl (.amount 50)
 /-- The world with the list serving `body`. -/
 def wr (body : String) : World := rlW0.withRejectList rlUrl body
-def spentOf (r : Result (Wallet × PendingOp)) : Result (List (String × Outpoint × Assignment)) :=
-  r.map (·.2.spent)
+def spentOf {α : Type} [BeginOf α] (r : Result (Wallet × α)) :
+    Result (List (String × Outpoint × Assignment)) :=
+  r.map (begunOp · |>.spent)
 def fungible (n : Nat) : AssignmentsCollection := { fungible := n }
+/-- What an operation spends, moves along and keeps as change. -/
+def moves {α : Type} [BeginOf α] (r : Result (Wallet × α)) :
+    Result (List Assignment × List Assignment × List Assignment) :=
+  r.map fun b => let op := begunOp b
+    (op.spent.map (·.2.2), op.extra.map (·.2.2.1), op.changes.map (·.2.1))
 
 /-! ## Burn and inflate -/
 
 -- with nothing rejected a burn of 20 spends the 30, the smallest
 #guard (spentOf (aliceRl.burnBegin (wr "") aliceO rj 20)).map (·.map (·.2.2))
   == .ok [.fungible 30]
-def burn20 : Result (Wallet × PendingOp) := aliceRl.burnBegin (wr (toString o30)) aliceO rj 20
+def burn20 : Result (Wallet × BurnBeginResult) :=
+  aliceRl.burnBegin (wr (toString o30)) aliceO rj 20
 -- the 30 rejected, the selection runs again for 50: the burn spends the 100, the 30 moves along
-#guard (burn20.map fun (_, op) => (op.spent.map (·.2.2), op.extra.map (·.2.2.1), op.changes.map
-    (·.2.1))) == .ok ([.fungible 100], [.fungible 30], [.fungible 80])
+#guard moves burn20 == .ok ([.fungible 100], [.fungible 30], [.fungible 80])
 -- a burn the rest covers only with the 30 fails, with what the selection found for 131
 #guard spentOf (aliceRl.burnBegin (wr (toString o30)) aliceO rj 101)
   == .error (.insufficientAssignments rj (fungible 130))
@@ -87,10 +93,6 @@ def amountOpout (w : Wallet) (ty : AssignmentType) (n : UInt64) : Opout :=
 /-- The world with both 60s rejected. -/
 def wk : World := rlW0.withRejectList rkUrl
   s!"{amountOpout aliceRk Schemas.osAsset 60}\n{amountOpout aliceRk Schemas.osInflation 60}"
-/-- What an operation spends, moves along and keeps as change. -/
-def moves (r : Result (Wallet × PendingOp)) :
-    Result (List Assignment × List Assignment × List Assignment) :=
-  r.map fun (_, op) => (op.spent.map (·.2.2), op.extra.map (·.2.2.1), op.changes.map (·.2.1))
 
 -- a burn or an inflation only the rejected 60s could cover fails
 #guard spentOf (aliceRk.burnBegin wk aliceO rk 41)
@@ -166,7 +168,7 @@ def bobRl : Wallet × ReceiveData :=
   received (bob1.blindReceive rlW0 none (.fungible 20) (rlW0.now + 86400))
 def toBobRl (n : UInt64) : Recipient :=
   { recipientId := bobRl.2.recipientId, assignment := .fungible n }
-def sendWith (body : String) (n : UInt64) : Result (Wallet × PendingOp) :=
+def sendWith (body : String) (n : UInt64) : Result (Wallet × SendBeginResult) :=
   aliceRl.sendBegin (wr body) aliceO [(rj, [toBobRl n])] false 1 1 (rlW0.now + 3600)
 
 -- the 30 rejected, a send of 20 spends the 100
@@ -178,10 +180,10 @@ def sendWith (body : String) (n : UInt64) : Result (Wallet × PendingOp) :=
 
 /-! ## Receive -/
 
-def rlBegun : Wallet × PendingOp := (sendWith (toString o30) 20).toOption.get!
-def rlEnded : Wallet × World × List (String × Consignment) :=
+def rlBegun : Wallet × SendBeginResult := (sendWith (toString o30) 20).toOption.get!
+def rlEnded : Wallet × World × OperationResult :=
   (rlBegun.1.sendEnd (wr (toString o30)) aliceO rlBegun.2.txid).toOption.get!
-def rlCons : Consignment := (rlEnded.2.2.headD default).2
+def rlCons : Consignment := (sentOf rlEnded)
 /-- The opout paying Bob: the second output of the transition spending the 100, as Alice's
 change, a revealed seal, sorts before his concealed one. -/
 def paid : Opout := ((rlCons.bundles.flatMap (·.bundle.knownTransitions)).find?
@@ -230,16 +232,16 @@ def rlDag : Option (List Rgb.DagNode) :=
 def rpRl : Wallet × World × ReceiveData :=
   bobReceive bob1 ((wr "").withProxy (Proxy.Server.init url rlW0.now)) 20
 def rpIdx : Nat := rpRl.2.2.batchTransferIdx
-def begunRp : Wallet × PendingOp :=
+def begunRp : Wallet × SendBeginResult :=
   (aliceRl.sendBegin rpRl.2.1 aliceO [(rj, [toProxy rpRl.2.2 20])] false 1 1 opExp
     (some endpoint)).toOption.get!
-def endedRp : Wallet × World × List (String × Consignment) :=
+def endedRp : Wallet × World × OperationResult :=
   (begunRp.1.sendEnd rpRl.2.1 aliceO begunRp.2.txid).toOption.get!
 def sendRpIdx : Nat := batchOf endedRp.1 begunRp.2.txid
 /-- The opout paying Bob, of the transition spending the 30, and Alice's change beside it,
 which sorts first by its revealed seal. -/
 def paidP : Opout :=
-  (((endedRp.2.2.headD default).2.bundles.flatMap (·.bundle.knownTransitions)).find?
+  (((sentOf endedRp).bundles.flatMap (·.bundle.knownTransitions)).find?
     (·.transition.inputs.toList.contains o30)).map (⟨·.opid, Schemas.osAsset, 1⟩)
     |>.getD default
 def changeP : Opout := { paidP with no := 0 }
@@ -247,11 +249,11 @@ def changeP : Opout := { paidP with no := 0 }
 def bobP (body : String) : Refreshed :=
   refreshed rpRl.1 (endedRp.2.1.withRejectList rlUrl body) bobO
 def tidRp : String := transferId (invoiceId rpRl.2.2.recipientId rpRl.2.2.publicKey)
-  (SecretKey.pk ⟨begunRp.2.operationSecretKey.getD ""⟩)
+  (SecretKey.pk ⟨(opOf begunRp.1 begunRp.2.txid).operationSecretKey.getD ""⟩)
 def nackedRp : Refreshed := bobP (toString paidP)
 
 -- with nothing rejected the send spends the 30
-#guard begunRp.2.spent.map (·.2.2) == [.fungible 30]
+#guard (opOf begunRp.1 begunRp.2.txid).spent.map (·.2.2) == [.fungible 30]
 -- what pays Bob rejected: he refuses it, NACKing it on the proxy
 #guard reported nackedRp rpIdx == some ⟨some .failed, none⟩ &&
   ((proxyOf nackedRp.2.1).ackGet [tidRp]).map (·.acks) == .ok [(tidRp, false)]
@@ -278,7 +280,7 @@ def aliceSet : Refreshed := refreshed aliceAcc.1 bobSet.2.1 aliceO
 def aliceInv : Wallet × ReceiveData :=
   received (aliceSet.1.blindReceive aliceSet.2.1 none (.fungible 20) (aliceSet.2.1.now + 86400))
 /-- Bob's send of his 20 to Alice, the list serving `body`. -/
-def bobSends (body : String) : Result (Wallet × PendingOp) :=
+def bobSends (body : String) : Result (Wallet × SendBeginResult) :=
   bobSet.1.sendBegin (aliceSet.2.1.withRejectList rlUrl body) bobO
     [(rj, [{ recipientId := aliceInv.2.recipientId, assignment := .fungible 20 }])] false 1 1
     (aliceSet.2.1.now + 3600)
@@ -307,17 +309,17 @@ def bfaRl : Wallet × AssetBFA :=
     (rejectListAddress := some rlHex)).toOption.get!
 def onRl : Wallet × Online × Result Unit := bfaRl.1.goOnline wRl0 (evmChains := chains)
 def rcvRl : Wallet × World × ReceiveData := bobInvoice bobM wRl0 500
-def mRl : Wallet × World × Wallet.MintBeginResult :=
+def mRl : Wallet × World × MintBeginResult :=
   (onRl.1.mintBegin rcvRl.2.1 onRl.2.1 bfaRl.2.assetId (toMint rcvRl.2.2 500) 80 1 1 endpoint)
     |>.toOption.get!
 /-- The output of the mint paying Bob. -/
-def minted : Opout := ⟨mRl.2.2.opid, Schemas.osAsset, 0⟩
-def lockRl : LockId := LockId.of mRl.2.2.opid mRl.2.2.op.txid
+def minted : Opout := ⟨mRl.2.2.details.opid, Schemas.osAsset, 0⟩
+def lockRl : LockId := LockId.of mRl.2.2.details.opid mRl.2.2.txid
 def rejectMinted : List RejectListRecord := [⟨minted, true, 46⟩]
 def bobIdx : Nat := rcvRl.2.2.batchTransferIdx
 
 -- the mint begins: its mint right is not rejected
-#guard mRl.2.2.op.spent.map (·.2.2) == [.mintRight]
+#guard (opOf mRl.1 mRl.2.2.txid).spent.map (·.2.2) == [.mintRight]
 -- checking a mint whose lock is not recorded, Bob refuses one the list rejects
 def bobRefuses : Refreshed :=
   refreshed rcvRl.1 (withLedger mRl.2.1 (ledgerRl 50 45 rejectMinted)) bobMO
@@ -350,25 +352,25 @@ def bobRecorded : Refreshed := refreshed rcvRl.1
 def rightsRl : List Opout :=
   (onRl.1.stock.allocs.filter (·.opout.ty == Schemas.osMint)).map (·.opout)
 /-- Alice's mint to Bob with the list contract holding `es`, finalized at block 45. -/
-def mintWith (es : List RejectListRecord) : Result (Wallet × World × Wallet.MintBeginResult) :=
+def mintWith (es : List RejectListRecord) : Result (Wallet × World × MintBeginResult) :=
   onRl.1.mintBegin (withLedger rcvRl.2.1 (ledgerRl 50 45 es)) onRl.2.1 bfaRl.2.assetId
     (toMint rcvRl.2.2 500) 80 1 1 endpoint
 /-- Alice's mint to Bob with the list contract rejecting `os`, not finalized yet. -/
-def mintRejecting (os : List Opout) : Result (Wallet × World × Wallet.MintBeginResult) :=
+def mintRejecting (os : List Opout) : Result (Wallet × World × MintBeginResult) :=
   mintWith (os.map (⟨·, true, 46⟩))
 /-- The outputs of the mint rights a mint spends. -/
 def mintSpends (es : List RejectListRecord) : Result (List UInt32) :=
-  (mintWith es).map (·.2.2.op.spent.map (·.2.1.vout))
+  (mintWith es).map fun r => (opOf r.1 r.2.2.txid).spent.map (·.2.1.vout)
 def right1 : Opout := rightsRl.headD default
 
 -- with every mint right rejected Alice cannot mint
-#guard (mintRejecting rightsRl).map (·.2.2.opid)
+#guard (mintRejecting rightsRl).map (·.2.2.details.opid)
   == .error (.insufficientAssignments bfaRl.2.assetId { mint := 3 })
 -- the first two rejected, the mint spends the third and moves them, each to a UTXO of its own:
 -- the bitcoin change and a UTXO holding no mint right
 #guard (mintRejecting (rightsRl.take 2)).map (fun r =>
-    (r.2.2.op.spent.map (·.2.1.vout),
-     r.2.2.op.extra.map fun e => (e.2.1.vout, e.2.2.2.map (·.vout))))
+    ((opOf r.1 r.2.2.txid).spent.map (·.2.1.vout),
+     (opOf r.1 r.2.2.txid).extra.map fun e => (e.2.1.vout, e.2.2.2.map (·.vout))))
   == .ok ([4], [(2, none), (3, some 0)])
 -- on the list contract an allow after a reject counts once finalized, a reject at once
 #guard mintSpends [⟨right1, true, 40⟩, ⟨right1, false, 46⟩] == .ok [3] &&
@@ -388,10 +390,10 @@ def bobMr : Wallet × World × ReceiveData :=
 def rightTo (d : ReceiveData) : Recipient :=
   { recipientId := d.recipientId, assignment := .mintRight, transportEndpoints := [endpoint]
     publicKey := some d.publicKey, expirationTimestamp := some d.expirationTimestamp }
-def mrBegun : Wallet × PendingOp :=
+def mrBegun : Wallet × SendBeginResult :=
   (onRl.1.sendBegin bobMr.2.1 onRl.2.1 [(bfaRl.2.assetId, [rightTo bobMr.2.2])] false 1 1
     (wRl0.now + 3600) (some endpoint)).toOption.get!
-def mrEnded : Wallet × World × List (String × Consignment) :=
+def mrEnded : Wallet × World × OperationResult :=
   (mrBegun.1.sendEnd bobMr.2.1 onRl.2.1 mrBegun.2.txid).toOption.get!
 def bobNoUrl : Refreshed := refreshed bobMr.1 mrEnded.2.1 bobO
 def bobUrl : Wallet × Online × Result Unit :=

@@ -341,4 +341,25 @@ def stolenWorld : World :=
 #guard (alice3.goOnline stolenWorld).2.2 matches .error (.inconsistency _)
 #guard !registers stolenWorld && (alice3.goOnline stolenWorld).1.checkOnline onl == .ok ()
 
+/-- The consignment of the first asset of the operation an end reports, read back from the
+operation's directory. -/
+def sentOf (e : Wallet × World × OperationResult) : Consignment :=
+  ((e.1.sentConsignments e.2.2.txid).headD default).2
+
+/-- The operation of `t` that wallet `w` prepared, read back from its directory. -/
+def opOf (w : Wallet) (t : Txid) : PendingOp := (w.operation? t).getD default
+
+/-- What a begin returns: its PSBT names its operation. -/
+class BeginOf (α : Type) where
+  psbtOf : α → Tx
+instance : BeginOf SendBeginResult := ⟨(·.psbt)⟩
+instance : BeginOf InflateBeginResult := ⟨(·.psbt)⟩
+instance : BeginOf BurnBeginResult := ⟨(·.psbt)⟩
+instance : BeginOf LinkBeginResult := ⟨(·.psbt)⟩
+instance : BeginOf MintBeginResult := ⟨(·.psbt)⟩
+
+/-- The operation a begin prepared, read back from the wallet's directory. -/
+def begunOp {α : Type} [BeginOf α] (b : Wallet × α) : PendingOp :=
+  opOf b.1 (BeginOf.psbtOf b.2).txid
+
 end Rgb.Examples.WalletScenario

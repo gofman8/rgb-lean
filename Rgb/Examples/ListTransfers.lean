@@ -37,7 +37,7 @@ def aliceTx (txid : Txid) : String := s!"/data/{alice5.fingerprint}/transfers/{t
 def rcvPath (d : ReceiveData) : String :=
   s!"/data/{bob1.fingerprint}/transfers/{Wallet.normalizeRecipientId d.recipientId}/rcv_compose.rgb"
 /-- A send of BBB 300 whose input carries AAA, which moves along. -/
-def ps2 : Wallet × PendingOp :=
+def ps2 : Wallet × SendBeginResult :=
   (pairDonated.1.sendBegin pairDonated.2 onl [(pairB.2.assetId, [toR invoice 300])] false 1 1
     (pairDonated.2.now + 3600)).toOption.get!
 

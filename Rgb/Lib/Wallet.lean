@@ -117,6 +117,10 @@ structure PendingOp where
 /-- The kind of the operation's main transition. -/
 def PendingOp.kind (op : PendingOp) : TypeOfTransition := op.main.kind
 
+/-- The entropy of the operation's MPC commitment (`InfoBatchTransfer.entropy`). -/
+def PendingOp.entropy (op : PendingOp) : UInt64 :=
+  (op.fascia.bind (·.sealWitness.mpcBlock.entropy)).getD 0
+
 /-- A consignment received for a pending receive, validated (`rcv_compose.valid.rgb`). -/
 structure Received where
   batchIdx : Nat
@@ -278,8 +282,15 @@ def unsignedPsbtPath (w : Wallet) (txid : Txid) : String :=
 def fasciaPath (w : Wallet) (txid : Txid) : String :=
   Backup.join (w.transferDir (toString txid)) fasciaFile
 
+/-- The operation of `txid` its directory holds, as its begin prepared it. -/
+def operation? (w : Wallet) (txid : Txid) : Option PendingOp := w.pending.find? (·.txid == txid)
+
 /-- The directory of the operation of `txid` holds its unsigned PSBT: every begin writes it. -/
 def psbtOnDisk (w : Wallet) (txid : Txid) : Bool := w.pending.any (·.txid == txid)
+
+/-- The consignments the operation of `txid` wrote, by asset. -/
+def sentConsignments (w : Wallet) (txid : Txid) : List (String × Consignment) :=
+  ((w.operation? txid).map (·.consignments)).getD []
 
 /-- The consignment the operation of `txid` wrote for `assetId`. -/
 def sentConsignmentAt? (w : Wallet) (assetId : String) (txid : Txid) : Option Consignment :=

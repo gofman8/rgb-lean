@@ -165,33 +165,47 @@ def linkBeginImpl (w : Wallet) (world : World) (assetId linkedTo : String)
     (dryRun := dryRun)
 
 /-- A begin as an API call: online first; a backup misses an operation saved by a non-dry-run
-begin. -/
+begin. Gives the operation and the batch transfer it saved. -/
 def operationBegin (w : Wallet) (world : World) (o : Online) (dryRun : Bool)
-    (impl : Wallet → Result (Wallet × PendingOp)) : Result (Wallet × PendingOp) := do
+    (impl : Wallet → Result (Wallet × PendingOp)) :
+    Result (Wallet × PendingOp × Option Nat) := do
   w.checkOnline o
   let (w, op) ← impl w
-  return (if dryRun then w else w.updateBackupInfo world.now, op)
+  let w := if dryRun then w else w.updateBackupInfo world.now
+  return (w, op, w.savedBatch? op dryRun)
 
 /-- `inflate_begin`: inflate an IFA asset by `amounts`, each on a new output of the wallet. -/
 def inflateBegin (w : Wallet) (world : World) (o : Online) (assetId : String) (amounts : List Nat)
     (feeRate : Nat := 1) (minConfirmations : Nat := 1) (dryRun : Bool := false) :
-    Result (Wallet × PendingOp) :=
-  w.operationBegin world o dryRun fun w =>
+    Result (Wallet × InflateBeginResult) := do
+  let (w, op, b) ← w.operationBegin world o dryRun fun w =>
     w.inflateBeginImpl world assetId amounts feeRate minConfirmations dryRun
+  return (w, { psbt := op.tx, batchTransferIdx := b
+               details := { fasciaPath := w.fasciaPath op.txid, minConfirmations
+                            entropy := op.entropy } })
 
 /-- `burn_begin`: burn an amount of an IFA or BFA asset, with an optional reason (hex). -/
 def burnBegin (w : Wallet) (world : World) (o : Online) (assetId : String) (amount : Nat)
     (reason : Option String := none) (feeRate : Nat := 1) (minConfirmations : Nat := 1)
-    (dryRun : Bool := false) : Result (Wallet × PendingOp) :=
-  w.operationBegin world o dryRun fun w =>
+    (dryRun : Bool := false) : Result (Wallet × BurnBeginResult) := do
+  let (w, op, b) ← w.operationBegin world o dryRun fun w =>
     w.burnBeginImpl world assetId amount reason feeRate minConfirmations dryRun
+  let burnReason := match op.main with
+    | .burn _ (some r) => some (Hex.ofBytes r)
+    | _ => none
+  return (w, { psbt := op.tx, batchTransferIdx := b
+               details := { fasciaPath := w.fasciaPath op.txid, minConfirmations
+                            entropy := op.entropy, burnReason } })
 
 /-- `link_begin`: link an IFA or BFA asset to another contract, spending its link right. -/
 def linkBegin (w : Wallet) (world : World) (o : Online) (assetId linkedTo : String)
     (skipContractChecks : Bool := false) (feeRate : Nat := 1) (minConfirmations : Nat := 1)
-    (dryRun : Bool := false) : Result (Wallet × PendingOp) :=
-  w.operationBegin world o dryRun fun w =>
+    (dryRun : Bool := false) : Result (Wallet × LinkBeginResult) := do
+  let (w, op, b) ← w.operationBegin world o dryRun fun w =>
     w.linkBeginImpl world assetId linkedTo skipContractChecks feeRate minConfirmations dryRun
+  return (w, { psbt := op.tx, batchTransferIdx := b
+               details := { fasciaPath := w.fasciaPath op.txid, minConfirmations
+                            entropy := op.entropy } })
 
 /-- `inflate_end_impl` and `end_without_recipient_impl` as a step: rgb-lib's end checks in order,
 then the save, the broadcast and the asset row; only a burn or a link has a consignment. -/
@@ -233,8 +247,7 @@ def operationEndStep (w : Wallet) (txid : Txid) (kind : TypeOfTransition) :
       | .link linkedTo => { a with linkedToContract := some linkedTo }
       | _ => a
   let assets := op.recipients.foldl (fun l (id, lrs) => l.map (upd id lrs)) w.db.assets
-  let entropy := (fascia.sealWitness.mpcBlock.entropy).getD 0
-  return ({ w with db := { w.db with assets } }, ⟨txid, b.idx, entropy⟩)
+  return ({ w with db := { w.db with assets } }, ⟨txid, b.idx, op.entropy⟩)
 
 /-- An end as an API call: online first; a backup misses it. -/
 def operationEnd (w : Wallet) (world : World) (o : Online) (txid : Txid)

@@ -74,11 +74,11 @@ def toMint (d : ReceiveData) (n : UInt64) : Recipient :=
 
 /-- Alice's mint begin of `r` with its lock before block `bb`. -/
 def mintBy (w : Wallet) (world : World) (r : Recipient) (bb : Nat) :
-    Result (Wallet × World × Wallet.MintBeginResult) :=
+    Result (Wallet × World × MintBeginResult) :=
   w.mintBegin world aliceMO bfa r bb 1 1 endpoint
 
 /-- The error of a mint begin, if any. -/
-def beginError (r : Result (Wallet × World × Wallet.MintBeginResult)) : Option Error :=
+def beginError (r : Result (Wallet × World × MintBeginResult)) : Option Error :=
   match r with
   | .error e => some e
   | .ok _ => none
@@ -132,13 +132,13 @@ def inv : ReceiveData := rcv1.2.2
 
 /-! ## The mint begins -/
 
-def m1 : Wallet × World × Wallet.MintBeginResult :=
+def m1 : Wallet × World × MintBeginResult :=
   (mintBy aliceM wm1 (toMint inv 500) 80).toOption.get!
 def aliceB1 : Wallet := m1.1
 def wm2 : World := m1.2.1
 def mintIdx : Nat := m1.2.2.batchTransferIdx
-def mintOp : PendingOp := m1.2.2.op
-def mintOpid : OpId := m1.2.2.opid
+def mintOp : PendingOp := opOf m1.1 m1.2.2.txid
+def mintOpid : OpId := m1.2.2.details.opid
 def mintKey : String := (⟨mintOp.operationSecretKey.getD ""⟩ : SecretKey).pk
 def invId : String := invoiceId inv.recipientId inv.publicKey
 def mintTid : String := transferId invId mintKey
@@ -180,13 +180,13 @@ def end0 : Wallet × World × Result OperationResult := aliceB1.mintEnd wm2 alic
 -- it stays initiated
 #guard statusOf end0.1 mintIdx == some .initiated
 def toBobOob : Recipient := { recipientId := inv.recipientId, assignment := .fungible 100 }
-def sendOp : Wallet × PendingOp :=
+def sendOp : Wallet × SendBeginResult :=
   (aliceB1.sendBegin wm2 aliceMO [(usdt, [toBobOob])] false 1 1 (wm2.now + 3600)).toOption.get!
 -- another operation cannot be ended as a mint
 #guard (sendOp.1.mintEnd wm2 aliceMO sendOp.2.txid).2.2
   == .error (.wrongOperation (toString sendOp.2.txid))
 -- nor a mint as a send
-#guard (aliceB1.sendEnd wm2 aliceMO mintOp.txid).map (·.2.2.length)
+#guard (aliceB1.sendEnd wm2 aliceMO mintOp.txid).map (·.2.2)
   == .error (.wrongOperation (toString mintOp.txid))
 
 /-! ## The receiver checks the mint -/
@@ -291,19 +291,19 @@ def aliceNoChains : Wallet × Online × Result Unit := issuedB.1.goOnline wm4
 def aliceRcv : Wallet × ReceiveData :=
   received (aliceNoChains.1.blindReceive wm4 none (.fungible 100) (wm4.now + 86400))
 /-- Bob's send of 100 of the minted asset to it. -/
-def bobToAlice : Wallet × World × List (String × Consignment) :=
+def bobToAlice : Wallet × World × OperationResult :=
   let r : Recipient := { recipientId := aliceRcv.2.recipientId, assignment := .fungible 100 }
   let b := (bobDoneM.1.sendBegin wm4 bobMO [(bfa, [r])] false 1 1 (wm4.now + 3600)).toOption.get!
   (b.1.sendEnd wm4 bobMO b.2.txid).toOption.get!
 -- the mint's lock cannot be checked without an RPC URL: the receive waits, its status unchanged
 #guard ((aliceRcv.1.provideOutOfBandConsignment bobToAlice.2.1 aliceNoChains.2.1
-    (bobToAlice.2.2.headD default).2).map (·.2.2))
+    (sentOf bobToAlice)).map (·.2.2))
   == .ok [(aliceRcv.2.batchTransferIdx, ⟨none, none⟩)]
 
 /-! ## An expired lock -/
 
 def rcv2 : Wallet × World × ReceiveData := bobInvoice bobDoneM.1 aliceDoneM.2.1 500
-def m2 : Wallet × World × Wallet.MintBeginResult :=
+def m2 : Wallet × World × MintBeginResult :=
   (mintBy aliceDoneM.1 rcv2.2.1 (toMint rcv2.2.2 500) 65).toOption.get!
 def mint2Idx : Nat := m2.2.2.batchTransferIdx
 
@@ -320,10 +320,10 @@ def bobX1 : Refreshed := refreshed rcv2.1 m2.2.1 bobMO
 /-- Block 64 is finalized without the lock: it cannot be included before block 65. -/
 def wExp : World := withLedger bobX1.2.1 (ledgerAt 69 64 [⟨lockM, 500, 52⟩] 500)
 def end2 : Wallet × World × Result OperationResult :=
-  m2.1.mintEnd wExp aliceMO m2.2.2.op.txid
+  m2.1.mintEnd wExp aliceMO m2.2.2.txid
 
 -- `mint_end` reports the expired lock
-#guard end2.2.2 == .error (.mintLockExpired (toString m2.2.2.opid) 65)
+#guard end2.2.2 == .error (.mintLockExpired (toString m2.2.2.details.opid) 65)
 -- and fails the mint, releasing its inputs
 #guard statusOf end2.1 mint2Idx == some .failed && end2.1.db.reservedColored.isEmpty
 -- its mint right can be spent again
@@ -340,7 +340,7 @@ def bobX2 : Refreshed := refreshed bobX1.1 wExp bobMO
 /-! ## `fail_transfers` on a pending mint -/
 
 def rcv3 : Wallet × World × ReceiveData := bobInvoice bobX2.1 end2.2.1 500
-def m3 : Wallet × World × Wallet.MintBeginResult :=
+def m3 : Wallet × World × MintBeginResult :=
   (mintBy end2.1 rcv3.2.1 (toMint rcv3.2.2 500) 75).toOption.get!
 def mint3Idx : Nat := m3.2.2.batchTransferIdx
 def failNow : Wallet × World × Result Bool :=
@@ -374,7 +374,7 @@ def aliceNoEvm : Wallet × Online × Result Unit := m3.1.goOnline wExp3
 /-! ## Mints a receiver refuses -/
 
 def rcv4 : Wallet × World × ReceiveData := bobInvoice bobM wm0 400
-def m4 : Wallet × World × Wallet.MintBeginResult :=
+def m4 : Wallet × World × MintBeginResult :=
   (mintBy aliceM rcv4.2.1 (toMint rcv4.2.2 500) 80).toOption.get!
 def bobY : Refreshed := refreshed rcv4.1 m4.2.1 bobMO
 
@@ -398,7 +398,7 @@ def bobNoEvm : Wallet := (bob1.goOnline wm0).1
 def rcv5 : Wallet × World × ReceiveData :=
   (bobNoEvm.blindReceive wm0 none (.fungible 500) (wm0.now + 86400) [endpoint]
     (online := some bobMO)).toOption.get!
-def m5 : Wallet × World × Wallet.MintBeginResult :=
+def m5 : Wallet × World × MintBeginResult :=
   (mintBy aliceM rcv5.2.1 (toMint rcv5.2.2 500) 80).toOption.get!
 def bobZ : Refreshed := refreshed rcv5.1 m5.2.1 bobMO
 -- without an RPC URL for the bridge's chain the receiver waits, without checking the mint
@@ -410,21 +410,21 @@ def bobNear : Wallet := (bob1.goOnline wm0 (evmChains := [(1, ⟨evmUrl, 5, 20�
 def rcv6 : Wallet × World × ReceiveData :=
   (bobNear.blindReceive wm0 none (.fungible 500) (wm0.now + 86400) [endpoint]
     (online := some bobMO)).toOption.get!
-def m6 : Wallet × World × Wallet.MintBeginResult :=
+def m6 : Wallet × World × MintBeginResult :=
   (mintBy aliceM rcv6.2.1 (toMint rcv6.2.2 500) 80).toOption.get!
 -- a mint committing to a block too far after the latest one, its lock not recorded: refused
 #guard reported (refreshed rcv6.1 m6.2.1 bobMO) rcv6.2.2.batchTransferIdx
   == some ⟨some .failed, none⟩
 /-- The lock of that mint recorded at block 52, not finalized. -/
 def wRec6 : World :=
-  withLedger m6.2.1 (ledgerAt 55 50 [⟨LockId.of m6.2.2.opid m6.2.2.op.txid, 500, 52⟩] 500)
+  withLedger m6.2.1 (ledgerAt 55 50 [⟨LockId.of m6.2.2.details.opid m6.2.2.txid, 500, 52⟩] 500)
 def bobRec6 : Refreshed := refreshed rcv6.1 wRec6 bobMO
 -- with its lock recorded the bound does not apply: the mint is checked and waits
 #guard reported bobRec6 rcv6.2.2.batchTransferIdx == some ⟨none, none⟩ &&
   (bobRec6.1.getReceivedMint rcv6.2.2.recipientId).length == 1
 def rcvD : Wallet × World × ReceiveData := bobInvoice bobM wm0 500
 /-- A mint whose sender proxy does not answer. -/
-def mD : Wallet × World × Wallet.MintBeginResult :=
+def mD : Wallet × World × MintBeginResult :=
   (aliceM.mintBegin rcvD.2.1 aliceMO bfa (toMint rcvD.2.2 500) 60 1 1
     "rpc://down.test/json-rpc").toOption.get!
 -- refused once its lock expired, it is not NACKed: nothing reaches the sender proxy
@@ -498,14 +498,14 @@ def danR1 : Wallet × ReceiveData :=
 def aliceD : Wallet × Online × Result Unit := everyUtxo.1.goOnline wD1
 /-- Alice donates `a` of asset `id` to a receive of Dan's. -/
 def give (w : Wallet) (world : World) (id : String) (a : Assignment) (d : ReceiveData) :
-    Wallet × World × List (String × Consignment) :=
+    Wallet × World × OperationResult :=
   let b := (w.sendBegin world aliceD.2.1 [(id, [{ recipientId := d.recipientId, assignment := a }])]
     true 1 1 (world.now + 3600)).toOption.get!
   (b.1.sendEnd world aliceD.2.1 b.2.txid).toOption.get!
-def gave1 : Wallet × World × List (String × Consignment) :=
+def gave1 : Wallet × World × OperationResult :=
   give aliceD.1 wD1 everyBfa .mintRight danR1.2
 def danGot1 : Wallet × World × List (Nat × RefreshedTransfer) :=
-  (danR1.1.provideOutOfBandConsignment gave1.2.1 danO (gave1.2.2.headD default).2).toOption.get!
+  (danR1.1.provideOutOfBandConsignment gave1.2.1 danO (sentOf gave1)).toOption.get!
 /-- Dan's second receive, on the UTXO due to hold the mint right. -/
 def wD2 : World := gave1.2.1.setTime (gave1.2.1.now + 10)
 def danR2 : Wallet × ReceiveData :=
@@ -513,7 +513,7 @@ def danR2 : Wallet × ReceiveData :=
 /-- What Dan's second receive reports for a donation of `a` of asset `id`. -/
 def danSecond (id : String) (a : Assignment) : Result (List (Nat × RefreshedTransfer)) :=
   let g := give gave1.1 wD2 id a danR2.2
-  (danR2.1.provideOutOfBandConsignment g.2.1 danO (g.2.2.headD default).2).map (·.2.2)
+  (danR2.1.provideOutOfBandConsignment g.2.1 danO (sentOf g)).map (·.2.2)
 -- the first mint right is accepted
 #guard danGot1.2.2 == [(danR1.2.batchTransferIdx, ⟨some .waitingConfirmations, none⟩)]
 -- a second one to the UTXO due to hold the first is refused; an amount of another asset is not

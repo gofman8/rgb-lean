@@ -12,7 +12,7 @@ given with an out-of-band consignment, and the consistency check of going online
 namespace Rgb.Examples.MediaScenario
 
 open Rgb Rgb.Lib
-open WalletScenario (alice2 alice3)
+open WalletScenario (alice2 alice3 sentOf)
 open TransferScenario (alice5 aliceO bob1 bobO world2 received)
 open ProxyTransferScenario (wp endpoint opExp refreshed reported proxyOf url Refreshed)
 
@@ -117,11 +117,11 @@ def toU : Recipient :=
   { recipientId := rU.2.2.recipientId, assignment := .nonFungible, transportEndpoints := [endpoint]
     publicKey := some rU.2.2.publicKey, expirationTimestamp := some (world2.now + 86400) }
 /-- Alice's send of the UDA to Bob, begun and ended in `world`. -/
-def sendU (world : World) : Result (Wallet × World × List (String × Consignment)) := do
+def sendU (world : World) : Result (Wallet × World × OperationResult) := do
   let (w, op) ← aliceU.1.toOption.get!.1.sendBegin world aliceO [(udaId, [toU])] false 1 1 opExp
     (some endpoint)
   w.sendEnd world aliceO op.txid
-def sentU : Wallet × World × List (String × Consignment) := (sendU rU.2.1).toOption.get!
+def sentU : Wallet × World × OperationResult := (sendU rU.2.1).toOption.get!
 -- the proxy keeps the consignment and both media, encrypted for Bob
 #guard (proxyOf sentU.2.1).transfers.toList.map (·.2.media.length) == [2]
 -- Bob's refresh fetches the media of the asset it does not know, under their digests
@@ -137,15 +137,15 @@ def withProxies (world : World) (f : Proxy.Server → Proxy.Server) : World :=
   { world with proxies := world.proxies.map fun (u, s) => (u, f s) }
 -- a proxy accepting fewer media than the asset's is refused; one not telling how many is skipped
 #guard (sendU (withProxies rU.2.1 (·.configure fun c => { c with maxMedia := 1 }))).map
-  (·.2.2.length) == .error .proxyTooManyMedia
+  (·.2.2) == .error .proxyTooManyMedia
 #guard (sendU (withProxies rU.2.1 fun s => { s with info := { s.info with maxMedia := none } })).map
-  (·.2.2.length) == .error .noValidTransportEndpoint
+  (·.2.2) == .error .noValidTransportEndpoint
 -- a media the proxy refuses fails the send: this one advertises more than it accepts
 #guard (sendU (withProxies rU.2.1 fun s =>
-    { s.configure fun c => { c with maxMedia := 1 } with info := s.info })).map (·.2.2.length)
+    { s.configure fun c => { c with maxMedia := 1 } with info := s.info })).map (·.2.2)
   == .error .proxyTooManyMedia
 -- a media file missing from the sender's media directory fails the send
-#guard (sendU { rU.2.1 with fs := {} }).map (·.2.2.length)
+#guard (sendU { rU.2.1 with fs := {} }).map (·.2.2)
   == .error (.io "No such file or directory (os error 2)")
 -- media the proxy no longer has: Bob refuses the transfer, which fails
 def mediaDropped : World := withProxies sentU.2.1 fun s =>
@@ -186,7 +186,7 @@ def consO : Consignment :=
   let r := (aliceU.1.toOption.get!.1.sendBegin wU aliceO
     [(udaId, [{ recipientId := rO.2.recipientId, assignment := .nonFungible }])] false 1 1
     opExp).bind fun (w, op) => w.sendEnd wU aliceO op.txid
-  ((r.toOption.get!.2.2.headD default).2)
+  sentOf r.toOption.get!
 /-- The statuses Bob's provision of it gives, with the media files given. -/
 def providedO (paths : List String) : Result (List (Nat × RefreshedTransfer) × Backup.Fs) :=
   (rO.1.provideOutOfBandConsignment wU bobO consO paths).map fun (_, world, out) => (out, world.fs)

@@ -409,7 +409,7 @@ def tree (fs : Backup.Fs) (dir : String) : List (String × Backup.Node) :=
 -- the restored directory is the wallet directory as it was backed up, its log left out
 #guard tree worldR.fs ("/restored/" ++ fpA) == tree worldR.fs bakA.1.walletDir
 -- an operation begun after the backup, then the wallet closed
-def begunA : Wallet × PendingOp := (bakA.1.inflateBegin worldR oA inf [10]).toOption.get!
+def begunA : Wallet × InflateBeginResult := (bakA.1.inflateBegin worldR oA inf [10]).toOption.get!
 def worldC : World := begunA.1.close worldR
 -- opened again, the wallet has its assets, transfers and UTXOs, and goes online
 def reopenedA : Wallet × World := opened (Wallet.load "/data" fpA kA.mnemonic) worldC

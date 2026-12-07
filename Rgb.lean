@@ -95,6 +95,7 @@ import Rgb.Examples.Sync
 import Rgb.Lib.Mint
 import Rgb.Examples.Mint
 import Rgb.Examples.ListTransfers
+import Rgb.Examples.OperationResults
 import Rgb.Lib.Lifecycle
 import Rgb.Examples.Lifecycle
 import Rgb.Examples.ReceiveInvoice
