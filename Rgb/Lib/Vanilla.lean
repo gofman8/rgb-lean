@@ -160,7 +160,9 @@ def createUtxos (w : Wallet) (world : World) (o : Online) (upTo : Bool) (num : O
   let (w, tx) ← w.createUtxosBegin world o upTo num size feeRate (dryRun := true)
   w.vanillaEnd world o tx .createUtxos
 
-/-- `send_btc`: pay `amount` sats to `script` from the vanilla keychain only. -/
+/-- `send_btc`: pay `amount` sats to `script` from the vanilla keychain only: colored UTXOs stay
+out of its inputs, those the DB does not know yet too (a witness output before its receive is
+refreshed may carry allocations). -/
 def sendBtc (w : Wallet) (world : World) (o : Online) (script : Script) (amount feeRate : Nat) :
     Result (Wallet × World × Txid) := do
   if w.keys.watchOnly then throw .watchOnly

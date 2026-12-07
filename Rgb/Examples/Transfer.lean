@@ -8,8 +8,9 @@ import Rgb.Examples.Wallet
 Alice issues 1000 USDT and sends 600 to Bob with the out-of-band exchange: Bob
 creates a blind receive, Alice prepares and signs the transfer, Bob checks the
 consignment and ACKs, Alice broadcasts, a block confirms it, and both refresh to
-settled. Then a donation, witness receives, the inputs and change slots of a send,
-and the failure paths.
+settled. Then a donation, witness receives, a donated witness output `send_btc` leaves
+alone before its receive is refreshed, the inputs and change slots of a send, and the
+failure paths.
 -/
 
 namespace Rgb.Examples.TransferScenario
@@ -267,6 +268,39 @@ def confRefused : Result (Wallet × Option TransferStatus) :=
   ((confGot.1.refuseConsignment b tr .outOfBand).exec confGot.2.1).1
 -- a refusal frees the outputs paying the refused receive's script only
 #guard confRefused.map (fun r => (pendingOuts r.1 confBegun.2.txid, r.2)) == .ok ([2], some .failed)
+
+/-! ## A donated witness output on chain before its receive is refreshed -/
+
+/-- Carol: a wallet without bitcoins, online in the same world. -/
+def carolOn : Wallet × Online × Result Unit :=
+  (Wallet.create dataOf (keysOf "carol")).toOption.get!.goOnline world2
+def carolO : Online := carolOn.2.1
+def carolRecv : Wallet × ReceiveData :=
+  received (carolOn.1.witnessReceive world2 none (.fungible 66) (world2.now + 86400))
+def carolBegun : Wallet × PendingOp :=
+  let r : Recipient := { recipientId := carolRecv.2.recipientId, assignment := .fungible 66
+                         witnessData := some ⟨1000, none⟩ }
+  (alice5.sendBegin world2 aliceO [(usdt, [r])] true 1 1 (world2.now + 3600)).toOption.get!
+def carolEnded : Wallet × World × List (String × Consignment) :=
+  (carolBegun.1.sendEnd world2 aliceO carolBegun.2.txid).toOption.get!
+/-- The donation mined before Carol takes its consignment. -/
+def carolWorld : World := { carolEnded.2.1 with chain := carolEnded.2.1.chain.mine }
+-- Carol's DB knows nothing of the witness output yet
+#guard carolRecv.1.db.txos.all (·.outpoint.txid != carolBegun.2.txid)
+-- with no vanilla bitcoins, sending some fails without touching the colored witness output
+#guard carolRecv.1.sendBtc carolWorld carolO (.p2wpkh "payee") 500 1
+  matches .error (.insufficientBitcoins _ 0)
+-- Carol takes the consignment and refreshes: the donation settles on the unspent output
+def carolGot : Wallet × World × List (Nat × RefreshedTransfer) :=
+  let c := (carolEnded.2.2.headD default).2
+  (carolRecv.1.provideOutOfBandConsignment carolWorld carolO c).toOption.get!
+def carolDone : Wallet × World × List (Nat × RefreshedTransfer) :=
+  (carolGot.1.refresh carolGot.2.1 carolO).toOption.get!
+#guard carolDone.2.2 == [(carolRecv.2.batchTransferIdx, ⟨some .settled, none⟩)]
+#guard ((carolDone.1.listUnspents carolDone.2.1.chain).filter
+    (·.utxo.outpoint.txid == carolBegun.2.txid)).map
+      (fun u => (u.utxo.btcAmount, u.rgbAllocations))
+  == [(1000, [⟨some usdt, .fungible 66, true⟩])]
 
 /-! ## Inputs and change slots -/
 

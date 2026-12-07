@@ -137,7 +137,8 @@ that the model does not check (see Model simplifications).
   listing, failing and deleting transfers; input selection shared by the assets
   of a send, the state it moves along, change slots, UTXOs reserved by another
   operation; unspents, transfers and assets as the listings show them; vanilla
-  transactions ended twice; fee rates a node refuses; drains BDK refuses; the
+  transactions ended twice; fee rates a node refuses; drains BDK refuses; a donated
+  witness output `send_btc` does not spend before its receive is refreshed; the
   operations that make a backup required; the sync of going online. Here and in
   `SafeHeight`, `ProxyTransfer`, `Mint` and `Multisig`, the statuses a transfer
   takes in the successive wallets are checked to be a path of the status machine.
