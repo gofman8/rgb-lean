@@ -1,13 +1,14 @@
 import Rgb.Examples.Lifecycle
 import Rgb.Examples.ProxyTransfer
+import Rgb.Examples.Mint
 
 /-!
 # Scenario: failures of the wallet's own storage and HTTP clients
 
 A wallet database that refuses every statement fails opening a wallet and a backup with
 sea-orm's error, writing nothing; dropping the wallet still releases its directory. An HTTP client
-that cannot be built fails a proxy call where rgb-lib builds the client with `?`, and counts as a
-proxy that does not answer where rgb-lib skips such a proxy.
+that cannot be built fails a proxy or EVM call where rgb-lib builds the client with `?`, and
+counts as a proxy that does not answer where rgb-lib skips such a proxy.
 -/
 
 namespace Rgb.Examples.OwnFailuresScenario
@@ -51,5 +52,9 @@ def unbuilt (w : World) : World := { w with clientBuildError := some noTls }
 -- a refresh lists no transfer on the proxy it cannot ask: the receive keeps waiting
 #guard (refreshed bobR (unbuilt wS) TransferScenario.bobO).2.2
   == [(inv1.batchTransferIdx, ⟨none, none⟩)]
+-- going online builds the client of each EVM chain of a wallet supporting BFA
+#guard (MintScenario.issuedB.1.goOnline (unbuilt MintScenario.wm0)
+    (evmChains := MintScenario.chains)).2.2 == .error (.restClientBuild noTls)
+#guard (MintScenario.issuedB.1.goOnline (unbuilt MintScenario.wm0)).2.2 == .ok ()
 
 end Rgb.Examples.OwnFailuresScenario

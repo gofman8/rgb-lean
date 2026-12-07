@@ -544,7 +544,7 @@ def resolveReceivedClaims (w : Wallet) (tr : DbTransfer) (file : Payload) (bridg
       beforeBlock := cl.beforeBlock.toNat, evmChainId := chainId
       bridgeContract := Evm.addressText bridge.address }
   let some url := w.evmRpcUrls.lookup chainId | return .wait w
-  let node := world.evmNet url
+  let node ← Net.ofResult (world.evmNet url)
   let checkedResolver := Evm.CheckedClaimResolver.check (Evm.mintClaimResolver node) (.evm bridge)
   let resolver ← match checkedResolver with
     | .ok x => pure x

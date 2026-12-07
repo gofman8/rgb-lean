@@ -73,16 +73,20 @@ theorem checkedEvmClient_chainId (net : EvmNet) (urls : EvmRpcUrls) (id : Nat) (
   | none => simp [hl, bind, Except.bind] at h
   | some url =>
     simp only [hl, bind, Except.bind] at h
-    cases hc : (net url).chainId with
-    | error e => simp [hc] at h
-    | ok actual =>
-      simp only [hc] at h
-      by_cases he : actual = id
-      · subst he
-        simp [pure, Except.pure] at h
-        subst h
-        exact hc
-      · simp [he, throw, throwThe, MonadExceptOf.throw] at h
+    cases hn : net url with
+    | error e => simp [hn] at h
+    | ok n0 =>
+      simp only [hn] at h
+      cases hc : n0.chainId with
+      | error e => simp [hc] at h
+      | ok actual =>
+        simp only [hc] at h
+        by_cases he : actual = id
+        · subst he
+          simp [pure, Except.pure] at h
+          subst h
+          exact hc
+        · simp [he, throw, throwThe, MonadExceptOf.throw] at h
 
 end Rgb.Lib.Evm
 

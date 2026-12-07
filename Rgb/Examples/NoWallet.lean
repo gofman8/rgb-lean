@@ -31,8 +31,8 @@ def witnessOf (cid : ContractId) (spend : List Outpoint) (ts : List Transition) 
     (·.witnessBundle? cid)).getD default
 
 /-- No EVM node and no web server answer. -/
-def noNet : EvmNet := fun _ => EvmNode.unreachable
-def noWeb : Web := fun _ => .error "error sending request"
+def noNet : EvmNet := fun _ => .ok EvmNode.unreachable
+def noWeb : Web := fun _ => .error (.rejectListService "error sending request")
 
 /-! ## A NIA transfer -/
 
@@ -222,7 +222,7 @@ def ledger (fin : Nat) (locks : List LockRecord) (lists : List EvmAccount := [])
 
 def rpcUrl : String := "https://evm.example"
 def urls : EvmRpcUrls := [(1, rpcUrl)]
-def net (l : EvmLedger) : EvmNet := fun u => if u == rpcUrl then l.node else .unreachable
+def net (l : EvmLedger) : EvmNet := fun u => .ok (if u == rpcUrl then l.node else .unreachable)
 def lockAt (b : Nat) : LockRecord := ⟨m.lockId, 500, b⟩
 
 -- the bridge records the inclusion block plus one, as of the queried block
@@ -260,6 +260,12 @@ def validateMint (n : EvmNet) (u : EvmRpcUrls := urls) (x : Minted := m) (w : We
 #guard validateMint (net { ledger 20 [lockAt 10] with chainId := 137 })
   == .error (.evmChainIdMismatch 1 137)
 #guard validateMint noNet == .error (.network "EVM RPC: error sending request")
+/-- No HTTP client can be built (reqwest's text). -/
+def unbuiltNet : EvmNet := fun _ => .error (.restClientBuild "builder error")
+def unbuiltWeb : Web := fun _ => .error (.restClientBuild "builder error")
+-- the client of the bridge's chain is built once its URL is found
+#guard validateMint unbuiltNet == .error (.restClientBuild "builder error")
+#guard validateMint unbuiltNet [] == .error (.noEvmRpcUrl 1)
 
 /-- Validate the mint with `validate_consignment_with_resolver`. -/
 def validateMintWith (r : Option ClaimResolver) :=
@@ -378,7 +384,7 @@ def validateListed (rl : Option RejectListResolver) :=
 def web (body : String) : Web := fun u =>
   if u == listUrl then .ok (200, body)
   else if u == "https://issuer.example/moved" then .ok (302, "")
-  else .error "error sending request"
+  else .error (.rejectListService "error sending request")
 
 -- `validate_consignment` reads a URL list over HTTP
 #guard validateMint (net (ledger 20 [⟨urlListed.lockId, 500, 10⟩])) urls urlListed
@@ -386,6 +392,10 @@ def web (body : String) : Web := fun u =>
   == .error (.consignmentRejected [toString minted])
 #guard fetchUrlRejectList (web "x") listUrl == .ok "x"
 #guard fetchUrlRejectList (web "x") "ftp://issuer.example/list"
+  == .error (.rejectListService "unsupported reject list URL scheme: ftp")
+-- the client is built once the URL's scheme is checked
+#guard fetchUrlRejectList unbuiltWeb listUrl == .error (.restClientBuild "builder error")
+#guard fetchUrlRejectList unbuiltWeb "ftp://issuer.example/list"
   == .error (.rejectListService "unsupported reject list URL scheme: ftp")
 -- a redirect is not followed: it is a failed request, its status shown with its reason phrase
 #guard fetchUrlRejectList (web "x") "https://issuer.example/moved"
@@ -474,6 +484,10 @@ def evmChain (min max : Nat) : List (Nat × EvmChain) := [(1, ⟨rpcUrl, min, ma
   == .error (.evmChainIdMismatch 1 137)
 #guard checkEvmChains noNet true (evmChain 5 10)
   == .error (.invalidEvmRpcUrl "Network error: EVM RPC: error sending request")
+-- a chain's client is built after its bounds are checked, and not for a wallet without BFA
+#guard checkEvmChains unbuiltNet true (evmChain 5 10) == .error (.restClientBuild "builder error")
+#guard checkEvmChains unbuiltNet true (evmChain 11 10) matches .error (.invalidEvmChain _)
+#guard checkEvmChains unbuiltNet false (evmChain 5 10) == .ok []
 -- a node that pruned the finalized state cannot confirm mints
 #guard checkEvmChains (net { ledger 20 [] with stateFrom := 21 }) true (evmChain 5 10)
   == .error (.invalidEvmRpcUrl ("cannot read the state as of the latest finalized block, an " ++
@@ -488,6 +502,10 @@ def saved : PendingMintLocks :=
 #guard waitingForMintLocks (net (ledger 20 [lockAt 10])) urls (some saved) "d1" == .ok false
 #guard waitingForMintLocks (net (ledger 29 [])) urls (some saved) "d1" == .ok false
 #guard waitingForMintLocks (net (ledger 20 [])) urls (some saved) "d2" == .ok false
+-- the client is built for the saved locks of the consignment only
+#guard waitingForMintLocks unbuiltNet urls (some saved) "d1"
+  == .error (.restClientBuild "builder error")
+#guard waitingForMintLocks unbuiltNet urls (some saved) "d2" == .ok false
 #guard waitingForMintLocks (net { ledger 20 [] with chainId := 137 }) urls (some saved) "d1"
   == .ok false
 -- a mint not recorded yet may commit to at most `max_mint_lock_blocks` after the latest block

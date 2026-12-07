@@ -254,7 +254,7 @@ def validateWithClaims (c : Consignment) (expectTransfer : Bool) (schema : Asset
     | .evm urls net, .evm contract =>
       match urls.lookup contract.chainId.toNat with
       | none => throw (.noEvmRpcUrl contract.chainId.toNat)
-      | some url => pure (mintClaimResolver (net url))
+      | some url => mintClaimResolver <$> net url
   let checked ← (CheckedClaimResolver.check resolver location).mapError
     ClaimResolverError.toError
   let (p, unconfirmed) ← resolveClaims p checked pending
@@ -335,8 +335,10 @@ def resolveRejectList (r : RejectListResolver) (known : List OpId) (src : Reject
     | .ok l => return (l, 0)
     | .error e => throw (.invalidRejectList (rejectListErrorText e))
 
-/-- What each URL serves: an HTTP status and a body, or why the request was not sent. -/
-abbrev Web := String → Except String (Nat × String)
+/-- A GET of each URL by the client rgb-lib builds for it: an HTTP status and a body, or the
+error: `RestClientBuild` when the client cannot be built, `RejectListService` with the reason the
+request was not sent. -/
+abbrev Web := String → Except Error (Nat × String)
 
 /-- Scheme of a URL, lowercase: a letter, then letters, digits, `+`, `-` or `.`, before `:`. -/
 def urlScheme? (url : String) : Option String :=
@@ -350,13 +352,13 @@ def urlScheme? (url : String) : Option String :=
     | [] => none
   | _ => none
 
-/-- `RejectListClient::new` and `get_reject_list`: only `http` and `https`, a 2xx answer,
-at most `maxRejectListSize` bytes, ASCII. -/
+/-- `RejectListClient::new` and `get_reject_list`: only `http` and `https`, the client built,
+then a 2xx answer, at most `maxRejectListSize` bytes, ASCII. -/
 def fetchUrlRejectList (web : Web) (url : String) : Except Error String := do
   let some scheme := urlScheme? url | throw (.rejectListService "relative URL without a base")
   if scheme != "http" && scheme != "https" then
     throw (.rejectListService (rejectListErrorText (.unsupportedScheme scheme)))
-  let (status, body) ← (web url).mapError .rejectListService
+  let (status, body) ← web url
   (checkRejectListBody status body).mapError fun e => .rejectListService (rejectListErrorText e)
 
 /-- `RemoteRejectListResolver`: URL lists over HTTP, contract lists through the URL of their

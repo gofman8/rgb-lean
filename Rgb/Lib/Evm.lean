@@ -463,14 +463,15 @@ def EvmNode.mintLockRecorded (n : EvmNode) (contract : EvmAddress) (lockId : Loc
 /-- EVM JSON-RPC URLs by the chain id they are configured for (`evm_rpc_urls`). -/
 abbrev EvmRpcUrls := List (Nat × String)
 
-/-- The node that answers at each URL. -/
-abbrev EvmNet := String → EvmNode
+/-- The client rgb-lib builds for each URL (`EvmClient::new`): the node answering there, or
+`RestClientBuild` when the HTTP client cannot be built. -/
+abbrev EvmNet := String → Except Error EvmNode
 
-/-- The client for a chain (`evm_client`): the node at its configured URL. -/
+/-- The client for a chain (`evm_client`): the one built for its configured URL. -/
 def evmClient (net : EvmNet) (urls : EvmRpcUrls) (chainId : Nat) : Except Error EvmNode :=
   match urls.lookup chainId with
   | none => .error (.noEvmRpcUrl chainId)
-  | some url => .ok (net url)
+  | some url => net url
 
 /-- The client for a chain, checked to be connected to it (`checked_evm_client`). -/
 def checkedEvmClient (net : EvmNet) (urls : EvmRpcUrls) (chainId : Nat) :
@@ -575,7 +576,7 @@ def checkEvmChains (net : EvmNet) (supportsBfa : Bool) (chains : List (Nat × Ev
     if c.minMintLockBlocks > c.maxMintLockBlocks then
       throw (.invalidEvmChain (s!"chain ID {chainId}: min_mint_lock_blocks " ++
         s!"({c.minMintLockBlocks}) is greater than max_mint_lock_blocks ({c.maxMintLockBlocks})"))
-    let n := net c.rpcUrl
+    let n ← net c.rpcUrl
     let actual ← n.chainId.mapError fun e => .invalidEvmRpcUrl (errorText e)
     if actual != chainId then throw (.evmChainIdMismatch chainId actual)
     n.checkMintSupport
@@ -599,8 +600,9 @@ def waitingForMintLocks (net : EvmNet) (urls : EvmRpcUrls) (saved : Option Pendi
   let some p := saved | return false
   if p.consignmentDigest != digest then return false
   let some url := urls.lookup p.evmChainId | return false
+  let n ← net url
   let location : BridgeLocation := .evm ⟨p.evmChainId.toUInt64, p.bridgeContract⟩
-  match CheckedClaimResolver.check (mintClaimResolver (net url)) location with
+  match CheckedClaimResolver.check (mintClaimResolver n) location with
   | .error (.wrongChainId ..) => return false
   | .error e => throw e.toError
   | .ok r =>

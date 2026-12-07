@@ -287,8 +287,9 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
   address paid at its output type's dust limit; another vanilla keychain giving other vanilla
   addresses.
 - `OwnFailures`: a wallet database refusing statements failing a wallet's opening and a backup,
-  writing nothing; an HTTP client that cannot be built failing a send's end, leaving a send and a
-  receive without a usable proxy, and a refresh without a listing.
+  writing nothing; an HTTP client that cannot be built failing a send's end and going online with
+  an EVM chain, leaving a send and a receive without a usable proxy, and a refresh without a
+  listing.
 - `ReceiveInvoice`: the wallets' codec; the invoice of every schema and requested
   assignment read back; endpoint order, encryption, rights, Liquid; payers making
   recipients from invoices, open invoices, mints, an expiry read as `i64`;
@@ -346,7 +347,8 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
   contracts, media digests, control characters in names and reject list URLs, a
   commitment behind a P2TR output, which consensus ignores), SPV proof filling; a consignment
   out of the bounds of its types, which no loader reads; an indexer given that does not answer
-  or serves another network.
+  or serves another network; EVM and reject list clients that cannot be built, after the checks
+  before them.
 - `RustOnly`: a PSBT Alice built colored (its taproot output puts the `OP_RETURN` first and shifts
   the vouts; a UDA on P2WPKH outputs with a nonce; an `OP_RETURN` already there; two contracts in
   one commitment), every refusal
@@ -504,8 +506,8 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
   entries in path order where rgb-lib walks a stack of directory listings.
 - A database refusing statements (`World.brokenDatabases`) fails where the model reads or writes
   the database file (opening a wallet, a backup), where rgb-lib fails at any statement of any
-  call. A client that cannot be built (`World.clientBuildError`) is modelled for the proxy
-  clients; the EVM, reject list and multisig hub clients always build.
+  call. A client that cannot be built (`World.clientBuildError`) is modelled for the proxy, EVM
+  and reject list clients; the multisig hub client always builds.
 - The Rust-only API takes a txid as text of 8 hex digits, found by its text in the consignment or
   the indexer's chain; its coloring maps are iterated in key order, where rgb-lib iterates hash
   maps in no set order, and its random draws (the MPC entropy and the seal blindings without a

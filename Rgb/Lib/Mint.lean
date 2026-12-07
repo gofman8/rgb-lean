@@ -62,7 +62,7 @@ def mintBegin (w : Wallet) (world : World) (o : Online) (assetId : String) (reci
   let chainId := bridge.chainId.toNat
   let some url := w.evmRpcUrls.lookup chainId | throw (.noEvmRpcUrl chainId)
   let some chain := w.evmChains.lookup chainId | throw (.noEvmRpcUrl chainId)
-  let latest ← (world.evmNet url).blockNumber
+  let latest ← (← world.evmNet url).blockNumber
   Evm.checkMintBeforeBlock beforeBlock latest chain
   let witnessOuts : List TxOut := match lr.beneficiary with
     | .witnessVout s => [⟨lr.amountSat.toUInt64, s⟩]

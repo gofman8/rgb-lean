@@ -195,7 +195,7 @@ structure World where
   /-- Wallet directories whose database refuses every statement, with sea-orm's error text. -/
   brokenDatabases : List (String × String) := []
   /-- reqwest's error text when it cannot build an HTTP client (`ClientBuilder::build`): every
-  proxy client the wallets build fails. -/
+  proxy, EVM and reject list client rgb-lib builds fails. -/
   clientBuildError : Option String := none
   /-- The indexer answering at each URL, rgb-lib's test Electrum server by default. -/
   indexers : List (String × IndexerServer) := [(defaultIndexerUrl, .electrs .bitcoinRegtest)]
@@ -203,11 +203,13 @@ structure World where
   hubs : List (String × Multisig.Hub) := []
   deriving Repr, Inhabited
 
-/-- The node answering at each URL: the honest node of its ledger; nothing answers elsewhere. -/
+/-- The EVM client built for each URL: none when no HTTP client can be built, else the honest
+node of its ledger; nothing answers elsewhere. -/
 def World.evmNet (w : World) : Evm.EvmNet := fun url =>
-  match w.evm.lookup url with
-  | some l => l.node
-  | none => .unreachable
+  match w.clientBuildError, w.evm.lookup url with
+  | some e, _ => .error (.restClientBuild e)
+  | none, some l => .ok l.node
+  | none, none => .ok .unreachable
 
 /-- The indexers of the world, over its chain. -/
 def World.indexerNet (w : World) : IndexerNet := ⟨w.indexers, w.chain⟩
@@ -230,11 +232,13 @@ def World.withRejectList (w : World) (url : String) (body : String) (status : Na
   let others := w.rejectListServers.filter (·.1 != url)
   { w with rejectListServers := others ++ [(url, status, body)] }
 
-/-- What each reject list URL answers: its status and body, or why the request failed. -/
-def World.rejectListWeb (w : World) (url : String) : Except String (Nat × String) :=
-  match w.rejectListServers.lookup url with
-  | some r => .ok r
-  | none => .error s!"error sending request for url ({url})"
+/-- What each reject list URL answers through the client built for it: none when no HTTP client
+can be built, else its status and body, or why the request failed. -/
+def World.rejectListWeb (w : World) (url : String) : Except Error (Nat × String) :=
+  match w.clientBuildError, w.rejectListServers.lookup url with
+  | some e, _ => .error (.restClientBuild e)
+  | none, some r => .ok r
+  | none, none => .error (.rejectListService s!"error sending request for url ({url})")
 
 /-- The files of the wallet whose data directory is `dir`. -/
 def World.filesOf (w : World) (dir : String) : WalletFiles := (w.files.lookup dir).getD {}
