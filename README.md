@@ -186,7 +186,10 @@ that the model does not check (see Model simplifications).
   receiver checks, out of band and through a proxy; donations accepted whatever
   they pay; each transfer to a reusable invoice checked; a policy needing an amount;
   a repeat payer to a reusable blind invoice, whose history carries its earlier
-  payment; a copy of a received transfer refused on discovery.
+  payment; a copy of a received transfer refused on discovery; receives replaced
+  before confirming: the outputs a sync drops or marks as not existing, a blinded
+  UTXO gone refusing its payments, going online again, an output reported again,
+  the wallet's own transaction kept.
 - `RejectListWallet`: a burn, an inflation and a send leaving out rejected inputs
   and selecting again, or failing when the rest does not cover them; lists that
   cannot be read; a receiver refusing a transfer whose history the list rejects
@@ -262,6 +265,11 @@ that the model does not check (see Model simplifications).
 - A consignment is composed from the requested operations in the order given, where
   rgb-ops takes them from a hash set.
 - A received witness counts as a donation when it is already on chain.
+- A sync sees every transaction the chain holds, with no indexer requests: no expected
+  transactions, no fast-sync script sets, no watch window for dropped transactions. A
+  transaction is dropped when the chain no longer holds it and the wallet did not make it; BDK
+  keeps the wallet's own until a confirmed transaction conflicts with them, which the model does
+  not follow.
 - A proxy answers every call at once; a call to a URL where no proxy answers
   fails with the transport error. Contracts carry no media files.
 - Whether a wallet accepts received mints (a multisig wallet does not) is a field of the wallet.

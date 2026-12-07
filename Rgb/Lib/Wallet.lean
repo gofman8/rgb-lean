@@ -259,9 +259,36 @@ def checkOnline (w : Wallet) (o : Online) : Result Unit :=
   | none => .error .offline
   | some id => if id == o.id then .ok () else .error .cannotChangeOnline
 
+/-- Whether the wallet made transaction `t`: an outgoing operation's or a vanilla one's. -/
+def ownTx (w : Wallet) (t : Txid) : Bool :=
+  w.db.batchTransfers.any (fun b => !b.incoming && b.txid == some t) ||
+    w.db.walletTransactions.any (·.txid == t)
+
+/-- `bdk_dropped_tx`: the chain no longer holds transaction `t`, replaced or evicted before
+confirming; the wallet's own transactions stay, as BDK keeps them. -/
+def droppedTx (w : Wallet) (c : Chain) (t : Txid) : Bool := (c.findTx? t).isNone && !w.ownTx t
+
+/-- An output BDK lists as unspent: unspent on the chain, or an output of the wallet's own
+transaction the chain does not hold (BDK keeps it), not spent on the chain. -/
+def bdkUnspent (w : Wallet) (c : Chain) (o : Outpoint) : Bool :=
+  c.isUnspent o || (w.ownTx o.txid && (c.findTx? o.txid).isNone && (c.spender? o).isNone)
+
+/-- `drop_db_txos_of_replaced_txs`: the unspent TXOs of dropped transactions go, as their outputs
+do not exist; one with receive colorings only is marked as not existing instead, one with any
+other coloring stays. The model flags only a receive's own output as pending witness, which has
+a receive coloring, so no script is watched again. -/
+def dropReplacedTxos (w : Wallet) (c : Chain) : Wallet :=
+  let keep (t : DbTxo) : Option DbTxo :=
+    if !t.exists_ || t.spent || !w.droppedTx c t.outpoint.txid then some t else
+    match (w.db.colorings.filter (·.txoIdx == t.idx)).map (·.type) with
+    | [] => none
+    | types => if types.all (· == .receive) then some { t with exists_ := false } else some t
+  { w with db := { w.db with txos := w.db.txos.filterMap keep } }
+
 /-- Register the unspent colored outputs the chain shows (`sync_wallet` of the colored keychain
-without spent outputs, `list_unspent`). -/
+without spent outputs, `list_unspent`), after dropping the TXOs of dropped transactions. -/
 def sync (w : Wallet) (c : Chain) : Wallet :=
+  let w := w.dropReplacedTxos c
   let outs := c.allTxs.flatMap fun tx => tx.outputs.zipIdx.filterMap fun (o, i) =>
     if w.isColored o.script && c.isUnspent (tx.outpoint i) then some (tx.outpoint i, o.value.toNat)
     else none
@@ -312,7 +339,7 @@ def goOnline (w : Wallet) (world : World) (skipConsistencyCheck : Bool := false)
   let spentByOwn (op : Outpoint) : Bool := ownWaiting.any fun b =>
     b.txid.any fun t => (synced.pending.find? (·.txid == t)).any (·.tx.spends op)
   let diff := synced.db.txos.filter fun t =>
-    !t.spent && t.exists_ && !world.chain.isUnspent t.outpoint && !spentByOwn t.outpoint
+    !t.spent && t.exists_ && !synced.bdkUnspent world.chain t.outpoint && !spentByOwn t.outpoint
   if diff.isEmpty then (synced, o, .ok ())
   else
     (w, o, .error (.inconsistency s!"spent bitcoins with another wallet: {diff.map (·.outpoint)}"))

@@ -536,7 +536,9 @@ def takenSlots (w : Wallet) (o : Outpoint) (assetId : String) (ti ati : Nat) : T
 
 /-- Accept or refuse a consignment received for an incoming batch
 (`process_received_consignment`); `file` is the received file, which must be a consignment.
-Through a proxy a witness payment must carry the derived blinding. A paying witness already on
+A blind receive's UTXO must be in the wallet, existing or of a transaction not dropped (it was
+not replaced before confirming). Through a proxy a witness payment must carry the derived
+blinding. A paying witness already on
 chain counts as a donation (the model's transactions carry no signatures). The received
 assignment must be of the type the invoice requests, unless any, with an amount the receive
 amount policy accepts: a mint is checked as `exact`, a donation is not checked. A mint paying the
@@ -563,6 +565,10 @@ def processReceived (w : Wallet) (b : DbBatchTransfer) (file : Payload) (mode : 
   if !w.data.supportedSchemas.contains schema then return ← refuse false
   if let some id := at_.assetId then
     if id != toString c.contractId then return ← refuse false
+  -- the blinded UTXO is gone, or does not exist, if its transaction was dropped
+  if let some (.blind o) := tr.recipientType then
+    if !((w.db.txo? o).any fun t => t.exists_ || !w.droppedTx world.chain t.outpoint.txid) then
+      return ← refuse false
   let mut blinding : Option UInt64 := none
   if let .proxy d := mode then
     match ProxyClient.sealBlinding ⟨b.operationSecretKey.getD ""⟩ d.senderPubkey with
@@ -1350,6 +1356,14 @@ def deleteTransfers (w : Wallet) (now : Nat) (batchIdx : Option Nat := none) (no
       reserved := db.reserved.filter (·.forColored != some bi) }) w.db
   let w := { w with db }
   return (if targets.isEmpty then w else w.updateBackupInfo now, !targets.isEmpty)
+
+/-- `sync`: sync a keychain; the colored one registers new TXOs and drops those of dropped
+transactions (`Wallet.sync`), the vanilla one changes only BDK's view, which the model reads from
+the chain. -/
+def syncKeychain (w : Wallet) (world : World) (o : Online) (colored : Bool := true) :
+    Result Wallet := do
+  w.checkOnline o
+  return if colored then w.sync world.chain else w
 
 end Wallet
 

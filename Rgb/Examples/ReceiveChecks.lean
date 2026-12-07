@@ -9,7 +9,9 @@ any, with an amount the receive amount policy accepts. A donation is accepted wh
 as refusing it would not stop it. The checks apply out of band, through a proxy and to each
 transfer to a reusable invoice; a policy other than `whatever` needs a non-zero amount. A payment
 another transfer received is left out: a repeat payer's history carries its earlier payment, and
-a copy of a received transfer is refused when discovered.
+a copy of a received transfer is refused when discovered. A sync drops the outputs of a
+transaction replaced before confirming, or marks those a receive refers to as not existing; a
+payment to a blinded UTXO gone that way is refused.
 -/
 
 namespace Rgb.Examples.ReceiveChecksScenario
@@ -228,5 +230,102 @@ def bobLate : Refreshed := refreshed bobQ1.1 lateCopy bobO
 #guard (bobLate.1.db.transfers.filter (·.invoiceIdx.isSome)).length == 1 &&
   ((proxyOf bobLate.2.1).transferList iidQ).map (·.length) == .ok 1 &&
   (proxyOf bobLate.2.1).invoiceCheck [iidQ] == [(iidQ, .available)]
+
+/-! ## Receives replaced before confirming -/
+
+def dave0 : Wallet := (Wallet.create dataOf (keysOf "dave")).toOption.get!
+def daveAddr : Script × Wallet := dave0.newColoredAddress
+/-- A payer's unconfirmed transaction paying 5000 sats to `s`, its version `n`. -/
+def payerTx (s : Script) (n : Nat) : Tx :=
+  { inputs := [], outputs := [⟨5000, s⟩], lockTime := (7000 + n).toUInt32 }
+/-- The only colored UTXO Dave gets, from the payer. -/
+def daveUtxo : Outpoint := (payerTx daveAddr.1 0).outpoint 0
+def wPaid : World :=
+  { wp with chain := { wp.chain with mempool := wp.chain.mempool ++ [payerTx daveAddr.1 0] } }
+/-- `w` with the payer's transaction replaced by one paying `s`. -/
+def replacedTo (w : World) (s : Script) : World :=
+  let c := w.chain.evict (payerTx daveAddr.1 0).txid
+  { w with chain := { c with mempool := c.mempool ++ [payerTx s 1] } }
+def daveOn : Wallet × Online × Result Unit := daveAddr.2.goOnline wPaid
+def daveO : Online := daveOn.2.1
+/-- The UTXOs a wallet lists on world `w`. -/
+def utxosOf (w : Wallet) (world : World) : List Utxo := (w.listUnspents world.chain).map (·.utxo)
+-- Dave sees the payer's unconfirmed transaction
+#guard daveOn.2.2 == .ok () && utxosOf daveOn.1 wPaid == [⟨daveUtxo, 5000, true, true⟩]
+/-- The payer's transaction replaced by one paying elsewhere, and by one paying Dave again. -/
+def wElse : World := replacedTo wPaid (bob1.coloredScript 0)
+def wSame : World := replacedTo wPaid daveAddr.1
+-- a sync drops the output of the replaced transaction, and registers the replacement's
+#guard (daveOn.1.syncKeychain wElse daveO).map (utxosOf · wElse) == .ok []
+#guard (daveOn.1.syncKeychain wSame daveO).map (utxosOf · wSame)
+  == .ok [⟨(payerTx daveAddr.1 1).outpoint 0, 5000, true, true⟩]
+-- going online again passes the consistency check
+#guard (daveOn.1.goOnline wElse).2.2 == .ok () && (daveOn.1.goOnline wSame).2.2 == .ok ()
+
+def daveB : Wallet × World × ReceiveData :=
+  (daveOn.1.blindReceive wPaid none (.fungible 66) exp [endpoint] (online := some daveO))
+    |>.toOption.get!
+def wBR : World := replacedTo daveB.2.1 (bob1.coloredScript 0)
+def daveBS : Wallet := (daveB.1.syncKeychain wBR daveO).toOption.get!
+-- the UTXO Dave blinded is dropped once the payer replaces its transaction
+#guard utxosOf daveBS wBR == []
+def begunBR : Wallet × PendingOp := (aliceBegin alice5 wBR [toProxy daveB.2.2 66]).toOption.get!
+def sentB : Wallet × World × List (String × Consignment) := aliceEnd begunBR wBR
+def daveBR : Refreshed := refreshed daveBS sentB.2.1 daveO
+-- a payment to it is refused before its asset is registered; the send fails
+#guard outcomes daveBR == [⟨some .failed, none⟩] && daveBR.1.listAssets == []
+#guard reported (refreshed sentB.1 daveBR.2.1 aliceO) (batchOf sentB.1 begunBR.2.txid)
+  == some ⟨some .failed, none⟩
+
+def daveQ : Wallet × World × ReceiveData :=
+  (daveOn.1.blindReceive wPaid none (.fungible 66) exp [endpoint] (online := some daveO)
+    (quota := 2)).toOption.get!
+def dq1 : Wallet × World × List (String × Consignment) :=
+  aliceEnd (aliceBegin alice5 daveQ.2.1 [toProxy daveQ.2.2 66]).toOption.get! daveQ.2.1
+def daveQ1 : Refreshed := refreshed daveQ.1 dq1.2.1 daveO
+def aliceQ1 : Refreshed := refreshed dq1.1 daveQ1.2.1 aliceO
+-- a reusable invoice on that UTXO accepts a first payment
+#guard outcomes daveQ1 == [⟨some .waitingConfirmations, none⟩] &&
+  outcomes aliceQ1 == [⟨some .waitingConfirmations, none⟩]
+def wQR : World := replacedTo aliceQ1.2.1 (bob1.coloredScript 0)
+def daveQS : Wallet := (daveQ1.1.syncKeychain wQR daveO).toOption.get!
+-- once replaced, the UTXO the payment refers to stays, not existing
+#guard utxosOf daveQS wQR == [⟨daveUtxo, 5000, true, false⟩]
+def dq2b : Wallet × PendingOp := (aliceBegin aliceQ1.1 wQR [toProxy daveQ.2.2 66]).toOption.get!
+def dq2 : Wallet × World × List (String × Consignment) := aliceEnd dq2b wQR
+def daveQ2 : Refreshed := refreshed daveQS dq2.2.1 daveO
+-- the second payment is refused, and its send fails
+#guard outcomes daveQ2 == [⟨none, none⟩, ⟨some .failed, none⟩] &&
+  reported (refreshed dq2.1 daveQ2.2.1 aliceO) (batchOf dq2.1 dq2b.2.txid)
+    == some ⟨some .failed, none⟩
+
+/-- Bob after syncing the witness receive's transaction, broadcast once his ACK released it. -/
+def wTxid : Txid := begunW.2.txid
+def bobWS : Wallet := (bobW.1.syncKeychain bobW.2.1 bobO).toOption.get!
+/-- The UTXOs of that transaction Bob lists on world `w`. -/
+def wUtxos (w : Wallet) (world : World) : List Utxo :=
+  (utxosOf w world).filter (·.outpoint.txid == wTxid)
+#guard (wUtxos bobWS bobW.2.1).map (·.exists_) == [true]
+-- the sender replaces it with a mined transaction not paying Bob: the output stays, not
+-- existing, and Bob goes online again
+def wWGone : World := mined { bobW.2.1 with chain := bobW.2.1.chain.evict wTxid }
+#guard ((bobWS.syncKeychain wWGone bobO).map fun w => (wUtxos w wWGone).map (·.exists_))
+  == .ok [false]
+#guard (bobWS.goOnline wWGone).2.2 == .ok ()
+-- a transaction no longer reported, then reported again, exists again
+def wNotRep : World := { bobW.2.1 with chain := bobW.2.1.chain.evict wTxid }
+def bobNotRep : Wallet := (bobWS.syncKeychain wNotRep bobO).toOption.get!
+#guard (wUtxos bobNotRep wNotRep).map (·.exists_) == [false] &&
+  ((bobNotRep.syncKeychain bobW.2.1 bobO).map fun w => (wUtxos w bobW.2.1).map (·.exists_))
+    == .ok [true]
+
+/-- Bob's UTXO creation, which the chain no longer holds. -/
+def createdTxid : Txid := (bob1.db.walletTransactions.headD default).txid
+def wNotReported : World := { bobCreated.2.1 with chain := bobCreated.2.1.chain.evict createdTxid }
+-- the wallet's own transaction stays: its UTXOs are still listed, and Bob goes online
+#guard (bob1.syncKeychain wNotReported bobO).map (fun w =>
+    ((utxosOf w wNotReported).filter (·.outpoint.txid == createdTxid)).map (·.exists_))
+  == .ok [true, true, true, true, true] &&
+  (bob1.goOnline wNotReported).2.2 == .ok ()
 
 end Rgb.Examples.ReceiveChecksScenario
