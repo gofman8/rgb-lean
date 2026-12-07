@@ -15,8 +15,8 @@ open Rgb Rgb.Lib Rgb.Examples.WalletScenario Rgb.Examples.TransferScenario
 
 /-- Carol: funded, online, five colored UTXOs. -/
 def carol0 : Wallet := (Wallet.create dataOf (keysOf "carol")).toOption.get!
-def carolFund : Script × Wallet := carol0.getAddress world2.now
-def wC : World := { world2 with chain := (world2.chain.fund carolFund.1 50000 21).1 }
+def carolFund : String × Wallet := carol0.getAddress world2.now
+def wC : World := { world2 with chain := (world2.chain.fund (scriptOf carolFund.1) 50000 21).1 }
 def carolOn : Wallet × Online × Result Unit := carolFund.2.goOnline wC
 def carolO : Online := carolOn.2.1
 def carolUtxos : Wallet × World × Nat := (carolOn.1.createUtxos wC carolO false).toOption.get!

@@ -244,7 +244,7 @@ def bothStores : World :=
     (woPath, storeText [walletEntry, "last_revealed_external=5"])]
 def imported : Wallet × World := opened (Wallet.new dataOf k1) bothStores
 #guard (imported.1.coloredNext, imported.1.vanillaNext) == (6, 2)
-#guard (imported.1.getAddress imported.2.now).1 == imported.1.vanillaScript 2
+#guard (imported.1.getAddress imported.2.now).1 == imported.1.addressOf (imported.1.vanillaScript 2)
 -- committed to the database, the stores read in full are removed
 #guard (storedIn imported.2 dir1).map (fun w => (w.db.hasBdkChangeset, w.coloredNext)) ==
   some (true, 6)

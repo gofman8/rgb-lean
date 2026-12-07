@@ -183,8 +183,8 @@ theorem Db.reserveVanilla_taken (db : Db) (tx : Tx) (ty : WalletTransactionType)
 
 /-- A drain's dry run leaves the wallet as its colored and vanilla fast syncs left it: it reserves
 nothing. -/
-theorem drainToBeginImpl_dryRun (w w' : Wallet) (world : World) (s : Script) (r : Nat) (tx : Tx)
-    (h : w.drainToBeginImpl world s r true = .ok (w', tx)) :
+theorem drainToBeginImpl_dryRun (w w' : Wallet) (world : World) (a : String) (r : Nat) (tx : Tx)
+    (h : w.drainToBeginImpl world a r true = .ok (w', tx)) :
     (w.fastSyncColored world).bind (·.fastSyncVanilla world) = .ok w' := by
   unfold Wallet.drainToBeginImpl at h
   cases hc : checkFeeRate r with
@@ -196,22 +196,25 @@ theorem drainToBeginImpl_dryRun (w w' : Wallet) (world : World) (s : Script) (r 
       cases hv : c.fastSyncVanilla world with
       | error e => simp [hc, hs, hv, bind, Except.bind] at h
       | ok v =>
-        simp only [hc, hs, hv, bind, Except.bind, pure, Except.pure] at h
-        simp only [Except.bind, hv]
-        split at h
-        · simp [throw, throwThe, MonadExceptOf.throw] at h
-        · split at h
+        cases hp : parseAddressStr a v.data.bitcoinNetwork with
+        | error e => simp [hc, hs, hv, hp, bind, Except.bind] at h
+        | ok sc =>
+          simp only [hc, hs, hv, hp, bind, Except.bind, pure, Except.pure] at h
+          simp only [Except.bind, hv]
+          split at h
           · simp [throw, throwThe, MonadExceptOf.throw] at h
-          · simp at h
-            rw [h.1]
+          · split at h
+            · simp [throw, throwThe, MonadExceptOf.throw] at h
+            · simp at h
+              rw [h.1]
 
 theorem vanillaAddress_db (w : Wallet) : w.vanillaAddress.2.db = w.db := by
   unfold Wallet.vanillaAddress; split <;> rfl
 
 /-- A payment's dry run reserves nothing and adds no row: the database stays as it was, its
 vanilla fast sync changing BDK's view only. -/
-theorem sendBtcBeginImpl_dryRun_db (w w' : Wallet) (world : World) (s : Script) (a r : Nat)
-    (tx : Tx) (h : w.sendBtcBeginImpl world s a r true = .ok (w', tx)) : w'.db = w.db := by
+theorem sendBtcBeginImpl_dryRun_db (w w' : Wallet) (world : World) (ad : String) (a r : Nat)
+    (tx : Tx) (h : w.sendBtcBeginImpl world ad a r true = .ok (w', tx)) : w'.db = w.db := by
   unfold Wallet.sendBtcBeginImpl at h
   cases hc : checkFeeRate r with
   | error e => simp [hc, bind, Except.bind] at h
@@ -219,15 +222,19 @@ theorem sendBtcBeginImpl_dryRun_db (w w' : Wallet) (world : World) (s : Script) 
     cases hv : w.fastSyncVanilla world with
     | error e => simp [hc, hv, bind, Except.bind] at h
     | ok v =>
-      rw [← fastSyncVanilla_db w v world hv]
-      simp only [hc, hv, bind, Except.bind, pure, Except.pure, Bool.false_eq_true, ↓reduceIte] at h
-      split at h
-      · simp [throw, throwThe, MonadExceptOf.throw] at h
-      · split at h
-        · simp at h
-        · simp at h
-          rw [← h.1]
-          split <;> simp [vanillaAddress_db]
+      cases hp : parseAddressStr ad v.data.bitcoinNetwork with
+      | error e => simp [hc, hv, hp, bind, Except.bind] at h
+      | ok sc =>
+        rw [← fastSyncVanilla_db w v world hv]
+        simp only [hc, hv, hp, bind, Except.bind, pure, Except.pure, Bool.false_eq_true,
+          ↓reduceIte] at h
+        split at h
+        · simp [throw, throwThe, MonadExceptOf.throw] at h
+        · split at h
+          · simp at h
+          · simp at h
+            rw [← h.1]
+            split <;> simp [vanillaAddress_db]
 /-! ## Indexers -/
 
 /-- A new session's handle is never the current one's. -/

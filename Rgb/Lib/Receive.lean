@@ -100,7 +100,7 @@ exchange. The transfer keeps the receive amount policy, which needs a non-zero a
 def receiveStep (w : Wallet) (witness : Bool) (assetId : Option String)
     (assignment : Assignment) (expiration : Nat) (endpoints : List String := [])
     (minConfirmations : Nat := 1) (quota : Nat := 1) (online : Option Online := none)
-    (address : Option Script := none) (encryption : Option Encryption := none)
+    (address : Option String := none) (encryption : Option Encryption := none)
     (policy : ReceiveAmountPolicy := .whatever) : Net (Wallet × ReceiveData) := do
   let now ← Net.now
   let encryption := encryption.getD .required
@@ -124,8 +124,11 @@ def receiveStep (w : Wallet) (witness : Bool) (assetId : Option String)
   let (beneficiary, recipientType, w') ← Net.ofResult (do
     if witness then
       match address with
-      | some a =>
-        -- `check_reused_address`; the model takes the address's script, which always parses
+      | some text =>
+        -- `check_reused_address`: an address of the wallet's network, of its colored keychain
+        let a ← (parseAddressStr text w.data.bitcoinNetwork).mapError fun
+          | .invalidAddress d => .cannotReuseAddress s!"invalid address: {d}"
+          | e => e
         if !w.isColored a then
           throw (.cannotReuseAddress "not an address of the wallet's colored keychain")
         if !((List.range w.coloredNext).any fun i => w.coloredScript i == a) then
@@ -216,7 +219,7 @@ def receiveStep (w : Wallet) (witness : Bool) (assetId : Option String)
       | _ => db.pendingWitnessScripts
     backupInfo := { db.backupInfo with lastOperationTimestamp := now } }
   let address := match beneficiary with
-    | .witnessVout s => some (reprStr s)
+    | .witnessVout s => some (w.addressOf s)
     | _ => none
   return ({ w with db }, ⟨invoice, recipientId, expiration, bi, pk, address⟩)
 
@@ -225,7 +228,7 @@ error (the world it leaves, reservations included, is the step's). -/
 def receive (w : Wallet) (world : World) (witness : Bool) (assetId : Option String)
     (assignment : Assignment) (expiration : Nat) (endpoints : List String := [])
     (minConfirmations : Nat := 1) (quota : Nat := 1) (online : Option Online := none)
-    (address : Option Script := none) (encryption : Option Encryption := none)
+    (address : Option String := none) (encryption : Option Encryption := none)
     (policy : ReceiveAmountPolicy := .whatever) : Result (Wallet × World × ReceiveData) :=
   match (w.receiveStep witness assetId assignment expiration endpoints minConfirmations quota
       online address encryption policy).exec world with
@@ -244,7 +247,7 @@ def blindReceive (w : Wallet) (world : World) (assetId : Option String) (a : Ass
 def witnessReceive (w : Wallet) (world : World) (assetId : Option String) (a : Assignment)
     (expiration : Nat) (endpoints : List String := []) (minConfirmations : Nat := 1)
     (online : Option Online := none) (encryption : Option Encryption := none) (quota : Nat := 1)
-    (address : Option Script := none) (policy : ReceiveAmountPolicy := .whatever) :
+    (address : Option String := none) (policy : ReceiveAmountPolicy := .whatever) :
     Result (Wallet × World × ReceiveData) :=
   w.receive world true assetId a expiration endpoints minConfirmations quota online address
     encryption policy

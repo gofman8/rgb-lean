@@ -486,8 +486,8 @@ def everyBfa : String := ((everyUtxo.1.db.assets.find? (·.schema == .bfa)).map 
   (everyOn.1.blindReceive world2 (some everyBfa) .any (world2.now + 86400)) matches .ok _
 /-- Dan, with a single colored UTXO, and his first receive on it. -/
 def dan0 : Wallet := (Wallet.create dataOf (keysOf "dan")).toOption.get!
-def danFund : Script × Wallet := dan0.getAddress world2.now
-def wD : World := { world2 with chain := (world2.chain.fund danFund.1 50000 23).1 }
+def danFund : String × Wallet := dan0.getAddress world2.now
+def wD : World := { world2 with chain := (world2.chain.fund (scriptOf danFund.1) 50000 23).1 }
 def danOn : Wallet × Online × Result Unit := danFund.2.goOnline wD
 def danO : Online := danOn.2.1
 def danUtxo : Wallet × World × Nat :=

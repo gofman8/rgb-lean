@@ -20,7 +20,7 @@ open Rgb.Examples.ProxyTransferScenario
 /-- Eve: a wallet with no bitcoins, online without the consistency check, and her vanilla
 address #0. -/
 def eve0 : Wallet := (Wallet.create dataOf (keysOf "eve")).toOption.get!
-def eveAddr : Script × Wallet := eve0.getAddress world2.now
+def eveAddr : String × Wallet := eve0.getAddress world2.now
 def eveOn : Wallet × Online × Result Unit :=
   eveAddr.2.goOnline world2 (skipConsistencyCheck := true)
 def eve : Wallet := eveOn.1
@@ -49,7 +49,7 @@ def eveAgain : Wallet × Online × Result Unit :=
 #guard eve.vanillaSyncLookback == 20 && eveAgain.2.1 == eveO && eveAgain.1.vanillaSyncLookback == 21
 
 /-- A payment of 100 000 sats to Eve's address #0, unconfirmed, then mined. -/
-def wE : World := payTo world2 eveAddr.1 100000 1
+def wE : World := payTo world2 (scriptOf eveAddr.1) 100000 1
 def wE1 : World := mined wE
 -- a payment shows only after a sync
 #guard eve.btcBalance == ⟨zero, zero⟩ && eve.listUnspents == []
@@ -109,7 +109,7 @@ def vanillaAfter (w : World) (opts : SyncOptions) : Result (Nat × Nat) :=
 def eveRev : Wallet := ((eveV.getAddress wE1.now).2.getAddress wE1.now).2
 def wG1 : World := payTo wE1 (eve.vanillaScript 2) 3000 4
 def eveG : Wallet := (eveRev.sync wG1 eveO ⟨.vanilla 20, .fastSync⟩).toOption.get!
-def wG2 : World := payTo wG1 eveAddr.1 2000 5
+def wG2 : World := payTo wG1 (scriptOf eveAddr.1) 2000 5
 -- a fast sync checks `lookback` scripts before the last used one, #2
 #guard eveG.btcBalance.vanilla.future == 103000
 #guard (eveG.sync wG2 eveO ⟨.vanilla 1, .fastSync⟩).map (·.btcBalance.vanilla.future) == .ok 103000
@@ -189,8 +189,9 @@ def eveP1 : Wallet × World × ReceiveData :=
 def pScript : Script := (scriptOfRecipientId eveP1.2.2.recipientId).get!
 def eveP2 : Wallet × World × ReceiveData :=
   (eveP1.1.witnessReceive eveP1.2.1 none (.fungible 5) exp [endpoint] (online := some eveO)
-    (address := some pScript)).toOption.get!
-def wShared : World := mined (alice5.sendBtc eveP2.2.1 aliceO pScript 5000 1).toOption.get!.2.1
+    (address := eveP1.2.2.address)).toOption.get!
+def wShared : World :=
+  mined (alice5.sendBtc eveP2.2.1 aliceO (eveP1.2.2.address.getD "") 5000 1).toOption.get!.2.1
 def eveI : Wallet := colSync eveP2.1 wShared
 -- the TXO waits for the receives, and the shared script stays watched
 #guard (txoFlags eveI).map (·.2.2) == [true] && eveI.db.pendingWitnessScripts == [pScript]

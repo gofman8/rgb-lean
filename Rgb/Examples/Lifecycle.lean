@@ -207,7 +207,7 @@ def k4 : SinglesigKeys := keysOf "ines"
 def fp4 : String := k4.masterFingerprint
 def dir4 : String := "/data/" ++ fp4
 def ex0 : Wallet × World := opened (Wallet.new dataOf k4) disk
-def exAddr : Script × Wallet := ex0.1.getAddress disk.now
+def exAddr : String × Wallet := ex0.1.getAddress disk.now
 -- while it is open, no other `new` or `load` gets the directory, and its manifest stays
 #guard [none, k4.mnemonic].all fun m =>
   errorOf (Wallet.load "/data" fp4 m) ex0.2 == some (.walletAlreadyOpen dir4)
@@ -217,13 +217,14 @@ def exAddr : Script × Wallet := ex0.1.getAddress disk.now
   { ex0.2 with fs := ex0.2.fs.mkdirAll "/other" } == none
 -- closed, it opens watch-only and keeps the addresses it handed out
 def exWatch : Wallet × World := opened (Wallet.load "/data" fp4 none) (exAddr.2.close ex0.2)
-def exWatchAddr : Script × Wallet := exWatch.1.getAddress disk.now
+def exWatchAddr : String × Wallet := exWatch.1.getAddress disk.now
 #guard exWatch.1.keys.watchOnly && exWatchAddr.1 != exAddr.1
 #guard errorOf (Wallet.new dataOf k4) exWatch.2 == some (.walletAlreadyOpen dir4)
 -- the signing wallet opened next hands out the address after the watch-only one's
 def exSign : Wallet × World :=
   opened (Wallet.load "/data" fp4 k4.mnemonic) (exWatchAddr.2.close exWatch.2)
-#guard (exSign.1.getAddress disk.now).1 == exSign.1.vanillaScript exWatchAddr.2.vanillaNext
+#guard (exSign.1.getAddress disk.now).1 ==
+  exSign.1.addressOf (exSign.1.vanillaScript exWatchAddr.2.vanillaNext)
 #guard exWatchAddr.2.vanillaNext == 2
 
 -- a directory another instance holds is neither read nor written, nor logged in
@@ -381,8 +382,8 @@ def manifestX (fp : String) : Backup.Entry :=
 def kA : SinglesigKeys := keysOf "anna"
 def fpA : String := kA.masterFingerprint
 def a0 : Wallet × World := opened (Wallet.new dataOf kA) disk
-def fundA : Script × Wallet := a0.1.getAddress disk.now
-def worldA : World := { a0.2 with chain := (a0.2.chain.fund fundA.1 100000 0).1 }
+def fundA : String × Wallet := a0.1.getAddress disk.now
+def worldA : World := { a0.2 with chain := (a0.2.chain.fund (scriptOf fundA.1) 100000 0).1 }
 def onA : Wallet × Online × Result Unit := fundA.2.goOnline worldA
 def oA : Online := onA.2.1
 def createdA : Wallet × World × Nat :=

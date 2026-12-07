@@ -19,8 +19,8 @@ open Rgb Rgb.Lib Rgb.Examples.WalletScenario
 
 /-- Bob: a wallet with five colored UTXOs on the same chain. -/
 def bob0 : Wallet := (Wallet.create dataOf (keysOf "bob")).toOption.get!
-def bobFund : Script × Wallet := bob0.getAddress world1.now
-def worldB : World := { world1 with chain := (world1.chain.fund bobFund.1 50000 9).1 }
+def bobFund : String × Wallet := bob0.getAddress world1.now
+def worldB : World := { world1 with chain := (world1.chain.fund (scriptOf bobFund.1) 50000 9).1 }
 def bobOnline : Wallet × Online × Result Unit := bobFund.2.goOnline worldB
 def bobO : Online := bobOnline.2.1
 def bobCreated : Wallet × World × Nat := (bobOnline.1.createUtxos worldB bobO false).toOption.get!
@@ -316,7 +316,7 @@ def carolWorld : World := { carolEnded.2.1 with chain := carolEnded.2.1.chain.mi
 -- Carol's DB knows nothing of the witness output yet
 #guard carolRecv.1.db.txos.all (·.outpoint.txid != carolBegun.2.txid)
 -- with no vanilla bitcoins, sending some fails without touching the colored witness output
-#guard carolRecv.1.sendBtc carolWorld carolO (.p2wpkh "payee") 500 1
+#guard carolRecv.1.sendBtc carolWorld carolO payee 500 1
   matches .error (.insufficientBitcoins _ 0)
 -- Carol takes the consignment and refreshes: the donation settles on the unspent output
 def carolGot : Wallet × World × List (Nat × RefreshedTransfer) :=
@@ -405,7 +405,7 @@ def pairSend2 : PendingOp :=
 def capped (n : Nat) : Wallet × String :=
   let w0 := (Wallet.create { dataOf with maxAllocationsPerUtxo := n } (keysOf "erin")).toOption.get!
   let (addr, w1) := w0.getAddress world0.now
-  let world := { world0 with chain := (world0.chain.fund addr 100000 5).1 }
+  let world := { world0 with chain := (world0.chain.fund (scriptOf addr) 100000 5).1 }
   let (w2, o, _) := w1.goOnline world
   let (w3, world', _) := (w2.createUtxos world o false (num := some 2)).toOption.get!
   let now := world'.now

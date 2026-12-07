@@ -29,11 +29,18 @@ structure Psbt where
 def Psbt.ofTx (c : Chain) (tx : Tx) : Psbt :=
   { tx, inputs := tx.inputs.map fun i => { witnessUtxo := c.output? i.prevout } }
 
-/-- Address text of an output script on `network` (symbolic): none for `OP_RETURN`; an external
-address is its own text. -/
+/-- The human-readable part of the network's segwit addresses (`KnownHrp`). -/
+def BitcoinNetwork.hrp : BitcoinNetwork → String
+  | .mainnet => "bc"
+  | .regtest => "bcrt"
+  | _ => "tb"
+
+/-- Address text of an output script on `network` (symbolic): none for `OP_RETURN`; a segwit
+output is the network's prefix, its kind and a payload (the key's name, or the hex of the
+taproot key digest's tag and data); an external address is its own text. -/
 def Script.address? (network : BitcoinNetwork) : Script → Option String
-  | .p2wpkh k => some s!"{network.chainNet.prefix_}:wpkh:{k}"
-  | .p2tr k => some s!"{network.chainNet.prefix_}:tr:{toString k}"
+  | .p2wpkh k => some s!"{network.hrp}:wpkh:{k}"
+  | .p2tr k => some s!"{network.hrp}:tr:{Hex.ofBytes (Bytes.ofString (k.tag ++ "|" ++ k.data))}"
   | .opReturn _ => none
   | .other s => some s
 

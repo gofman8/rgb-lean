@@ -15,14 +15,14 @@ open Rgb Rgb.Lib WalletScenario IfaOperations
 
 /-- Alice's first vanilla address funded with 30 000 sats three times. -/
 def tri : World :=
-  { chain := (((({} : Chain).fund fundAddr.1 30000 1).1.fund fundAddr.1 30000 2).1.fund
-      fundAddr.1 30000 3).1, now := 1700000000 }
+  { chain := (((({} : Chain).fund fundScript 30000 1).1.fund fundScript 30000 2).1.fund
+      fundScript 30000 3).1, now := 1700000000 }
 def triOn : Wallet × Online × Result Unit := alice1.goOnline tri
 def t0 : Wallet := triOn.1
 def tOn : Online := triOn.2.1
 /-- Alice's first vanilla address funded with 5 000 and 1 120 sats. -/
 def bnbWorld : World :=
-  { chain := ((({} : Chain).fund fundAddr.1 5000 1).1.fund fundAddr.1 1120 2).1, now := 1700000000 }
+  { chain := ((({} : Chain).fund fundScript 5000 1).1.fund fundScript 1120 2).1, now := 1700000000 }
 def bnbOn : Wallet × Online × Result Unit := alice1.goOnline bnbWorld
 /-- Alice without her mnemonic: a watch-only wallet. -/
 def wo : Wallet := { alice2 with keys := { alice2.keys with mnemonic := none } }
@@ -77,9 +77,9 @@ def bnbSend (amount : Nat) : Result (Wallet × Tx) :=
 #guard (bnbSend 1000).map (fun (w, tx) => (tx.inputs.length, tx.outputs.length, w.vanillaNext))
   == .ok (1, 1, bnbOn.1.vanillaNext)
 #guard (bnbSend 1000).map (fun (_, tx) => tx.inputs.map (bnbWorld.chain.output? ·.prevout))
-  == .ok [some ⟨1120, fundAddr.1⟩]
+  == .ok [some ⟨1120, fundScript⟩]
 #guard (bnbSend 2000).map (fun (_, tx) => (tx.inputs.map (bnbWorld.chain.output? ·.prevout),
-    tx.outputs.length)) == .ok ([some ⟨5000, fundAddr.1⟩], 2)
+    tx.outputs.length)) == .ok ([some ⟨5000, fundScript⟩], 2)
 #guard txidOf (bnbSend 6000) == .error (.insufficientBitcoins 6170 6120)
 
 -- the change takes vanilla #0 with vanilla reuse, else the next vanilla address
@@ -127,7 +127,7 @@ def cuDry : Wallet × Tx :=
 #guard (cuDry.1.sendBtcEnd world0 onl cuDry.2).map
   (fun (w, _) => (rowTypes w, (w.db.txos.filter (·.exists_)).length)) == .ok ([.sendBtc], 5)
 -- a payment to the wallet's own colored address registers that output
-#guard (alice3.sendBtc world1 onl (alice3.coloredScript 7) 1000 1).map
+#guard (alice3.sendBtc world1 onl (alice3.addressOf (alice3.coloredScript 7)) 1000 1).map
   (fun (w, _, t) => (w.db.txo? ⟨t, 0⟩).map (·.exists_)) == .ok (some true)
 
 /-! ## send_btc -/
@@ -271,8 +271,8 @@ def cuSeen : PsbtInspection := (alice2.inspectPsbt (.ok cuPsbt)).toOption.get!
 #guard (alice2.inspectPsbt (.ok { cuPsbt with inputs := [{}] })).map (·.txid)
   == .error (.psbtInspection "cannot inspect non-segwit PSBT")
 -- signatures of every input are counted, refused past the `u16` bound after the input checks
-def sig : TxSig := ⟨fundAddr.1, pendingUtxos.2.txid⟩
-def signedBy (n m : Nat) (spent : Option TxOut := some ⟨100000, fundAddr.1⟩) : Psbt :=
+def sig : TxSig := ⟨fundScript, pendingUtxos.2.txid⟩
+def signedBy (n m : Nat) (spent : Option TxOut := some ⟨100000, fundScript⟩) : Psbt :=
   { cuPsbt with inputs := [{ witnessUtxo := spent, partialSigs := List.replicate n sig
                              tapScriptSigs := List.replicate m sig }] }
 #guard (alice2.inspectPsbt (.ok (signedBy 1 0))).map (·.signatureCount) == .ok 1
@@ -282,6 +282,7 @@ def signedBy (n m : Nat) (spent : Option TxOut := some ⟨100000, fundAddr.1⟩)
 #guard (alice2.inspectPsbt (.ok (signedBy 65536 0 none))).map (·.signatureCount)
   == .error (.psbtInspection "cannot inspect non-segwit PSBT")
 -- the fee is 0 when the outputs hold more than the inputs
-#guard (alice2.inspectPsbt (.ok (signedBy 0 0 (some ⟨1000, fundAddr.1⟩)))).map (·.feeSat) == .ok 0
+#guard (alice2.inspectPsbt (.ok (signedBy 0 0 (some ⟨1000, fundScript⟩)))).map (·.feeSat)
+  == .ok 0
 
 end Rgb.Examples.VanillaScenario

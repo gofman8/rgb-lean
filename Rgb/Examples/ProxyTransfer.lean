@@ -314,21 +314,23 @@ def outsW : Nat := (cW.bundles.headD default).tx.outputs.length
 
 -- an address to reuse must be revealed
 #guard (bob1.witnessReceive wp none (.fungible 10) exp [endpoint] (online := some bobO)
-    (address := some (bob1.coloredScript (bob1.coloredNext + 1)))).map (·.2.2.recipientId)
+    (address := some (bob1.addressOf (bob1.coloredScript (bob1.coloredNext + 1))))).map
+      (·.2.2.recipientId)
   == .error (.cannotReuseAddress "not revealed yet")
 -- and of the colored keychain
 #guard (bob1.witnessReceive wp none (.fungible 10) exp [endpoint] (online := some bobO)
-    (address := some (bob1.vanillaScript 0))).map (·.2.2.recipientId)
+    (address := some (bob1.addressOf (bob1.vanillaScript 0)))).map (·.2.2.recipientId)
   == .error (.cannotReuseAddress "not an address of the wallet's colored keychain")
 def oobW : Wallet × World × ReceiveData :=
   (bob1.witnessReceive wp none (.fungible 10) exp [] (online := some bobO)).toOption.get!
 -- an earlier out-of-band receive on it would not tell its payments apart
 #guard (oobW.1.witnessReceive oobW.2.1 none (.fungible 10) exp [endpoint] (online := some bobO)
-    (address := some (oobW.1.coloredScript (oobW.1.coloredNext - 1)))).map (·.2.2.recipientId)
+    (address := some (oobW.1.addressOf (oobW.1.coloredScript (oobW.1.coloredNext - 1))))).map
+      (·.2.2.recipientId)
   == .error (.cannotReuseAddress "an earlier witness receive on it used the out-of-band exchange")
 def reusedW : Wallet × World × ReceiveData :=
   (rw.1.witnessReceive rw.2.1 none (.fungible 20) exp [endpoint] (online := some bobO)
-    (address := some addrW)).toOption.get!
+    (address := some (rw.1.addressOf addrW))).toOption.get!
 -- an earlier proxy receive on it shares it: its data goes under the recipient id
 #guard reusedW.2.2.recipientId == rw.2.2.recipientId &&
   (reusedW.1.db.transfers.map (·.receiveDir)).head?

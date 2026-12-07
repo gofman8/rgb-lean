@@ -236,6 +236,51 @@ def World.setFiles (w : World) (dir : String) (f : WalletFiles) : World :=
 def World.setTime (w : World) (t : Nat) : World :=
   { w with now := t, proxies := w.proxies.map fun (u, s) => (u, s.tick (t - s.now)) }
 
+/-! ## Address strings -/
+
+/-- `Address::from_str` on the model's address text, with the text of its error: a segwit
+address is a known prefix (`UnknownHrp` otherwise), its kind and a payload (a taproot payload is
+the hex of a digest's text); any other text is read as a base58 address, which the model has
+none of. Gives the prefix and the script. -/
+def parseAddress (s : String) : Except String (String × Script) :=
+  match s.splitOn ":" with
+  | [hrp, kind, payload] =>
+    if !["bc", "tb", "bcrt"].contains hrp then .error "tried to parse an unknown hrp"
+    else match kind, digestOfHex? payload with
+      | "wpkh", _ => if payload.isEmpty then .error "bech32 segwit decoding error"
+        else .ok (hrp, .p2wpkh payload)
+      | "tr", some d => .ok (hrp, .p2tr d)
+      | _, _ => .error "bech32 segwit decoding error"
+  | _ => .error (if s.length > 50 then "legacy address base58 string" else "base58 error")
+
+/-- `parse_address_str`: an address, then one of the network (`require_network`). -/
+def parseAddressStr (address : String) (network : BitcoinNetwork) : Result Script := do
+  let (hrp, script) ← (parseAddress address).mapError .invalidAddress
+  if hrp != network.hrp then throw (.invalidAddress "belongs to another network")
+  return script
+
+/-- A bitcoin address of a network (`Address`). -/
+structure Address where
+  addressString : String
+  bitcoinNetwork : BitcoinNetwork
+  deriving DecidableEq, Repr, Inhabited
+
+/-- `Address::new`: the text must be an address of the network. -/
+def Address.new (addressString : String) (bitcoinNetwork : BitcoinNetwork) : Result Address := do
+  discard (parseAddressStr addressString bitcoinNetwork)
+  return ⟨addressString, bitcoinNetwork⟩
+
+/-- `BitcoinNetwork::from_str`: a network's name, in any case. -/
+def BitcoinNetwork.ofStr (s : String) : Result BitcoinNetwork :=
+  match s.toLower with
+  | "mainnet" | "bitcoin" => .ok .mainnet
+  | "testnet" | "testnet3" => .ok .testnet
+  | "testnet4" => .ok .testnet4
+  | "regtest" => .ok .regtest
+  | "signet" => .ok .signet
+  | "signetcustom" => .ok .signetCustom
+  | _ => .error (.invalidBitcoinNetwork s)
+
 namespace Wallet
 
 def fingerprint (w : Wallet) : String := w.keys.masterFingerprint
@@ -309,8 +354,16 @@ def script (w : Wallet) (keychain : String) (i : Nat) : Script :=
   | .taproot => .p2tr (Digest.of "address" [encode w.fingerprint, encode keychain, encode i])
   | .segwitV0 => .p2wpkh s!"{w.fingerprint}/{keychain}/{i}"
 
+/-- The name of a vanilla keychain: `vanilla` for the default one, `vanilla/k` for keychain `k`. -/
+def vanillaKeychainName (k : Nat) : String :=
+  if k == keychainBtc then "vanilla" else s!"vanilla/{k}"
+
 def coloredScript (w : Wallet) (i : Nat) : Script := w.script "colored" i
-def vanillaScript (w : Wallet) (i : Nat) : Script := w.script "vanilla" i
+def vanillaScript (w : Wallet) (i : Nat) : Script :=
+  w.script (vanillaKeychainName w.keys.vanillaKeychain) i
+
+/-- The address text of a script on the wallet's network. -/
+def addressOf (w : Wallet) (s : Script) : String := (s.address? w.data.bitcoinNetwork).getD ""
 
 /-- The script at index `i` of a keychain. -/
 def spk (w : Wallet) : KeychainKind → Nat → Script
@@ -406,10 +459,10 @@ def updateBackupInfo (w : Wallet) (now : Nat) : Wallet :=
   let info := { w.db.backupInfo with lastOperationTimestamp := now }
   { w with db := { w.db with backupInfo := info } }
 
-/-- `get_address`: a vanilla address (`vanillaAddress`); a backup becomes required. -/
-def getAddress (w : Wallet) (now : Nat) : Script × Wallet :=
-  let (s, w) := w.vanillaAddress
-  (s, w.updateBackupInfo now)
+/-- `get_address`: the text of a vanilla address (`vanillaAddress`); a backup becomes required. -/
+def getAddress (w : Wallet) (now : Nat) : String × Wallet :=
+  let (s, w') := w.vanillaAddress
+  (w.addressOf s, w'.updateBackupInfo now)
 
 /-! ## Creation and going online -/
 

@@ -48,9 +48,12 @@ def alice0 : Wallet := (Wallet.create dataOf (keysOf "alice")).toOption.get!
 #guard Wallet.create (dataOf []) { keysOf "x" with accountXpubColored := "x-c" }
   matches .error (.invalidPubkey _)
 
+/-- The script of a regtest address. -/
+def scriptOf (a : String) : Script := (parseAddressStr a .regtest).toOption.getD default
 /-- Fund Alice's first vanilla address with 100000 sats. -/
-def fundAddr : Script × Wallet := alice0.getAddress 1700000000
-def world0 : World := { chain := (({} : Chain).fund fundAddr.1 100000 0).1, now := 1700000000 }
+def fundAddr : String × Wallet := alice0.getAddress 1700000000
+def fundScript : Script := scriptOf fundAddr.1
+def world0 : World := { chain := (({} : Chain).fund fundScript 100000 0).1, now := 1700000000 }
 def alice1 : Wallet := fundAddr.2
 def online : Wallet × Online × Result Unit := alice1.goOnline world0
 def alice2 : Wallet := online.1
@@ -254,8 +257,9 @@ def ended : Wallet × World × Nat :=
 /-! ## Fee rates the node refuses -/
 
 /-- Alice's first vanilla address holds 10 000 000 sats. -/
-def richWorld : World := { chain := (({} : Chain).fund fundAddr.1 10000000 0).1, now := 1700000000 }
-def payee : Script := .other "payee"
+def richWorld : World := { chain := (({} : Chain).fund fundScript 10000000 0).1, now := 1700000000 }
+/-- The address of a key outside the wallets. -/
+def payee : String := "bcrt:wpkh:payee"
 /-- The fee rate of a `send_btc` to `payee`, if it is broadcast. -/
 def sendAt (world : World) (rate : Nat) : Result Nat :=
   (alice2.sendBtc world onl payee 1000 rate).map fun (_, w, t) =>
@@ -283,8 +287,8 @@ def sendAt (world : World) (rate : Nat) : Result Nat :=
 /-! ## Coinbase maturity -/
 
 /-- A block whose coinbase pays 50 000 sats to Alice's next vanilla address. -/
-def cbAddr : Script × Wallet := alice2.getAddress 1700000000
-def cbMined : Chain × Outpoint := world0.chain.mineTo cbAddr.1 50000
+def cbAddr : String × Wallet := alice2.getAddress 1700000000
+def cbMined : Chain × Outpoint := world0.chain.mineTo (scriptOf cbAddr.1) 50000
 /-- The world `blocks` blocks after the coinbase's. -/
 def cbWorld (blocks : Nat) : World := { world0 with chain := cbMined.1.mineN blocks }
 

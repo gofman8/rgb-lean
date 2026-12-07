@@ -157,7 +157,7 @@ def mempoolMin : String := "mempool min fee not met, 1 < 2"
   IndexerView.feeRefusal .esplora "Fee exceeds maximum configured by user" "t"
     == some (.maxFeeExceeded "t")
 -- a refusal of a transaction the indexer does not know fails with the indexer's error
-#guard (alice3.broadcastOn wI (mkTx [] [⟨1000, payee⟩])).map (·.height)
+#guard (alice3.broadcastOn wI (mkTx [] [⟨1000, scriptOf payee⟩])).map (·.height)
   == .error (.failedBroadcast "Electrum error: Rgb.BroadcastError.noInputs")
 -- a send without its sync fails at the broadcast through a server gone; with it, at the sync
 #guard (alice3.sendBtc wGone onl payee 1000 1 (skipSync := true)).map (·.2.2)
