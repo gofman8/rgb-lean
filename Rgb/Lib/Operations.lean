@@ -227,7 +227,7 @@ def operationEndStep (w : Wallet) (txid : Txid) (kind : TypeOfTransition) :
         (b.knownTransitions.filter (·.transition.transitionType == kind.transitionType)).map
           (·.opid)).getD []
       let (c, proofs) ← Net.ofResult ((stock.transferFromFascia cid [] [] opids fascia
-        (some spv)).mapError fun e => .internal (reprStr e))
+        (some spv)).mapError stockError)
       stock := stock.storeSpvProofs proofs
       cons := cons ++ [(assetId, c)]
   let hashes := cons.map fun (a, c) => (a, (ProxyCrypto.Payload.consignment c).hash)

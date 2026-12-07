@@ -144,6 +144,16 @@ def validateMined (minConf : Option Nat) :=
 #guard validateConsignment "nia.rgb" niaFile (chainIndexer minedChain .bitcoinMainnet) noNet
     noWeb [] none opts == .error (.invalidIndexer (reprStr WitnessResolverError.wrongChainNet))
 
+/-- The transfer with an SPV proof at height 0, out of the bounds of its type. -/
+def unbounded : ConsignmentFile :=
+  .transfer { niaConsignment with bundles := [{ niaW with spvProof := some default }] }
+-- a consignment out of the bounds of its types does not load: validated, inspected or filled
+#guard validateConsignment "nia.rgb" unbounded (chainIndexer minedChain .bitcoinRegtest) noNet
+    noWeb [] none opts == .error .invalidConsignment
+#guard (inspectConsignment "nia.rgb" unbounded .all).map (fun _ => ()) == .error .invalidConsignment
+#guard (fillSpvProofs "nia.rgb" unbounded (chainIndexer minedChain .bitcoinRegtest)).map
+  (fun _ => ()) == .error .invalidConsignment
+
 /-! ## Mint lock status -/
 
 -- the boundaries of rgb-lib's tests, with the finalized block at 0x20

@@ -181,7 +181,8 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
   id), their begin and end and their
   listing, failing and deleting transfers; input selection shared by the assets
   of a send, the state it moves along, change slots, UTXOs reserved by another
-  operation; a transition's assignments sorted by seal; unspents (with their derivation indexes), transfers and assets as the listings show them; vanilla
+  operation; a transition's assignments sorted by seal; a received consignment out of the
+  bounds of its types refused; unspents (with their derivation indexes), transfers and assets as the listings show them; vanilla
   transactions ended twice; fee rates a node refuses; drains BDK refuses; an immature
   coinbase output in the balances and out of the coin selection; a donated
   witness output `send_btc` does not spend before its receive is refreshed; the
@@ -256,7 +257,7 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
   wallet; a threshold of 1.
 - `Contracts`: contract import and export through files (the import's path, size and
   loading checks in rgb-lib's order, an export never overwriting its file), out-of-band
-  consignment files, fee estimation through the session's indexer, from Esplora, Electrum or
+  consignment files (one out of the bounds of its types does not load), fee estimation through the session's indexer, from Esplora, Electrum or
   Bitcoin Core (exact, online); a wallet's fascia inspection (inputs from its stash, the
   outputs it owns, PSBT inputs that are not its own or not segwit, unknown inputs, a spent
   allocation the bundle does not spend, a P2TR output before the OP_RETURN one); an IFA asset
@@ -299,7 +300,8 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
   EVM lists, BFA mints with a confirmed, pending or expired lock, inspection (a
   PSBT that does not parse, a fascia without its entropy, type numbers, linked
   contracts, media digests, control characters in names and reject list URLs, a
-  commitment behind a P2TR output, which consensus ignores), SPV proof filling.
+  commitment behind a P2TR output, which consensus ignores), SPV proof filling; a consignment
+  out of the bounds of its types, which no loader reads.
 
 ## Theorems (`Rgb/Properties`, `Rgb/Lib/StateMachine`, `Rgb/Lib/ProxyCrypto`)
 

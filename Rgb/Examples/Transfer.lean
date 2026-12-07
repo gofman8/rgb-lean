@@ -88,6 +88,13 @@ def twoChanges : Wallet :=
 /-- Bob checks the consignment and ACKs (out of band). -/
 def bobGot : Wallet × World × List (Nat × RefreshedTransfer) :=
   (bob2.provideOutOfBandConsignment world2 bobO consignment).toOption.get!
+/-- Alice's consignment with an SPV proof at height 0, out of the bounds of its type. -/
+def unboundedCons : Consignment :=
+  { consignment with bundles := consignment.bundles.map ({ · with spvProof := some default }) }
+
+-- a consignment that does not load within the bounds of its types is refused
+#guard (bob2.provideOutOfBandConsignment world2 bobO unboundedCons).map (·.2.2)
+  == .ok [(invoice.batchTransferIdx, ⟨some .failed, none⟩)]
 def bob3 : Wallet := bobGot.1
 
 #guard bobGot.2.2 == [(invoice.batchTransferIdx, ⟨some .waitingBroadcast, none⟩)]

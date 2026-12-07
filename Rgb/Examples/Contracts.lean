@@ -67,6 +67,13 @@ def importErr (p : String) (n : Backup.Node) : Option Error :=
 -- a contract container holding a transfer consignment loads, and validation refuses it
 #guard importErr "/c.rgb" (.rgb ({ exported with transfer := true }.save false) 100)
   matches some (.consignmentValidationFailed _)
+/-- Alice's contract with a global type of no value, out of the bounds of its type. -/
+def unboundedContract : Consignment :=
+  let globals := exported.genesis.globals.insert default []
+  { exported with genesis := { exported.genesis with globals } }
+-- a contract out of the bounds of its types does not load
+#guard importErr "/u.rgb" (.rgb (unboundedContract.save false) 100)
+  == some (.invalidContract "/u.rgb")
 -- a contract of another network is refused by validation
 def mainnetWallet : Wallet :=
   (Wallet.create { dataOf [.nia] with bitcoinNetwork := .mainnet } (keysOf "m" .mainnet))
@@ -80,6 +87,7 @@ def mainnetWallet : Wallet :=
 def oobWorld : World :=
   let fs := world2.fs.write "/in/transfer.rgb" (.rgb (consignment.save true) 1000)
   let fs := fs.write "/in/contract.rgb" (.rgb (exported.save false) 100)
+  let fs := fs.write "/in/unbounded.rgb" (.rgb (unboundedCons.save true) 1000)
   { world2 with fs := fs.write "/in/notes.txt" (.file "hello") }
 /-- What providing the file at `p` to Bob's wallet `w` reports, or its error. -/
 def provided (w : Wallet) (o : Online) (p : String) : Result (List (Nat × RefreshedTransfer)) :=
@@ -91,6 +99,8 @@ def provided (w : Wallet) (o : Online) (p : String) : Result (List (Nat × Refre
 #guard provided bob2 ⟨0⟩ "/none" == .error .cannotChangeOnline
 #guard ["/none", "/in", "/in/notes.txt", "/in/contract.rgb"].all fun p =>
   provided bob2 bobO p == .error (.invalidFilePath p)
+-- a transfer out of the bounds of its types does not load
+#guard provided bob2 bobO "/in/unbounded.rgb" == .error (.invalidFilePath "/in/unbounded.rgb")
 -- the file is loaded before any receive is matched
 #guard provided bob1 bobO "/in/notes.txt" == .error (.invalidFilePath "/in/notes.txt")
 #guard provided bob1 bobO "/in/transfer.rgb" matches .error (.cannotProvideOutOfBandConsignment _)

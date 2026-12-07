@@ -638,7 +638,9 @@ def processReceived (w : Wallet) (b : DbBatchTransfer) (file : Payload) (mode : 
   let saved := w.mintLocks.lookup tr.idx
   if (← Net.ofResult (Evm.waitingForMintLocks world.evmNet w.evmRpcUrls saved file.hash)) then
     return (w, none)
-  let some c := file.consignment? | return ← refuse false
+  -- the file loads as a transfer consignment with the bounds of its types
+  let some c := file.consignment?.bind fun c => (UncheckedConsignment.mk c).intoChecked.toOption
+    | return ← refuse false
   let some schema := AssetSchema.ofSchemaId? c.schemaId
     | throw (.unknownRgbSchema (toString c.schemaId))
   if !w.data.supportedSchemas.contains schema then return ← refuse false

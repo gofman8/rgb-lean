@@ -394,7 +394,8 @@ def checkRejectList (schema : AssetSchema) (g : Genesis) (dag : Option (List Rgb
 
 /-! ## Validation -/
 
-/-- What a path holds, as the loaders read it. -/
+/-- What a path holds, as the loaders read it; a consignment read applies the bounds of its types
+(`intoChecked`), refused as bytes that do not decode. -/
 inductive ConsignmentFile where
   /-- Nothing. -/
   | missing
@@ -455,10 +456,12 @@ def validateFile (path : String) (file : ConsignmentFile) (resolver : Resolver)
       match contractIdText? s with
       | some t => pure (some t)
       | none => throw (.invalidContractId s)
-  match file with
-  | .transfer c => validateLoaded c true resolver claims rl safeHeight offchainText expected opts
-  | .contract c => validateLoaded c false resolver claims rl safeHeight offchainText expected opts
-  | _ => throw .invalidConsignment
+  let (c, transfer) ← match file with
+    | .transfer c => pure (c, true)
+    | .contract c => pure (c, false)
+    | _ => throw .invalidConsignment
+  let .ok c := (UncheckedConsignment.mk c).intoChecked | throw .invalidConsignment
+  validateLoaded c transfer resolver claims rl safeHeight offchainText expected opts
 
 /-- `validate_consignment_with_resolver`: the caller's resolvers and safe height (positive);
 a missing claim or reject list resolver fails only when it is needed. -/
@@ -990,6 +993,7 @@ def inspectConsignment (path : String) (file : ConsignmentFile) (filter : Bundle
   let c ← match file with
     | .transfer c | .contract c | .validated _ c => pure c
     | _ => throw .invalidConsignment
+  let .ok c := (UncheckedConsignment.mk c).intoChecked | throw .invalidConsignment
   let r ← consignmentInspection c selected
   if let some w := witness then
     if r.witnesses.isEmpty then throw (.rgbInspection s!"witness {w} not found in the consignment")
@@ -1088,6 +1092,7 @@ def fillSpvProofs (path : String) (file : ConsignmentFile) (indexer : Indexer) :
   let c ← match file with
     | .transfer c => pure c
     | _ => throw .invalidConsignment
+  let .ok c := (UncheckedConsignment.mk c).intoChecked | throw .invalidConsignment
   let network ← BitcoinNetwork.ofChainNet c.genesis.chainNet
   match indexer.resolver.checkChainNet network.chainNet with
   | .error e => throw (.invalidIndexer (reprStr e))

@@ -42,8 +42,9 @@ def importLoadedContract (w : Wallet) (now : Nat) (c : Consignment)
 
 /-- `import_contract` of the file at `contractPath`: it must open as a regular file
 (`invalidFilePath`), hold at most `maxContractSize` bytes (`fileTooLarge`) and load as a contract
-(`invalidContract`, each with the path); then `importLoadedContract` with the media files given,
-on the world's file system, which the result carries. -/
+within the bounds of its types (`invalidContract`, each with the path); then
+`importLoadedContract` with the media files given, on the world's file system, which the result
+carries. -/
 def importContract (w : Wallet) (world : World) (contractPath : String)
     (mediaFilePaths : List String := []) : Result (Wallet × World) := do
   let (f, size) ← match world.fs.get? contractPath with
@@ -52,7 +53,8 @@ def importContract (w : Wallet) (world : World) (contractPath : String)
     | some (.backup _ _) => pure (none, 0)
     | some (.rgb f size) => pure (some f, size)
   if size > maxContractSize then throw (.fileTooLarge contractPath maxContractSize)
-  let some c := f.bind fun f => (f.loadConsignment false).toOption
+  let some c := f.bind fun f => (f.loadConsignment false).toOption.bind
+      (fun c => (UncheckedConsignment.mk c).intoChecked.toOption)
     | throw (.invalidContract contractPath)
   let (r, fs) := (w.importLoadedContract world.now c mediaFilePaths).exec world.fs
   return (← r, { world with fs })
@@ -80,15 +82,17 @@ def exportContract (w : Wallet) (world : World) (assetId destinationDir : String
   return ({ world with fs }, path)
 
 /-- `provide_out_of_band_consignment` of the file at `consignmentPath`: online, then the file
-must load as a transfer consignment (`invalidFilePath` for a missing file, bytes that do not
-decode or a contract), before any receive is matched; then `provideOutOfBandConsignment` with the
-media files given. -/
+must load as a transfer consignment within the bounds of its types (`invalidFilePath` for a
+missing file, bytes that do not decode, a bound broken or a contract), before any receive is
+matched; then `provideOutOfBandConsignment` with the media files given. -/
 def provideOutOfBandConsignmentFile (w : Wallet) (world : World) (o : Online)
     (consignmentPath : String) (mediaFilePaths : List String := []) :
     Result (Wallet × World × List (Nat × RefreshedTransfer)) := do
   w.checkOnline o
   let some c := (match world.fs.get? consignmentPath with
-      | some (.rgb f _) => (f.loadConsignment true).toOption
+      | some (.rgb f _) =>
+        (f.loadConsignment true).toOption.bind fun c =>
+          (UncheckedConsignment.mk c).intoChecked.toOption
       | _ => none) | throw (.invalidFilePath consignmentPath)
   w.provideOutOfBandConsignment world o c mediaFilePaths
 

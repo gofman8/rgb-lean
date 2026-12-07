@@ -783,9 +783,10 @@ def rejectList (w : Wallet) (world : World) (known : List OpId) (src : RejectLis
 abbrev RejectLists := List (RejectListSource × RejectList)
 
 /-- The reject list check of a colored operation (`prepare_rgb_psbt`), per asset in plan order:
-an asset with a reject list builds the transfer of the `fascia` with its operations DAG, reads
-the list unless `lists` holds it, and checks the inputs its transitions spend. Returns the first
-asset with rejected inputs, with their states, and the lists read. -/
+an asset with a reject list composes the transfer of the `fascia` with its operations DAG
+(`transfer_from_fascia_with_dag`, no SPV proofs), reads the list unless `lists` holds it, and
+checks the inputs its transitions spend. Returns the first asset with rejected inputs, with their
+states, and the lists read. -/
 def rejectedInputs (w : Wallet) (world : World) (main : MainTransition) (fascia : Fascia)
     (plans : List AssetPlan) (colored : Colored) (lists : RejectLists) :
     Result (Option (String × List (Opout × AllocatedState)) × RejectLists) := do
@@ -809,11 +810,9 @@ def rejectedInputs (w : Wallet) (world : World) (main : MainTransition) (fascia 
           (b.knownTransitions.filter (·.transition.transitionType == main.kind.transitionType)).map
             (·.opid)).getD []
       | _ => []
-    let (c, _) ← (w.stock.transferFromFascia p.cid outs secrets requested fascia).mapError
-      fun e => .internal (reprStr e)
-    let dag : List Rgb.Lib.DagNode := ⟨c.genesis.id, []⟩ ::
-      (c.bundles.flatMap (·.bundle.knownTransitions)).map fun kt =>
-        ⟨kt.opid, kt.transition.inputs.toList.map fun i => (i, i.op)⟩
+    let (_, opsDag, _) ← (w.stock.transferFromFasciaWithDag p.cid outs secrets requested
+      fascia).mapError stockError
+    let dag : List Rgb.Lib.DagNode := opsDag.map fun n => ⟨n.opid, n.spent⟩
     -- read once per operation, so that its retries decide on the same list
     let list ← match lists.lookup src with
       | some l => pure l
@@ -1104,7 +1103,7 @@ def sendEndStep (w : Wallet) (txid : Txid) : Net (Wallet × OperationResult) := 
       | .witnessVout _, some v => some (op.tx.outpoint v)
       | _, _ => none
     let (c, proofs) ← Net.ofResult ((stock.transferFromFascia cid outs secrets [] fascia
-      (some spv)).mapError fun e => .internal (reprStr e))
+      (some spv)).mapError stockError)
     stock := stock.storeSpvProofs proofs
     cons := cons ++ [(assetId, c)]
   let w := { w with stock }
