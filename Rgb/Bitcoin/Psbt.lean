@@ -123,14 +123,44 @@ def BitcoinNetwork.hrp : BitcoinNetwork → String
   | .regtest => "bcrt"
   | _ => "tb"
 
+/-- Whether the network's base58 addresses are the mainnet ones (`NetworkKind::from`). -/
+def BitcoinNetwork.isMainKind : BitcoinNetwork → Bool
+  | .mainnet => true
+  | _ => false
+
+/-- The version byte of a base58 address, P2SH or P2PKH, mainnet or not
+(`SCRIPT_ADDRESS_PREFIX_*`, `PUBKEY_ADDRESS_PREFIX_*`). -/
+def legacyPrefix (scriptHash main : Bool) : UInt8 :=
+  match scriptHash, main with
+  | false, true => 0
+  | false, false => 111
+  | true, true => 5
+  | true, false => 196
+
+/-- An external P2SH (`sh:`) or P2PKH (`pkh:`) script with a 20-byte hash in lowercase hex, as
+`Pay2Vout.script` names it: whether it is P2SH, and the hash. -/
+def Script.legacyHash? : Script → Option (Bool × List UInt8)
+  | .other t => match t.splitOn ":" with
+    | [k, h] =>
+      let sh? := if k == "pkh" then some false else if k == "sh" then some true else none
+      match sh?, Hex.toBytes? h with
+      | some sh, some b => if b.length == 20 && Hex.ofBytes b == h then some (sh, b) else none
+      | _, _ => none
+    | _ => none
+  | _ => none
+
 /-- Address text of an output script on `network` (symbolic): none for `OP_RETURN`; a segwit
 output is the network's prefix, its kind and a payload (the key's name, or the hex of the
-taproot key digest's tag and data); an external address is its own text. -/
-def Script.address? (network : BitcoinNetwork) : Script → Option String
-  | .p2wpkh k => some s!"{network.hrp}:wpkh:{k}"
-  | .p2tr k => some s!"{network.hrp}:tr:{Hex.ofBytes (Bytes.ofString (k.tag ++ "|" ++ k.data))}"
-  | .opReturn _ => none
-  | .other s => some s
+taproot key digest's tag and data); a P2PKH or P2SH output is its base58 data in hex (the
+version byte of the network's kind, then the hash; no checksum); any other external script is
+its own text. -/
+def Script.address? (network : BitcoinNetwork) (s : Script) : Option String :=
+  match s, s.legacyHash? with
+  | .p2wpkh k, _ => some s!"{network.hrp}:wpkh:{k}"
+  | .p2tr k, _ => some s!"{network.hrp}:tr:{Hex.ofBytes (Bytes.ofString (k.tag ++ "|" ++ k.data))}"
+  | .opReturn _, _ => none
+  | .other _, some (sh, h) => some (Hex.ofBytes (legacyPrefix sh network.isMainKind :: h))
+  | .other t, none => some t
 
 /-- Hex of an output script (symbolic: the hex of its encoding). -/
 def Script.hex (s : Script) : String := Hex.ofBytes (encode s).toUTF8.toList

@@ -249,25 +249,52 @@ def World.setTime (w : World) (t : Nat) : World :=
 
 /-! ## Address strings -/
 
-/-- `Address::from_str` on the model's address text, with the text of its error: a segwit
-address is a known prefix (`UnknownHrp` otherwise), its kind and a payload (a taproot payload is
-the hex of a digest's text); any other text is read as a base58 address, which the model has
-none of. Gives the prefix and the script. -/
-def parseAddress (s : String) : Except String (String × Script) :=
-  match s.splitOn ":" with
-  | [hrp, kind, payload] =>
-    if !["bc", "tb", "bcrt"].contains hrp then .error "tried to parse an unknown hrp"
-    else match kind, digestOfHex? payload with
-      | "wpkh", _ => if payload.isEmpty then .error "bech32 segwit decoding error"
-        else .ok (hrp, .p2wpkh payload)
-      | "tr", some d => .ok (hrp, .p2tr d)
-      | _, _ => .error "bech32 segwit decoding error"
-  | _ => .error (if s.length > 50 then "legacy address base58 string" else "base58 error")
+/-- Where an address is valid: a segwit one on the networks of its prefix, a base58 one on
+mainnet or on all the others (`NetworkKind`). -/
+inductive AddressNet where
+  | hrp (hrp : String)
+  | kind (main : Bool)
+  deriving DecidableEq, Repr
+
+/-- `is_valid_for_network`. -/
+def AddressNet.validFor : AddressNet → BitcoinNetwork → Bool
+  | .hrp h, n => h == n.hrp
+  | .kind main, n => main == n.isMainKind
+
+/-- `Address::from_str` on the model's address text, with the text of its error. Segwit text is
+a prefix, a kind and a payload that decode (a key's name, the hex of a taproot digest's text),
+the prefix a known one (`UnknownHrp`). Any other text is read as base58, which the model writes
+as hex with no checksum: at most 50 bytes, hex, 21 bytes, a known version byte. Gives where the
+address is valid and its script. -/
+def parseAddress (s : String) : Except String (AddressNet × Script) :=
+  let segwit : Option (String × Script) := match s.splitOn ":" with
+    | [hrp, kind, payload] => match kind, digestOfHex? payload with
+      | "wpkh", _ => if payload.isEmpty then none else some (hrp, .p2wpkh payload)
+      | "tr", some d => some (hrp, .p2tr d)
+      | _, _ => none
+    | _ => none
+  match segwit with
+  | some (hrp, script) =>
+    if ["bc", "tb", "bcrt"].contains hrp then .ok (.hrp hrp, script)
+    else .error "tried to parse an unknown hrp"
+  | none =>
+    if s.utf8ByteSize > 50 then .error "legacy address base58 string"
+    else match Hex.toBytes? s with
+      | none => .error "base58 error"
+      | some data =>
+        let (p, hash) := (data.headD 0, data.drop 1)
+        let ext (kind : String) : Script := .other (kind ++ ":" ++ Hex.ofBytes hash)
+        let parsed := [(false, true), (false, false), (true, true), (true, false)].find?
+          fun (sh, main) => legacyPrefix sh main == p
+        match data.length == 21, parsed with
+        | false, _ => .error "legacy address base58 data"
+        | true, some (sh, main) => .ok (.kind main, ext (if sh then "sh" else "pkh"))
+        | true, none => .error "legacy address base58 prefix"
 
 /-- `parse_address_str`: an address, then one of the network (`require_network`). -/
 def parseAddressStr (address : String) (network : BitcoinNetwork) : Result Script := do
-  let (hrp, script) ← (parseAddress address).mapError .invalidAddress
-  if hrp != network.hrp then throw (.invalidAddress "belongs to another network")
+  let (net, script) ← (parseAddress address).mapError .invalidAddress
+  if !net.validFor network then throw (.invalidAddress "belongs to another network")
   return script
 
 /-- A bitcoin address of a network (`Address`). -/

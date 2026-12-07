@@ -13,8 +13,7 @@ runs the end. A payment selects its inputs as BDK's default coin selection does:
 bound, then a single draw.
 
 Fees use the model's fixed size formula (`Tx.vsizeOf`). Dust limits are those of the output
-type; an external address (`Script.other`) gets the P2WPKH limit, as the model keeps no address
-type for it.
+type; an external script (`Script.other`) not named by its kind gets the P2WPKH limit.
 -/
 
 namespace Rgb.Lib
@@ -25,11 +24,16 @@ def checkFeeRate (rate : Nat) : Result Unit :=
   else if rate * 250 > Bound.u64 then .error (.invalidFeeRate "value overflows")
   else .ok ()
 
-/-- Smallest relayable output value of a script; the P2WPKH one for an external address. -/
-def dustLimit : Script → Nat
-  | .p2tr _ => 330
-  | .opReturn _ => 0
-  | _ => 294
+/-- Smallest relayable output value of a script (`minimal_non_dust`); an external script named
+by its kind gets that kind's, any other the P2WPKH one. -/
+def dustLimit (s : Script) : Nat :=
+  match s, s.legacyHash? with
+  | .p2tr _, _ => 330
+  | .opReturn _, _ => 0
+  | .other _, some (true, _) => 540
+  | .other _, some (false, _) => 546
+  | .other t, none => if t.startsWith "wsh:" || t.startsWith "tr:" then 330 else 294
+  | _, _ => 294
 
 /-- `broadcast_tx` through the session's indexer (`IndexerView.broadcast`). -/
 def Wallet.broadcastOn (w : Wallet) (world : World) (tx : Tx) : Result Chain := do
