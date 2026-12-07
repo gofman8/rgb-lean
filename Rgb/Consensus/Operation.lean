@@ -268,4 +268,56 @@ def stateAt? (op : Operation) (o : Opout) : Option (BuilderSeal GraphSeal × Rev
 
 end Operation
 
+/-! ## Disclosure
+
+What an operation reveals beyond its id (`OpDisclose`): the concealed form of each revealed
+seal and the state of each assignment, by type and position; void state is listed nowhere.
+Its tagged hash changes when a seal is revealed or concealed, where the id does not. -/
+
+/-- Hash of the revealed part of an operation or a bundle (`DiscloseHash`). -/
+structure DiscloseHash where
+  d : Digest
+  deriving DecidableEq, Ord, Hashable, Inhabited, Repr
+
+instance : Encode DiscloseHash := ⟨fun h => encode h.d⟩
+
+/-- An assignment by its type and position (`AssignmentIndex`). -/
+structure AssignmentIndex where
+  ty : AssignmentType
+  pos : UInt16
+  deriving DecidableEq, Ord, Repr, Inhabited
+
+instance : Encode AssignmentIndex := ⟨fun i => encField (encode i.ty ++ encode i.pos)⟩
+
+/-- The revealed part of an operation (`OpDisclose`), each map in `AssignmentIndex` order. -/
+structure OpDisclose where
+  id : OpId
+  seals : List (AssignmentIndex × SecretSeal)
+  fungible : List (AssignmentIndex × RevealedValue)
+  data : List (AssignmentIndex × RevealedData)
+  deriving DecidableEq, Repr, Inhabited
+
+/-- Disclose an operation (`Operation::disclose`), genesis seals as graph seals (`flat`). -/
+def Operation.disclose (op : Operation) : OpDisclose :=
+  let items := op.assignments.toList.flatMap fun (ty, ta) =>
+    ta.items.zipIdx.map fun ((bs, st), pos) => ((⟨ty, pos.toUInt16⟩ : AssignmentIndex), bs, st)
+  { id := op.id
+    seals := items.filterMap fun (i, bs, _) => bs.revealed?.map fun s => (i, s.conceal)
+    fungible := items.filterMap fun (i, _, st) => match st with
+      | .fungible v => some (i, v)
+      | _ => none
+    data := items.filterMap fun (i, _, st) => match st with
+      | .structured d => some (i, d)
+      | _ => none }
+
+/-- The disclose hash (`commit_id`, tag `urn:lnp-bp:rgb:disclose#2024-02-16`). -/
+def OpDisclose.commitId (d : OpDisclose) : DiscloseHash :=
+  ⟨Digest.of Tag.disclose [encode d.id, encode d.seals, encode d.fungible, encode d.data]⟩
+
+def Operation.discloseHash (op : Operation) : DiscloseHash := op.disclose.commitId
+def Genesis.disclose (g : Genesis) : OpDisclose := (Operation.genesis g).disclose
+def Genesis.discloseHash (g : Genesis) : DiscloseHash := g.disclose.commitId
+def Transition.disclose (t : Transition) : OpDisclose := (Operation.transition t).disclose
+def Transition.discloseHash (t : Transition) : DiscloseHash := t.disclose.commitId
+
 end Rgb

@@ -77,6 +77,8 @@ inductive ConsignmentVer where
   | v1
   deriving DecidableEq, Repr, Inhabited
 
+instance : Encode ConsignmentVer := ⟨fun | .v1 => encode (1 : Nat)⟩
+
 /-- A consignment (`Consignment`). Lean equality compares every field; rgb-ops compares the
 witness bundles by witness id only. -/
 structure Consignment where
@@ -92,10 +94,11 @@ namespace Consignment
 def contractId (c : Consignment) : ContractId := c.genesis.contractId
 def schemaId (c : Consignment) : SchemaId := c.genesis.schemaId
 
-/-- Consignment id: type, contract, genesis and every witness bundle, all they hold. -/
+/-- Consignment id (`commit_id`): version, type, contract, the genesis disclose hash and every
+witness bundle, all they hold. -/
 def consignmentId (c : Consignment) : Digest :=
-  Digest.of consignmentTag [encode c.transfer, encode c.contractId, encode c.genesis,
-    encode c.bundles]
+  Digest.of consignmentTag [encode c.version, encode c.transfer, encode c.contractId,
+    encode c.genesis.discloseHash, encode c.bundles]
 
 def toConsensusInput (c : Consignment) : ConsensusInput :=
   ⟨c.genesis, c.bundles.map fun w => (w.bundle, w.anchor, w.tx, w.spvProof)⟩

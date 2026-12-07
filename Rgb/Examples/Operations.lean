@@ -4,8 +4,8 @@ import Rgb.Schemas.Numbers
 /-!
 # Operation and bundle scenarios
 
-Checks of ids, seal concealment, bundles, type numbers and signatures on hand-built
-operations.
+Checks of ids, seal concealment, disclosures, bundles, type numbers and signatures on
+hand-built operations.
 -/
 
 namespace Rgb.Examples.Ops
@@ -120,6 +120,29 @@ def both : Transition := bothOf [fromOther, fromTransfer]
 -- transitions that do not spend from each other can change places
 #guard opidsOf (TransitionBundle.ofTransitions [both, other, transfer]).sortKnown
   == [transfer.id, other.id, both.id]
+
+-- an operation discloses each revealed seal concealed and every state, by type and position
+#guard transfer.disclose ==
+  { id := transfer.id, seals := [(⟨osAsset, 1⟩, changeSeal.conceal)]
+    fungible := [(⟨osAsset, 0⟩, ⟨600⟩), (⟨osAsset, 1⟩, ⟨400⟩)], data := [] }
+-- revealing a seal keeps the id and changes the disclose hash
+#guard transferRevealed.disclose.seals.length == 2
+#guard transferRevealed.discloseHash != transfer.discloseHash
+-- a void assignment discloses its seal and no state
+def declared : Transition :=
+  { transfer with assignments := OrdMap.ofList [(osLink, .declarative [.revealed changeSeal])] }
+#guard (declared.disclose.seals, declared.disclose.fungible, declared.disclose.data)
+  == ([(⟨osLink, 0⟩, changeSeal.conceal)], [], [])
+-- genesis discloses its seal as a graph seal, which conceals differently
+#guard genesis.disclose.seals == [(⟨osAsset, 0⟩, gseal0.toGraph.conceal)]
+#guard gseal0.toGraph.conceal != gseal0.conceal
+-- a bundle discloses its id and the set of its transitions' disclose hashes
+#guard bundle3.disclose == ⟨bundle3.bundleId,
+  OrdSet.ofList [chained.discloseHash, other.discloseHash, transfer.discloseHash]⟩
+#guard (knowing [transfer, other, chained]).discloseHash == bundle3.discloseHash
+-- revealing a seal in a bundle keeps its id and changes its disclose hash
+#guard (bundle.revealSeal receiverSeal).bundleId == bundle.bundleId
+#guard (bundle.revealSeal receiverSeal).discloseHash != bundle.discloseHash
 
 -- global state, metadata and transition types show in hex, assignment types in decimal
 #guard (toString gsNominal, toString msBeforeBlock, toString tsTransfer, toString osAsset)

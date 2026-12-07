@@ -107,4 +107,20 @@ def ofTransitions (ts : List Transition) : TransitionBundle :=
 
 end TransitionBundle
 
+/-- The revealed part of a bundle (`BundleDisclosure`): its id and the set of the disclose
+hashes of its known transitions. -/
+structure BundleDisclosure where
+  id : BundleId
+  knownTransitions : OrdSet DiscloseHash
+  deriving DecidableEq, Repr, Inhabited
+
+/-- Disclose a bundle (`TransitionBundle::disclose`). -/
+def TransitionBundle.disclose (b : TransitionBundle) : BundleDisclosure :=
+  ⟨b.bundleId, OrdSet.ofList (b.knownTransitions.map (·.transition.discloseHash))⟩
+
+/-- The bundle's disclose hash (`disclose_hash`). -/
+def TransitionBundle.discloseHash (b : TransitionBundle) : DiscloseHash :=
+  let d := b.disclose
+  ⟨Digest.of Tag.disclose [encode d.id, encode d.knownTransitions]⟩
+
 end Rgb
