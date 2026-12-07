@@ -376,7 +376,10 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
   only); its updates always connect, so a sync gives no `failedBdkSync` error, and the local chain
   becomes the chain's blocks. The texts of the indexer client libraries are rendered as on Linux,
   and URLs are matched as given. Confirmations, tips and resolvers of refreshes and of the
-  no-wallet calls read the world's chain, not the session's indexer. An
+  no-wallet calls read the world's chain, not the session's indexer. A Bitcoin Core session
+  syncs script by script as the others do, where rgb-lib applies every block since its last
+  checkpoint and the mempool. A multisig wallet has no `sync` call and goes online without an
+  indexer config. An
   output belongs to the wallet by the current window of revealed scripts and lookahead, where BDK
   indexes it when its transaction enters the graph. Funding transactions (without inputs) are
   coinbases for BDK's canonical view only: their outputs are mature at once. A step that fails
