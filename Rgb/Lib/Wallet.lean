@@ -314,6 +314,11 @@ def vanillaUtxos (w : Wallet) (c : Chain) : List (Outpoint × Nat) :=
     let op := tx.outpoint i
     if w.isVanilla o.script && c.isUnspent op then some (op, o.value.toNat) else none
 
+/-- Vanilla UTXOs BDK's coin selection may spend: mature and not reserved by a pending vanilla
+transaction. -/
+def selectableVanilla (w : Wallet) (c : Chain) : List (Outpoint × Nat) :=
+  (w.vanillaUtxos c).filter fun (o, _) => c.isMature o && !w.db.reservedVanilla.contains o
+
 /-- `parse_proxy_auth_keys`: each key under its endpoint's proxy URL. A seed must be hex of
 32 bytes; two endpoints of one URL are refused. -/
 def parseProxyAuthKeys (keys : List (String × String)) :
@@ -427,16 +432,17 @@ def balanceOf (w : Wallet) (assetId : String) (now : Option Nat := none) : Balan
   let cap (n : Nat) : Nat := min n Bound.u64
   ⟨cap settled, cap future, cap (settled - unspendable.sum)⟩
 
-/-- Bitcoin balance per keychain: settled = confirmed, future = all, spendable =
-all minus outputs reserved by pending vanilla operations. -/
+/-- Bitcoin balance per keychain (`get_btc_balance`): settled = confirmed and mature, future = all,
+spendable = future minus immature coinbase outputs, and on the vanilla keychain minus the outputs
+reserved by pending vanilla operations. -/
 def btcBalance (w : Wallet) (c : Chain) : BtcBalance :=
-  let conf (o : Outpoint) : Bool := c.confirmations o.txid > 0
   let van := w.vanillaUtxos c
   let reserved := w.db.reservedVanilla
   let col := (w.db.txos.filter fun t => !t.spent && c.isUnspent t.outpoint).map fun t => (t.outpoint, t.btcAmount)
+  let sum (l : List (Outpoint × Nat)) : Nat := (l.map (·.2)).sum
   let bal (l : List (Outpoint × Nat)) (res : List Outpoint) : Balance :=
-    ⟨((l.filter (conf ·.1)).map (·.2)).sum, (l.map (·.2)).sum,
-     ((l.filter fun (o, _) => !res.contains o).map (·.2)).sum⟩
+    ⟨sum (l.filter fun (o, _) => c.confirmations o.txid > 0 && c.isMature o), sum l,
+     sum l - sum (l.filter (!c.isMature ·.1)) - sum (l.filter (res.contains ·.1))⟩
   ⟨bal van reserved, bal col []⟩
 
 /-! ## Views -/

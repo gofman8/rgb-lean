@@ -105,6 +105,26 @@ def early : Chain := (({ clock := 1000 } : Chain).fund alice 100000).1
 #guard ((early.resolver .bitcoinRegtest).resolveWitness coin.txid).map (·.witnessOrd)
   == .error .invalidResolverData
 
+/-- A block whose coinbase pays 50 000 sats to Alice. -/
+def cbMined : Chain × Outpoint := c0.mineTo alice 50000
+def cbTx : Tx := (cbMined.1.findTx? cbMined.2.txid).getD default
+def spendCb : Tx := { inputs := [⟨cbMined.2, 0xFFFFFFFD⟩], outputs := [⟨49000, bob⟩] }
+-- a coinbase is first in its block, and it never enters the mempool
+#guard cbTx.isCoinbase && !pay.isCoinbase
+#guard (cbMined.1.blocks.getLast?.bind (·.txs.head?)) == some cbTx
+#guard refusal (c0.broadcast cbTx) == some .coinbase
+-- its output may be spent once it has `coinbaseMaturity` confirmations
+#guard !(cbMined.1.mineN 98).isMature cbMined.2 && (cbMined.1.mineN 99).isMature cbMined.2
+#guard refusal ((cbMined.1.mineN 98).broadcast spendCb) == some (.prematureCoinbaseSpend cbMined.2)
+#guard refusal ((cbMined.1.mineN 99).broadcast spendCb) == none
+-- an input-less funding transaction is no coinbase: its outputs are mature at once
+#guard c0.isMature coin
+-- a reorg drops the coinbase, and a spend that is immature again leaves the mempool
+#guard ((cbMined.1.rollback 1).findTx? cbMined.2.txid).isNone
+def cbSpent : Chain := ((cbMined.1.mineN 99).broadcast spendCb).toOption.getD c0
+#guard (cbSpent.findMempool? spendCb.txid).isSome
+#guard ((cbSpent.rollback 1).findMempool? spendCb.txid).isNone
+
 end Rgb.Examples.ChainScenario
 
 namespace Rgb.Examples.MerkleScenario

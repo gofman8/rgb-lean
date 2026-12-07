@@ -31,6 +31,9 @@ structure Outpoint where
 instance : ToString Outpoint := ⟨fun o => s!"{o.txid}:{o.vout}"⟩
 instance : Encode Outpoint := ⟨fun o => encField (encode o.txid ++ encode o.vout)⟩
 
+/-- The outpoint a coinbase input spends (`OutPoint::null`); no transaction has its txid. -/
+def Outpoint.null : Outpoint := ⟨⟨Digest.of "null" []⟩, 0xFFFFFFFF⟩
+
 /-- Output scripts, as far as RGB reads them. -/
 inductive Script where
   /-- Segwit v0 key hash output of a wallet key (`wpkh`). -/
@@ -87,6 +90,9 @@ def txid (tx : Tx) : Txid := ⟨Digest.of Tag.txid [encode tx]⟩
 def outpoint (tx : Tx) (vout : Nat) : Outpoint := ⟨tx.txid, vout.toUInt32⟩
 
 def spends (tx : Tx) (o : Outpoint) : Bool := tx.inputs.any (·.prevout == o)
+
+/-- A coinbase (`is_coinbase`): one input, spending the null outpoint. -/
+def isCoinbase (tx : Tx) : Bool := tx.inputs.map (·.prevout) == [Outpoint.null]
 
 def outputAt? (tx : Tx) (vout : UInt32) : Option TxOut := tx.outputs[vout.toNat]?
 

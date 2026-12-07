@@ -59,7 +59,7 @@ sealed with (`Lib.ProxyCrypto`, `Lib.Backup`); secrecy is assumed, not modelled.
 | Area | Modules | Content |
 |---|---|---|
 | Core | `Core.Digest`, `Core.Collections`, `Core.Hex` | tagged commitments, ordered maps and sets, confinement bounds, hex text |
-| Bitcoin | `Bitcoin.Tx`, `Bitcoin.Chain`, `Bitcoin.Merkle` | transactions, outpoints, chain networks; a chain with mempool, blocks, confirmations, reorgs and the rules it relays by (double spends, duplicate inputs, fee rates); witness positions on a layer 1 (Bitcoin or Liquid) and their consensus order; block merkle trees, with the node a 64-byte transaction's halves make |
+| Bitcoin | `Bitcoin.Tx`, `Bitcoin.Chain`, `Bitcoin.Merkle` | transactions, outpoints, chain networks; a chain with mempool, blocks, confirmations, coinbases, reorgs and the rules it relays by (double spends, duplicate inputs, fee rates, coinbase maturity); witness positions on a layer 1 (Bitcoin or Liquid) and their consensus order; block merkle trees, with the node a 64-byte transaction's halves make |
 | Seals | `Consensus.Seal` | genesis and graph seals, witness-output seals, concealment |
 | Operations | `Consensus.Ids`, `Consensus.Operation`, `Consensus.Bundle` | genesis, transitions, assignments, global state, metadata, operation ids, transition bundles; disclosures of operations and bundles (`OpDisclose`, `BundleDisclosure`) and their disclose hashes |
 | Schemas | `Consensus.Schema`, `Consensus.Occurrences`, `Schemas.Numbers`, `Schemas.Standard` | schema structure, occurrences; NIA, CFA, UDA, IFA, BFA and PFA with their AluVM scripts written out instruction by instruction |
@@ -99,6 +99,7 @@ that the model does not check (see Model simplifications).
 | fee rate | at least 1 sat/vB, `rate × 250` fits `u64` | `Lib.Vanilla` |
 | outputs of a transaction | at most 21 million bitcoin together | `Bitcoin.Chain` |
 | fee rate of a relayed transaction | at least the mempool's minimum (none by default); through `sendrawtransaction` at most `maxfeerate` (10 000 sat/vB by default) | `Bitcoin.Chain` |
+| coinbase maturity | 100 confirmations before a spend; until then out of the settled and spendable balances and of BDK's coin selection | `Bitcoin.Chain`, `Lib.Wallet` |
 | fee estimation target | 1 to 1 008 blocks | `Lib.Contracts` |
 | imported contract | at most 16 MiB | `Lib.Constants` |
 | reject list at a URL | at most 7 900 000 bytes, lines not counted | `Lib.RejectList` |
@@ -110,8 +111,9 @@ that the model does not check (see Model simplifications).
 ## Scenarios (`Rgb/Examples`)
 
 - `Chain`: broadcast, double spend, duplicate inputs, output and fee limits, mining,
-  rollback; merkle branches; witness positions on Bitcoin and Liquid, their order, and a
-  resolver refusing a block before its layer's first.
+  rollback; coinbases, their maturity and a reorg dropping one; merkle branches; witness
+  positions on Bitcoin and Liquid, their order, and a resolver refusing a block before its
+  layer's first.
 - `Operations`: operation ids, concealment, disclosures and disclose hashes, bundles,
   ordering inside a bundle, type numbers as text, signatures.
 - `Commitments`: MPC trees for five contracts and their merkle blocks, concealed down to
@@ -141,7 +143,8 @@ that the model does not check (see Model simplifications).
   listing, failing and deleting transfers; input selection shared by the assets
   of a send, the state it moves along, change slots, UTXOs reserved by another
   operation; unspents, transfers and assets as the listings show them; vanilla
-  transactions ended twice; fee rates a node refuses; drains BDK refuses; a donated
+  transactions ended twice; fee rates a node refuses; drains BDK refuses; an immature
+  coinbase output in the balances and out of the coin selection; a donated
   witness output `send_btc` does not spend before its receive is refreshed; the
   operations that make a backup required; the sync of going online. Here and in
   `SafeHeight`, `ProxyTransfer`, `Mint` and `Multisig`, the statuses a transfer

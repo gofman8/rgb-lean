@@ -82,7 +82,7 @@ def createUtxosBegin (w : Wallet) (world : World) (o : Online) (upTo : Bool)
     let free := (w.availableAllocations w.db.reservedColored (now := some world.now)).length
     if free ≥ n then throw .allocationsAlreadyAvailable
     n := n - free
-  let inputs := (w.vanillaUtxos world.chain).filter fun (o, _) => !w.db.reservedVanilla.contains o
+  let inputs := w.selectableVanilla world.chain
   let usable := (inputs.map (·.2)).sum
   let sz := size.getD utxoSize
   if sz == 0 then throw .invalidAmountZero
@@ -168,14 +168,14 @@ def sendBtc (w : Wallet) (world : World) (o : Online) (script : Script) (amount 
   if w.keys.watchOnly then throw .watchOnly
   w.checkOnline o
   checkFeeRate feeRate
-  let inputs := (w.vanillaUtxos world.chain).filter fun (op, _) => !w.db.reservedVanilla.contains op
+  let inputs := w.selectableVanilla world.chain
   let (chg, w) := w.vanillaChange
   let tx ← buildTx inputs [⟨amount.toUInt64, script⟩] chg feeRate
   let (w, world, _) ← w.vanillaEnd world o tx .sendBtc
   return (w, world, tx.txid)
 
-/-- `drain_to`: sweep every UTXO of both keychains to `script`; colored UTXOs are spent too, so
-their allocations are lost. BDK's coin selection refuses inputs that do not pay the fee without
+/-- `drain_to`: sweep every mature UTXO of both keychains to `script`; colored UTXOs are spent
+too, so their allocations are lost. BDK's coin selection refuses inputs that do not pay the fee without
 the output (needing that fee), then an output below dust once its own fee is paid (needing the
 dust limit, with what is left after the whole fee available). -/
 def drainTo (w : Wallet) (world : World) (o : Online) (script : Script) (feeRate : Nat) :
@@ -183,8 +183,9 @@ def drainTo (w : Wallet) (world : World) (o : Online) (script : Script) (feeRate
   if w.keys.watchOnly then throw .watchOnly
   w.checkOnline o
   checkFeeRate feeRate
-  let inputs := w.vanillaUtxos world.chain ++
-    ((w.db.txos.filter fun t => !t.spent && world.chain.isUnspent t.outpoint).map fun t => (t.outpoint, t.btcAmount))
+  let colored := (w.db.txos.filter fun t => !t.spent && world.chain.isUnspent t.outpoint).map
+    fun t => (t.outpoint, t.btcAmount)
+  let inputs := (w.vanillaUtxos world.chain ++ colored).filter (world.chain.isMature ·.1)
   let total := (inputs.map (·.2)).sum
   let feeNoOutput := feeRate * Tx.vsizeOf inputs.length 0
   if total < feeNoOutput then throw (.insufficientBitcoins feeNoOutput total)

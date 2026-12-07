@@ -258,6 +258,24 @@ def sendAt (world : World) (rate : Nat) : Result Nat :=
 #guard (alice2.drainTo world0 onl payee 890).map (fun (_, w, t) => (w.chain.findTx? t).isSome)
   == .ok true
 
+/-! ## Coinbase maturity -/
+
+/-- A block whose coinbase pays 50 000 sats to Alice's next vanilla address. -/
+def cbAddr : Script × Wallet := alice2.getAddress 1700000000
+def cbMined : Chain × Outpoint := world0.chain.mineTo cbAddr.1 50000
+/-- The world `blocks` blocks after the coinbase's. -/
+def cbWorld (blocks : Nat) : World := { world0 with chain := cbMined.1.mineN blocks }
+
+-- an immature coinbase output counts in the future balance only
+#guard (cbAddr.2.btcBalance (cbWorld 98).chain).vanilla == ⟨100000, 150000, 100000⟩
+#guard (cbAddr.2.btcBalance (cbWorld 99).chain).vanilla == ⟨150000, 150000, 150000⟩
+-- the coin selection of `send_btc` and `drain_to` skips it until then
+#guard (cbAddr.2.sendBtc (cbWorld 98) onl payee 120000 1).map (·.2.2)
+  matches .error (.insufficientBitcoins _ 100000)
+#guard (cbAddr.2.sendBtc (cbWorld 99) onl payee 120000 1).map (·.2.2) matches .ok _
+#guard (cbAddr.2.drainTo (cbWorld 98) onl payee 1).map
+  (fun (_, w, t) => (w.chain.findTx? t).map (·.inputs.length)) == .ok (some 1)
+
 /-! ## Backup info -/
 
 /-- The time of a wallet's last operation, which a later backup must follow. -/

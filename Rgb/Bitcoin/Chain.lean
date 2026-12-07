@@ -68,6 +68,10 @@ structure Block where
 /-- Most sats there can be (`MAX_MONEY`): 21 million bitcoin. -/
 def maxMoney : Nat := 21000000 * 100000000
 
+/-- Confirmations a coinbase output needs before a transaction may spend it
+(`COINBASE_MATURITY`). -/
+def coinbaseMaturity : Nat := 100
+
 /-- Why the chain refuses a transaction. -/
 inductive BroadcastError where
   | missingInput (o : Outpoint)
@@ -79,6 +83,11 @@ inductive BroadcastError where
   | outputsTooLarge (total : Nat)
   /-- The transaction spends an outpoint twice. -/
   | duplicateInput (o : Outpoint)
+  /-- A coinbase transaction never enters the mempool ("coinbase"). -/
+  | coinbase
+  /-- The transaction spends an immature coinbase output
+  ("bad-txns-premature-spend-of-coinbase"). -/
+  | prematureCoinbaseSpend (o : Outpoint)
   | valueExceedsInputs (inputs outputs : Nat)
   /-- The fee is below the mempool's minimum for the size ("min relay fee not met"). -/
   | minFeeNotMet (fee minFee : Nat)
@@ -136,6 +145,11 @@ def spender? (c : Chain) (o : Outpoint) : Option Tx := c.allTxs.find? (·.spends
 
 def isUnspent (c : Chain) (o : Outpoint) : Bool := (c.output? o).isSome && (c.spender? o).isNone
 
+/-- An output is mature unless a coinbase made it less than `coinbaseMaturity` confirmations ago
+(BDK's `is_mature`; the mempool's rule for a spend in the next block). -/
+def isMature (c : Chain) (o : Outpoint) : Bool :=
+  !((c.findTx? o.txid).any Tx.isCoinbase) || c.confirmations o.txid ≥ coinbaseMaturity
+
 /-- Sats of the known outputs a transaction spends. -/
 def inputValue (c : Chain) (tx : Tx) : Nat :=
   ((tx.inputs.filterMap fun i => c.output? i.prevout).map (·.value.toNat)).sum
@@ -147,6 +161,7 @@ def broadcast (c : Chain) (tx : Tx) : Except BroadcastError Chain := do
   if tx.totalOut > maxMoney then throw (.outputsTooLarge tx.totalOut)
   let prevouts := tx.inputs.map (·.prevout)
   if let some o := prevouts.find? (prevouts.count · > 1) then throw (.duplicateInput o)
+  if tx.isCoinbase then throw .coinbase
   let mut inValue := 0
   for i in tx.inputs do
     match c.output? i.prevout with
@@ -155,6 +170,7 @@ def broadcast (c : Chain) (tx : Tx) : Except BroadcastError Chain := do
       inValue := inValue + out.value.toNat
       if (c.mempool.find? (·.spends i.prevout)).isSome then throw (.conflictInMempool i.prevout)
       if (c.spender? i.prevout).isSome then throw (.inputSpent i.prevout)
+  if let some o := prevouts.find? (!c.isMature ·) then throw (.prematureCoinbaseSpend o)
   if tx.totalOut > inValue then throw (.valueExceedsInputs inValue tx.totalOut)
   let minFee := c.minFeeRate * tx.vsize
   if inValue - tx.totalOut < minFee then throw (.minFeeNotMet (inValue - tx.totalOut) minFee)
@@ -181,17 +197,31 @@ def mineN (c : Chain) : Nat → Chain
   | 0 => c
   | n + 1 => (c.mine).mineN n
 
-/-- Fund an address out of thin air (a coinbase), mined at once. -/
+/-- Fund an address from outside the scenario, mined at once: a transaction without inputs, as a
+miner's wallet pays in regtest; its outputs are mature at once. -/
 def fund (c : Chain) (script : Script) (value : Sats) (salt : Nat := 0) : Chain × Outpoint :=
   let tx : Tx := { inputs := [], outputs := [⟨value, script⟩], lockTime := salt.toUInt32 }
   let c' := { c with mempool := c.mempool ++ [tx] }.mine
   (c', tx.outpoint 0)
 
-/-- Drop the last `n` blocks; their transactions return to the mempool. -/
+/-- Mine the mempool into a new block whose coinbase pays `value` to `script`. The coinbase's
+lock time holds the block's height, which keeps its id unique as BIP 34's height does. -/
+def mineTo (c : Chain) (script : Script) (value : Sats) : Chain × Outpoint :=
+  let cb : Tx := { inputs := [⟨Outpoint.null, 0xFFFFFFFF⟩], outputs := [⟨value, script⟩]
+                   lockTime := (c.height + 1).toUInt32 }
+  ({ c with mempool := cb :: c.mempool }.mine, cb.outpoint 0)
+
+/-- Drop the last `n` blocks: their transactions other than coinbases return to the mempool,
+ahead of it. The mempool then keeps, in order, the transactions whose inputs exist and are mature
+(`removeForReorg`): a spend of a dropped or immature coinbase leaves with its descendants. -/
 def rollback (c : Chain) (n : Nat) : Chain :=
   let keep := c.blocks.length - n
-  let dropped := (c.blocks.drop keep).flatMap (·.txs)
-  { c with blocks := c.blocks.take keep, mempool := dropped ++ c.mempool }
+  let dropped := ((c.blocks.drop keep).flatMap (·.txs)).filter (!·.isCoinbase)
+  let keeps (acc : Chain) (tx : Tx) : Bool :=
+    tx.inputs.all fun i => (acc.output? i.prevout).isSome && acc.isMature i.prevout
+  (dropped ++ c.mempool).foldl (fun acc tx => if keeps acc tx then
+      { acc with mempool := acc.mempool ++ [tx] } else acc)
+    { c with blocks := c.blocks.take keep, mempool := [] }
 
 /-- Remove a transaction from the mempool (it was replaced or evicted). -/
 def evict (c : Chain) (t : Txid) : Chain := { c with mempool := c.mempool.filter (·.txid != t) }
