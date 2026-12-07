@@ -114,49 +114,51 @@ def rcv2 : Wallet × ReceiveData :=
   received (rcv1.1.blindReceive wBurnt none (.fungible 20) (wBurnt.now + 86400))
 def toR (r : ReceiveData) (n : UInt64) : Recipient :=
   { recipientId := r.recipientId, assignment := .fungible n }
-def s1 : Wallet × PendingOp :=
+def s1 : Wallet × SendBeginResult :=
   (aliceB.sendBegin wBurnt aliceO [(ifaId, [toR rcv1.2 10])] false 1 1 (wBurnt.now + 3600)).toOption
     |>.get!
-def e1 : Wallet × World × List (String × Consignment) :=
-  (s1.1.sendEnd wBurnt aliceO s1.2.txid).toOption.get!
-def s2 : Wallet × PendingOp :=
+def t1 : Txid := s1.2.psbt.txid
+def e1 : Wallet × World × OperationResult :=
+  (s1.1.sendEnd wBurnt aliceO t1).toOption.get!
+def s2 : Wallet × SendBeginResult :=
   (e1.1.sendBegin e1.2.1 aliceO [(ifaId, [toR rcv2.2 20])] false 1 1 (wBurnt.now + 3600)).toOption
     |>.get!
+def t2 : Txid := s2.2.psbt.txid
 def aliceS : Wallet := s2.1
 def aliceDir : String := aliceS.walletDir
 def batchOf (w : Wallet) (t : Txid) : Option DbBatchTransfer := w.db.batchByTxid? t false
-#guard (batchOf aliceS s1.2.txid).map (·.status) == some .waitingCounterparty
-#guard (batchOf aliceS s2.2.txid).map (·.status) == some .initiated
+#guard (batchOf aliceS t1).map (·.status) == some .waitingCounterparty
+#guard (batchOf aliceS t2).map (·.status) == some .initiated
 /-- The kinds `list_transfers` shows for Alice's inflatable asset. -/
-def kinds (w : Wallet) : Result (List TransferKind) :=
-  (w.listTransfers (.id ifaId)).map (·.map (·.kind))
+def kinds (w : Wallet) (world : World) : Result (List TransferKind) :=
+  (w.listTransfers world (.id ifaId)).map (·.map (·.kind))
 #guard [TransferKind.send, .inflation, .burn].all fun k =>
-  (kinds aliceS).toOption.any (·.contains k)
+  (kinds aliceS e1.2.1).toOption.any (·.contains k)
 -- her wallet closed, its database taken back to before the proxy protocol
 def closedS : World := aliceS.close e1.2.1
 def legacyS : World := rewriteDb closedS aliceDir (recorded (before proxyV1))
 -- opened again, both sends have failed, at the time of the upgrade; the other transfers keep
 -- their status and the kinds stay
 def upgradedS : Wallet × World := opened (Wallet.new aliceS.data aliceS.keys) legacyS
-#guard (batchOf upgradedS.1 s1.2.txid).map (fun b => (b.status, b.updatedAt)) ==
+#guard (batchOf upgradedS.1 t1).map (fun b => (b.status, b.updatedAt)) ==
   some (.failed, legacyS.now)
-#guard (batchOf upgradedS.1 s2.2.txid).map (fun b => (b.status, b.updatedAt)) ==
+#guard (batchOf upgradedS.1 t2).map (fun b => (b.status, b.updatedAt)) ==
   some (.failed, legacyS.now)
-#guard (upgradedS.1.db.batchTransfers.filter fun b => b.txid != some s1.2.txid &&
-    b.txid != some s2.2.txid).map (·.status) ==
-  (aliceS.db.batchTransfers.filter fun b => b.txid != some s1.2.txid &&
-    b.txid != some s2.2.txid).map (·.status)
-#guard kinds upgradedS.1 == kinds aliceS
+#guard (upgradedS.1.db.batchTransfers.filter fun b => b.txid != some t1 &&
+    b.txid != some t2).map (·.status) ==
+  (aliceS.db.batchTransfers.filter fun b => b.txid != some t1 &&
+    b.txid != some t2).map (·.status)
+#guard kinds upgradedS.1 upgradedS.2 == kinds aliceS e1.2.1
 -- ending either is refused
 def onS : Wallet × Online × Result Unit := upgradedS.1.goOnline upgradedS.2
 #guard onS.2.2 == .ok ()
-#guard ((onS.1.sendEnd upgradedS.2 onS.2.1 s2.2.txid).map (·.2.2)) ==
-  .error (.cannotEndTransfer (toString s2.2.txid))
-#guard ((onS.1.sendEnd upgradedS.2 onS.2.1 s1.2.txid).map (·.2.2)) ==
-  .error (.cannotEndTransfer (toString s1.2.txid))
+#guard ((onS.1.sendEnd upgradedS.2 onS.2.1 t2).map (·.2.2)) ==
+  .error (.cannotEndTransfer (toString t2))
+#guard ((onS.1.sendEnd upgradedS.2 onS.2.1 t1).map (·.2.2)) ==
+  .error (.cannotEndTransfer (toString t1))
 -- with its record complete, the begun send stays initiated and ends
 def reopenedS : Wallet × World := opened (Wallet.new aliceS.data aliceS.keys) closedS
-#guard (batchOf reopenedS.1 s2.2.txid).map (·.status) == some .initiated
+#guard (batchOf reopenedS.1 t2).map (·.status) == some .initiated
 
 /-! ## Transitions of old outgoing transfers -/
 
@@ -166,12 +168,12 @@ def noTransitions (w : Wallet) : Wallet :=
   recorded (migrationNames.erase transition)
     { w with db := { w.db with
       assetTransfers := w.db.assetTransfers.map ({ · with transitionType := none }) } }
-#guard !((kinds (noTransitions aliceS)).toOption.any (·.contains .burn))
-#guard !((kinds (noTransitions aliceS)).toOption.any (·.contains .inflation))
+#guard !((kinds (noTransitions aliceS) e1.2.1).toOption.any (·.contains .burn))
+#guard !((kinds (noTransitions aliceS) e1.2.1).toOption.any (·.contains .inflation))
 -- opened again, the migration gives each the transition it had
 def backfilled : Wallet × World :=
   opened (Wallet.new aliceS.data aliceS.keys) (rewriteDb closedS aliceDir noTransitions)
-#guard kinds backfilled.1 == kinds aliceS
+#guard kinds backfilled.1 backfilled.2 == kinds aliceS e1.2.1
 #guard backfilled.1.db.assetTransfers.map (·.transitionType) ==
   aliceS.db.assetTransfers.map (·.transitionType)
 
