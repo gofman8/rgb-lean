@@ -814,7 +814,7 @@ def verifyWitnessCommitment (proof : DbcProof) (commitment : Digest) (tx : Tx) :
   match proof.verify commitment tx with
   | .ok () => .ok ()
   | .error e =>
-    .error (.rgbInspection s!"witness {tx.txid} doesn't commit to {commitment}: {reprStr e}")
+    .error (.rgbInspection s!"witness {tx.txid} doesn't commit to {commitment}: {e}")
 
 /-- Decode the first value of a genesis global with `f`: none when absent, refused when it
 does not decode with StrictDecode (`T::from_strict_serialized`). -/

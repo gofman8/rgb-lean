@@ -49,10 +49,32 @@ def committed : Tx := payTx.withOpretCommitment c
 def tapTx : Tx := { inputs := [spend], outputs := [⟨1000, tapretScript "ikey" c⟩] }
 #guard (DbcProof.tapret { internalKey := "ikey" }).verify c tapTx == .ok ()
 #guard (DbcProof.tapret { internalKey := "other" }).verify c tapTx == .error .commitmentMismatch
-#guard (DbcProof.tapret { internalKey := "ikey" }).verify c committed == .error .impossibleMessage
+-- a tapret proof does not verify where the first output of either kind is an OP_RETURN one
+#guard (DbcProof.tapret { internalKey := "ikey" }).verify c committed
+  == .error (.methodMismatch .opretFirst)
 -- a partner that is itself a tapret leaf is refused
 #guard (DbcProof.tapret { internalKey := "ikey", partner := some (.rightLeaf (.tapret c 1)) }).verify c tapTx
   == .error .impossibleMessage
+
+-- the output rule: a proof verifies only when the first OP_RETURN or taproot output is of the
+-- kind of its method, so a transaction with both kinds cannot host two commitments
+def ikeyProof : DbcProof := .tapret { internalKey := "ikey" }
+def txWith (outs : List TxOut) : Tx := { inputs := [], outputs := outs }
+def otherOut : TxOut := ⟨0, .p2wpkh "other"⟩
+def opretOut : TxOut := ⟨0, .opReturn none⟩
+def p2trOut : TxOut := ⟨0, .p2tr (tapTweak "ikey" none)⟩
+/-- `tx` with its first taproot output committing to `c` through key `ikey` (`convolve_commit`). -/
+def withTapret (tx : Tx) : Tx :=
+  match tx.outputs.findIdx? (·.script.isTaproot) with
+  | some i => { tx with outputs := tx.outputs.set i ⟨0, tapretScript "ikey" c⟩ }
+  | none => tx
+#guard [DbcProof.opret, ikeyProof].all (·.verify c (txWith [otherOut]) == .error .noDbcOutput)
+#guard [true, false].all fun opretFirst =>
+  let tx := txWith (otherOut :: if opretFirst then [opretOut, p2trOut] else [p2trOut, opretOut])
+  let opretRes := DbcProof.opret.verify c (tx.withOpretCommitment c)
+  let tapretRes := ikeyProof.verify c (withTapret tx)
+  if opretFirst then opretRes == .ok () && tapretRes == .error (.methodMismatch .opretFirst)
+  else opretRes == .error (.methodMismatch .tapretFirst) && tapretRes == .ok ()
 
 /-- The partner is on its side of the commitment leaf with nonce `n`. -/
 def inOrder (p : TapretNodePartner) (n : UInt8) : Bool :=

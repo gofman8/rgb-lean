@@ -157,6 +157,10 @@ def remapped : WitnessBundle :=
 -- the witness needs an output to carry the commitment
 def noDbc : WitnessBundle := { wb1 with tx := mkTx [utxoA] [⟨9000, .p2wpkh "issuer"⟩] }
 #guard validateT [noDbc] == .error (.invalidConsignment (.noDbcOutput noDbc.tx.txid))
+-- the seals come before the output rule: a witness spending no seal fails on the seal
+def noDbcNoSpend : WitnessBundle := { wb1 with tx := mkTx [utxoB] [⟨9000, .p2wpkh "issuer"⟩] }
+#guard validateT [noDbcNoSpend] == .error (.invalidConsignment
+  (.sealsInvalid wb1.bundle.bundleId noDbcNoSpend.tx.txid (.witnessNotClosingSeal utxoA)))
 -- the anchor's MPC proof must place the bundle at the contract's position
 def badMpc : WitnessBundle := { wb1 with anchor.mpcProof.pos := wb1.anchor.mpcProof.pos + 1 }
 #guard match validateT [badMpc] with
@@ -166,11 +170,11 @@ def badMpc : WitnessBundle := { wb1 with anchor.mpcProof.pos := wb1.anchor.mpcPr
 def tapretAnchor : WitnessBundle := { wb1 with anchor.dbcProof := .tapret default }
 #guard validateT [tapretAnchor]
   == .error (.invalidConsignment (.invalidProofType wb1.tx.txid .tapretFirst))
--- behind a taproot output the opret commitment still verifies, but that output comes first
+-- behind a taproot output the opret proof does not verify: that output comes first
 def behindTaproot : WitnessBundle :=
   { wb1 with tx.outputs := ⟨330, .p2tr (Digest.of "key" ["k"])⟩ :: wb1.tx.outputs }
 #guard (wb1.anchor.mpcProof.convolve cid wb1.bundle.bundleId).toOption.map
-    (DbcProof.opret.verify · behindTaproot.tx) == some (.ok ())
+    (DbcProof.opret.verify · behindTaproot.tx) == some (.error (.methodMismatch .tapretFirst))
 #guard validateT [behindTaproot]
     ((chain.resolver .bitcoinRegtest).withConsignmentTxes [behindTaproot.tx])
   == .error (.invalidConsignment (.invalidProofType behindTaproot.tx.txid .opretFirst))

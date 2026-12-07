@@ -515,6 +515,23 @@ def noEntropy : FasciaFile :=
   | .error (.rgbInspection d) => d.startsWith s!"witness {psbtTx.txid} doesn't commit to "
   | _ => false
 
+/-- The PSBT transaction with a P2TR output inserted at `i`, and its fascia. -/
+def withP2trAt (i : Nat) : Tx × FasciaFile :=
+  let o : TxOut := ⟨1000, .p2tr (Digest.of "key" ["receiver"])⟩
+  let tx := { psbtTx with outputs := psbtTx.outputs.take i ++ o :: psbtTx.outputs.drop i }
+  (tx, .file 2000 (some { niaFascia with sealWitness.tx := tx }) false)
+def inspectWithP2trAt (i : Nat) :=
+  inspectFascia (.ok (withP2trAt i).1) "op.fascia" (withP2trAt i).2 (some 5) 4096 4 .regtest
+-- after the OP_RETURN output (last, so that no seal moves) a P2TR one leaves the commitment
+#guard (inspectWithP2trAt psbtTx.outputs.length) matches .ok _
+-- before it the P2TR output is the one consensus takes the commitment from: the opret proof
+-- does not verify
+#guard psbtTx.outputs.head?.map (·.script.isOpReturn) == some true
+#guard inspectWithP2trAt 0 == .error (.rgbInspection
+  (s!"witness {(withP2trAt 0).1.txid} doesn't commit to " ++
+    s!"{niaFascia.sealWitness.mpcBlock.commitment}: first taproot or OP_RETURN output of the " ++
+    "transaction can only host a tapret1st commitment, which doesn't match the method of the proof."))
+
 -- type numbers in inspection errors: global state, metadata and transition types in hex
 def ctxG : String := s!"genesis of contract {niaCid}"
 def noNominal : Genesis := { niaGenesis with globals := niaGenesis.globals.erase gsNominal }

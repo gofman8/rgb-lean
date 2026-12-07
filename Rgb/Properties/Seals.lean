@@ -1,6 +1,7 @@
 import Rgb.Consensus.Bundle
 import Rgb.Consensus.Occurrences
 import Rgb.Consensus.Validation
+import Rgb.Properties.Commitments
 
 /-!
 # Seals, ids, occurrences and schema rules: expected behaviour
@@ -48,24 +49,17 @@ theorem validateSealClosing_ok (cid : ContractId) (bid : BundleId) (tx : Tx) (an
   | error e => simp [hc] at h; contradiction
   | ok c =>
     simp only [hc, bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
-    split at h
-    · contradiction
-    · next i m hd =>
-      split at h
-      · contradiction
-      · next hm =>
-        cases hf : (seals.mergeSort fun a b => compare a b != .gt).find? (!tx.spends ·) with
-        | some o => simp [hf] at h
-        | none =>
-          simp only [hf] at h
-          refine ⟨fun o ho => ?_, ⟨i, ?_⟩, c, rfl, ?_⟩
-          · have := List.find?_eq_none.mp hf o (List.mem_mergeSort.mpr ho)
-            simpa using this
-          · simp at hm
-            rw [hd, hm]
-          · split at h
-            · contradiction
-            · assumption
+    cases hf : (seals.mergeSort fun a b => compare a b != .gt).find? (!tx.spends ·) with
+    | some o => simp [hf] at h
+    | none =>
+      simp only [hf] at h
+      cases hv : anchor.dbcProof.verify c tx with
+      | error e => cases e <;> simp [hv] at h <;> contradiction
+      | ok u =>
+        cases u
+        refine ⟨fun o ho => ?_, DbcProof.verify_ok_output _ _ _ hv, c, rfl, hv⟩
+        have := List.find?_eq_none.mp hf o (List.mem_mergeSort.mpr ho)
+        simpa using this
 
 /-- A bind that succeeds has a first step that succeeds. -/
 private theorem bind_eq_ok {ε α β : Type} {x : Except ε α} {f : α → Except ε β} {b : β}

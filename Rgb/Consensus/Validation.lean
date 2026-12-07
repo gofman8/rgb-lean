@@ -353,20 +353,21 @@ def validateState (rules : SchemaRules) (contractId : ContractId) (op : Operatio
   -- evolve the contract state
   return (claims, { st with globals := st.globals ++ op.globalEntries witness })
 
-/-- The witness closes every input seal and commits to the bundle (`validate_seal_closing`). -/
+/-- The witness closes every input seal and commits to the bundle (`validate_seal_closing`):
+the MPC proof, the seals the witness spends, then the DBC proof, whose output rule failures are
+reported on their own (`noDbcOutput`, `invalidProofType` with the proof's method). -/
 def validateSealClosing (contractId : ContractId) (bundleId : BundleId) (tx : Tx) (anchor : Anchor)
     (seals : List Outpoint) : Except Failure Unit := do
   let txid := tx.txid
   let commitment ← match anchor.mpcProof.convolve contractId bundleId with
     | .error e => throw (.mpcInvalid bundleId txid e)
     | .ok c => pure c
-  match dbcOutput? tx with
-  | none => throw (.noDbcOutput txid)
-  | some (_, m) => if anchor.dbcProof.method != m then throw (.invalidProofType txid anchor.dbcProof.method)
   -- the first seal, in outpoint order, that the witness does not spend
   if let some o := (seals.mergeSort fun a b => compare a b != .gt).find? (!tx.spends ·) then
     throw (.sealsInvalid bundleId txid (.witnessNotClosingSeal o))
   match anchor.dbcProof.verify commitment tx with
+  | .error .noDbcOutput => throw (.noDbcOutput txid)
+  | .error (.methodMismatch _) => throw (.invalidProofType txid anchor.dbcProof.method)
   | .error e => throw (.sealsInvalid bundleId txid (.dbc e))
   | .ok () => pure ()
 

@@ -4,9 +4,10 @@ A Lean 4 model of the RGB protocol and of the [rgb-lib] wallet library: what
 RGB can do, the rules it enforces, the bounds of every value and the expected
 behaviour of each operation, written as executable Lean.
 
-The model follows rgb-lib `0.3.0-beta.7` and the RGB crates it uses
-(`rgb-consensus`, `rgb-ops`, `rgb-schemas`, `rgb-invoicing`, `rgb-psbt-utils`,
-all `0.11.2-rc.2`).
+The model follows rgb-lib master `d0c3a56` (version `0.3.0-beta.7`) and the RGB
+crates it uses, all `0.11.2-rc.2`: `rgb-ops`, `rgb-schemas`, `rgb-invoicing`,
+`rgb-psbt-utils`, and `rgb-consensus` as rgb-lib patches it, at
+rgb-protocol/rgb-consensus rev `09c49d2`.
 
 It does not prove that RGB is secure. It assumes the cryptography works and
 states what the protocol and the library do:
@@ -60,7 +61,7 @@ sealed with (`Lib.ProxyCrypto`, `Lib.Backup`); secrecy is assumed, not modelled.
 | Operations | `Consensus.Ids`, `Consensus.Operation`, `Consensus.Bundle` | genesis, transitions, assignments, global state, metadata, operation ids, transition bundles |
 | Schemas | `Consensus.Schema`, `Consensus.Occurrences`, `Schemas.Numbers`, `Schemas.Standard` | schema structure, occurrences; NIA, CFA, UDA, IFA, BFA and PFA with their AluVM scripts written out instruction by instruction |
 | VM | `Consensus.Vm` | an interpreter of the RGB opcodes (`svs`, `sas`, `sps`, `ldg`, `ldc`, `ldm`, `vts`, `plc`, ...) and the AluVM base instructions the scripts use; error codes from `a8[0]`; the jump counter that bounds a run; bridge lock claims |
-| Commitments | `Commit.Mpc`, `Commit.Dbc` | multi-protocol commitment trees, proofs and the merkle blocks witnesses keep; opret and tapret commitments; anchors; SPV proofs |
+| Commitments | `Commit.Mpc`, `Commit.Dbc` | multi-protocol commitment trees, proofs and the merkle blocks witnesses keep; opret and tapret commitments, each in the first `OP_RETURN` or taproot output when that output is of its kind; anchors; SPV proofs |
 | Validation | `Consensus.Validation`, `Consensus.Resolver` | both validation phases with every failure and warning (those that never arise are marked); witness resolvers |
 | Standard types | `Stl.Types`, `Stl.Value` | ticker, name, details, precision, terms, token data, EVM and bridge types, with their bounds, strict-encoded sizes and the errors of building them from text; what the strict-types check of consensus accepts and what rgb-lib's StrictDecode reads (ASCII control characters too) |
 | Containers and stash | `Ops.State`, `Ops.Consignment`, `Ops.Psbt`, `Ops.Witness`, `Ops.Stock` | consignments, fascia; RGB data in a PSBT (transitions, consumer maps, opret host) and its commit; the stash: import, acceptance with merge-revealed copies, composition with retrieved SPV proofs, visibility, reorg (in)validation |
@@ -109,10 +110,11 @@ that the model does not check (see Model simplifications).
 - `Operations`: operation ids, concealment, bundles, ordering inside a bundle,
   type numbers as text, signatures.
 - `Commitments`: MPC trees for five contracts and their merkle blocks, opret and
-  tapret (partners on either side), SPV proofs.
+  tapret (partners on either side), the output a proof's method must find first, SPV
+  proofs.
 - `Validation`: an NIA contract and transfer; refusals by its script, schema, contract,
-  operation id, inputs, seals and commitments, consignment type, chain network and
-  resolver; a witness-output seal closed by a later witness; a transition without
+  operation id, inputs, seals and commitments (the seals before the output rule),
+  consignment type, chain network and resolver; a witness-output seal closed by a later witness; a transition without
   inputs given twice; unknown claims; safe height and SPV proofs; strict values the
   strict-types check refuses or StrictDecode reads.
 - `Schemas`: IFA inflation, burn and link; UDA fractions; BFA mints and their
@@ -194,8 +196,8 @@ that the model does not check (see Model simplifications).
   resolver leaves unconfirmed, safe heights, reject-listed outputs from URL and
   EVM lists, BFA mints with a confirmed, pending or expired lock, inspection (a
   PSBT that does not parse, a fascia without its entropy, type numbers, linked
-  contracts, media digests, control characters in names and reject list URLs), SPV
-  proof filling.
+  contracts, media digests, control characters in names and reject list URLs, a
+  commitment behind a P2TR output, which consensus ignores), SPV proof filling.
 
 ## Theorems (`Rgb/Properties`, `Rgb/Lib/StateMachine`, `Rgb/Lib/ProxyCrypto`)
 
@@ -213,9 +215,10 @@ that the model does not check (see Model simplifications).
   statuses have no exit, `initiated` is never refreshed, a transfer that exists
   settles only by refresh from waiting for the broadcast or for confirmations,
   `fail_transfers` acts on exactly the fallible statuses;
-- the bundle id depends on the input map only; a passing opret verification puts
-  the commitment in the first `OP_RETURN` output, a passing tapret one in the
-  first taproot output (in seal closing, the first output of either kind);
+- the bundle id depends on the input map only; a passing DBC verification means the
+  first `OP_RETURN` or taproot output is of the proof's method; a passing opret one puts
+  the commitment in the first `OP_RETURN` output, a passing tapret one in the first
+  taproot output;
 - the two parties of a proxy transfer derive the same shared secret and keys,
   whichever side computes them;
 - fee-rate bounds, wallet creation rules, allocation predicates; the invoice of a

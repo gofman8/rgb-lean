@@ -5,7 +5,9 @@ import Rgb.Bitcoin.Merkle
 # Deterministic Bitcoin commitments, anchors and SPV proofs
 
 The witness transaction carries the MPC commitment in exactly one place: its
-first output that is `OP_RETURN` or taproot.
+first output that is `OP_RETURN` or taproot. A DBC proof verifies only when that
+output is of the kind of its method, so a transaction with outputs of both kinds
+cannot host two commitments.
 * **Opret**: the output script is `OP_RETURN <32-byte commitment>`.
 * **Tapret**: the taproot output key is the internal key tweaked with a script
   tree whose commitment leaf holds the commitment; the proof gives the internal
@@ -22,6 +24,8 @@ inductive DbcMethod where
   | opretFirst
   | tapretFirst
   deriving DecidableEq, Repr, Inhabited
+
+instance : ToString DbcMethod := ⟨fun | .opretFirst => "opret1st" | .tapretFirst => "tapret1st"⟩
 
 /-- Tapscript of a tap leaf, as far as tapret reads it. -/
 inductive TapScript where
@@ -107,6 +111,9 @@ def DbcProof.method : DbcProof → DbcMethod
 
 /-- DBC verification failures (`DbcError`). -/
 inductive DbcError where
+  | noDbcOutput
+  /-- The kind of the first `OP_RETURN` or taproot output, which is not the proof's. -/
+  | methodMismatch (m : DbcMethod)
   | noOpretOutput
   | invalidOpretScript
   | commitmentMismatch
@@ -115,6 +122,24 @@ inductive DbcError where
   | impossibleMessage
   | invalidProof
   deriving DecidableEq, Repr
+
+/-- How rgb-consensus displays a DBC verification failure. -/
+def DbcError.text : DbcError → String
+  | .noDbcOutput => "transaction has no taproot or OP_RETURN output."
+  | .methodMismatch m => "first taproot or OP_RETURN output of the transaction can only host a " ++
+      s!"{m} commitment, which doesn't match the method of the proof."
+  | .noOpretOutput => "transaction doesn't contain OP_RETURN output."
+  | .invalidOpretScript =>
+    "first OP_RETURN output inside the transaction already contains some data."
+  | .commitmentMismatch => "commitment doesn't match the message."
+  | .unrestorableProof => "the proof is invalid and the commitment can't be verified since the " ++
+      "original container can't be restored from it."
+  | .proofMismatch => "the proof does not match to the proof generated for the same message " ++
+      "during the verification."
+  | .impossibleMessage => "the message is invalid since a valid commitment to it can't be created."
+  | .invalidProof => "the proof is invalid and the commitment can't be verified."
+
+instance : ToString DbcError := ⟨DbcError.text⟩
 
 /-- Output key a tapret proof yields for `commitment` (`convolve_commit`). -/
 def TapretProof.outputKey (p : TapretProof) (commitment : Digest) : Except DbcError Digest :=
@@ -126,8 +151,22 @@ def TapretProof.outputKey (p : TapretProof) (commitment : Digest) : Except DbcEr
     else if !n.ordered leaf then .error .impossibleMessage
     else .ok (tapTweak p.internalKey (some (tapBranch leaf n.nodeHash)))
 
-/-- Verify a DBC proof against the witness transaction (`DbcProof::verify`). -/
-def DbcProof.verify (proof : DbcProof) (commitment : Digest) (tx : Tx) : Except DbcError Unit :=
+/-- Index of the output that carries the commitment: the first `OP_RETURN` or
+taproot output, with its method. -/
+def dbcOutput? (tx : Tx) : Option (Nat × DbcMethod) :=
+  (tx.outputs.zipIdx.find? fun (o, _) => o.script.isOpReturn || o.script.isTaproot).map
+    fun (o, i) => (i, if o.script.isOpReturn then .opretFirst else .tapretFirst)
+
+/-- The first `OP_RETURN` or taproot output is of the method's kind (`Method::verify_output`). -/
+def DbcMethod.verifyOutput (m : DbcMethod) (tx : Tx) : Except DbcError Unit :=
+  match dbcOutput? tx with
+  | none => .error .noDbcOutput
+  | some (_, k) => if k != m then .error (.methodMismatch k) else .ok ()
+
+/-- Verify a DBC proof against the witness transaction (`DbcProof::verify`): the output rule,
+then the commitment in the first output of the method's kind. -/
+def DbcProof.verify (proof : DbcProof) (commitment : Digest) (tx : Tx) : Except DbcError Unit := do
+  proof.method.verifyOutput tx
   match proof with
   | .opret =>
     match tx.outputs.find? (·.script.isOpReturn) with
@@ -141,12 +180,6 @@ def DbcProof.verify (proof : DbcProof) (commitment : Digest) (tx : Tx) : Except 
     | some o => do
       let q ← p.outputKey commitment
       if o.script == .p2tr q then .ok () else .error .commitmentMismatch
-
-/-- Index of the output that carries the commitment: the first `OP_RETURN` or
-taproot output, with its method. -/
-def dbcOutput? (tx : Tx) : Option (Nat × DbcMethod) :=
-  (tx.outputs.zipIdx.find? fun (o, _) => o.script.isOpReturn || o.script.isTaproot).map
-    fun (o, i) => (i, if o.script.isOpReturn then .opretFirst else .tapretFirst)
 
 /-- Anchor of a bundle: MPC proof plus DBC proof (`Anchor<DbcProof>`). -/
 structure Anchor where
