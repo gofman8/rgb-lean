@@ -67,6 +67,7 @@ sealed with (`Lib.ProxyCrypto`, `Lib.Backup`); secrecy is assumed, not modelled.
 | Schemas | `Consensus.Schema`, `Consensus.Occurrences`, `Schemas.Numbers`, `Schemas.Standard`, `Schemas.Wrappers` | schema structure, occurrences; NIA, CFA, UDA, IFA, BFA and PFA with their AluVM scripts written out instruction by instruction; the rgb-schemas wrappers reading a contract's data (spec, terms, supplies, burns and their reasons, maximum supply, allocations, inflation allowances, mint rights, token data, links) |
 | VM | `Consensus.Alu`, `Consensus.Vm` | AluVM as rgb-consensus builds it: integer, byte and string registers, `Number` layouts and their stores, the control flow, put, move, compare, arithmetic, bitwise, byte string and digest instructions with their sizes, complexity, `st0` and panics; the RGB opcodes (`svs`, `sas`, `sps`, `ldg`, `ldc`, `ldm`, `vts`, `plc`, ...); routines and calls between a schema's libraries; error codes from `a8[0]`; the jump counter and call stack that bound a run; bridge lock claims |
 | Commitments | `Commit.Mpc`, `Commit.Dbc` | multi-protocol commitment trees, proofs and the merkle blocks witnesses keep (cross-sections of concealed subtrees and revealed leaves: concealment down to chosen contracts, merges, proofs and known messages); opret and tapret commitments, each in the first `OP_RETURN` or taproot output when that output is of its kind; anchors; SPV proofs, refused through a node that is a transaction |
+| Container files | `Consensus.SchemaDef`, `Ops.Container` | files with the `RGB` prefix and the magic bytes of schema definitions, contracts, transfers and validated consignments, the universal loader; the ASCII armor with its headers, checksum and base85 data, and every parse error; schema definitions with their type libraries, verified, imported into the stash and exported; legacy V0 consignments and their conversion |
 | Builders | `Ops.Builder` | contract and transition builders: state named by its schema field, the strict-types check of global and metadata values, the state kind of each owned type, full inputs, values and types refused, assignments sorted by seal, the genesis validated on issue, the panics of a name or type the schema lacks |
 | Validation | `Consensus.Validation`, `Consensus.Resolver` | both validation phases with every failure and warning (those that never arise are marked); phase 1 bundle by bundle (`Validator` start, next bundle, finish) and phase 2 witness by witness (tasks, a resolver checked once, resolutions recorded as safe or unsafe); witness resolvers |
 | Standard types | `Stl.Types`, `Stl.Value` | ticker, name, details, precision, terms, token data, EVM and bridge types, with their bounds, strict-encoded sizes and the errors of building them from text; what the strict-types check of consensus accepts and what rgb-lib's StrictDecode reads (ASCII control characters too) |
@@ -108,6 +109,7 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
 | coinbase maturity | 100 confirmations before a spend; until then out of the settled and spendable balances and of BDK's coin selection | `Bitcoin.Chain`, `Lib.Wallet` |
 | fee estimation target | 1 to 1 008 blocks | `Lib.Contracts` |
 | imported contract | at most 16 MiB | `Lib.Constants` |
+| type libraries of a schema definition | at most 255 | `Consensus.SchemaDef` (stated) |
 | reject list at a URL | at most 7 900 000 bytes, lines not counted | `Lib.RejectList` |
 | sender proxy retention grace a receiver accepts | at least one day | `Lib.Constants` |
 | EVM reject list read | pages of 1 000 entries, at most 100 000 entries | `Lib.Evm`, `Lib.RejectList` |
@@ -155,6 +157,9 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
 - `ContractData`: a contract's data read from the stashes of a transfer (allocations with their
   witnesses, globals and allocations by name, type and filter) and its history from the
   receiver's and the issuer's point of view; the IFA, NIA and BFA wrappers.
+- `Container`: the NIA schema definition verified, each verification error, imported and
+  exported; files of each container and every load error; armor read back and every parse
+  error, the crate's malformed texts; V0 consignments converted with and without a resolver.
 - `Wallet`, `Transfer`, `Operations2`: two rgb-lib wallets: setup, issuance,
   blind and witness receives, sends, donations, out-of-band exchange, refresh,
   settlement, balances, inflate, burn, link, their begin and end and their
@@ -326,6 +331,11 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
   transition data past 16 MiB is not pinned by a scenario. A commit draws no entropy: the
   caller passes the one it takes (`fresh`). A minimum MPC depth over 31, on which
   rgb-psbt-utils panics, returns `CommitError.panic`.
+- Files and armor hold the data they decode to (`StrictData`) or bytes that decode as no
+  container, and decoding errors carry no detail; armor ids are the model's id texts and the
+  checksum its 64-bit hash of the data in 64 hex digits. Type libraries list the semantic types
+  they define and their dependencies: references between types are not modelled, and the schema
+  check knows the standard types only.
 - A builder call that panics (a name or type number the schema lacks, a transition completed
   without inputs) returns `BuilderFailure.panic` with the panic message.
 - A consignment is composed from the requested operations in the order given, where

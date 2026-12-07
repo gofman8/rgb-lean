@@ -1,5 +1,6 @@
 import Rgb.Ops.Witness
 import Rgb.Ops.State
+import Rgb.Consensus.SchemaDef
 
 /-!
 # The stash (`Stock`)
@@ -66,6 +67,8 @@ inductive SealWitnessMergeError where
 /-- Stash errors (`StockError`, with the input errors of composition and fascia). -/
 inductive StockError where
   | schemaNotImported (s : SchemaId)
+  /-- A schema definition does not verify (`DataError::SchemaDef`). -/
+  | schemaDef (s : SchemaId) (e : SchemaRules.SchemaDefError)
   | inconsistency (i : Inconsistency)
   /-- The best witness of a needed bundle is archived; a consignment whose bundle
   has no valid witness is stale. -/
@@ -126,6 +129,8 @@ structure Stock where
   secretOpouts : List (ContractId × SecretSeal × Opout) := []
   allocs : List AllocRow := []
   globals : List GlobalRow := []
+  /-- The type libraries each imported schema definition brought. -/
+  typeLibs : List (SchemaId × List TypeLib) := []
   deriving Repr, Inhabited
 
 namespace Stock

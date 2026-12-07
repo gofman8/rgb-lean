@@ -213,6 +213,12 @@ inductive SchemaDefError where
   | scriptAbsent (lib : String)
   | scriptExtraneous (lib : String)
   | schema (f : Failure)
+  /-- A type library keyed by another id than its own (from `SchemaDefinition.verify`). -/
+  | typeLibIdMismatch (key actual : String)
+  | scriptIdMismatch (key actual : String)
+  | typeLibExtraneous (lib : String)
+  | incompleteTypeLibs (msg : String)
+  | typeAbsent (sem : SemId)
   deriving DecidableEq, Repr
 
 /-- Reach libraries from a stack of ids, the top first, pushing the libraries each one calls

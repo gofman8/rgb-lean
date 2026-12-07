@@ -44,6 +44,9 @@ import Rgb.Schemas.Wrappers
 import Rgb.Examples.ContractData
 import Rgb.Ops.Builder
 import Rgb.Examples.Builder
+import Rgb.Consensus.SchemaDef
+import Rgb.Ops.Container
+import Rgb.Examples.Container
 import Rgb.Lib.SchemaMap
 import Rgb.Lib.Db
 import Rgb.Lib.Wallet
