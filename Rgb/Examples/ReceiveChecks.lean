@@ -7,13 +7,15 @@ import Rgb.Examples.Contracts
 A receiver accepts an assignment of the type its invoice requests, unless the invoice requests
 any, with an amount the receive amount policy accepts. A donation is accepted whatever it pays,
 as refusing it would not stop it. The checks apply out of band, through a proxy and to each
-transfer to a reusable invoice; a policy other than `whatever` needs a non-zero amount.
+transfer to a reusable invoice; a policy other than `whatever` needs a non-zero amount. A payment
+another transfer received is left out: a repeat payer's history carries its earlier payment, and
+a copy of a received transfer is refused when discovered.
 -/
 
 namespace Rgb.Examples.ReceiveChecksScenario
 
 open Rgb Rgb.Lib Rgb.Examples.WalletScenario Rgb.Examples.TransferScenario
-open Rgb.Examples.ProxyTransferScenario
+open Rgb.Lib.ProxyCrypto Rgb.Examples.ProxyTransferScenario
 
 /-! ## The type and amount a receiver accepts -/
 
@@ -179,5 +181,52 @@ def blindAsk (a : Assignment) (p : ReceiveAmountPolicy) (quota : Nat := 1)
 #guard (blindAsk .any .exact 0).map (·.2.2) == .error (.invalidQuota "must be at least 1")
 #guard (blindAsk .any .exact 6).map (·.2.2) == .error .noReceiveAmount
 #guard (blindAsk .any .exact (online := none)).map (·.2.2) == .error .noReceiveAmount
+
+/-! ## A repeat payer and a copy of a received transfer -/
+
+/-- Alice's asset with a single allocation, so a second send spends the change of the first. -/
+def oneIssued : Wallet × DbAsset :=
+  (alice5.issueAssetNia world2.now "ONE" "One" 0 [1000]).toOption.get!
+def rR : Wallet × World × ReceiveData := bobReceive bob1 wp 66 (quota := 2)
+/-- Alice's send of 66 of that asset to the reusable invoice, through the proxy. -/
+def payOne (w : Wallet) (world : World) : Wallet × World × List (String × Consignment) :=
+  let b := (w.sendBegin world aliceO [(oneIssued.2.id, [toProxy rR.2.2 66])] false 1 1 opExp
+    (some endpoint)).toOption.get!
+  aliceEnd b world
+/-- Bob then Alice refresh, a block is mined, both refresh again. -/
+def settle (bob alice : Wallet) (world : World) : Wallet × Wallet × World :=
+  let b1 := refreshed bob world bobO
+  let a1 := refreshed alice b1.2.1 aliceO
+  let b2 := refreshed b1.1 (mined a1.2.1) bobO
+  let a2 := refreshed a1.1 b2.2.1 aliceO
+  (b2.1, a2.1, a2.2.1)
+def p1 : Wallet × World × List (String × Consignment) := payOne oneIssued.1 rR.2.1
+def s1 : Wallet × Wallet × World := settle rR.1 p1.1 p1.2.1
+def p2 : Wallet × World × List (String × Consignment) := payOne s1.2.1 s1.2.2
+-- the second send carries the first payment, to the same seal, in its history
+#guard ((Beneficiary.parse rR.2.2.recipientId).toOption.map fun (_, b) =>
+    (Wallet.findPayments (p2.2.2.headD default).2 b).length) == some 2
+def s2 : Wallet × Wallet × World := settle s1.1 p2.1 p2.2.1
+-- the received one is left out: both transfers settle, each credited once
+#guard creditsOf s2.1 == .ok [(.settled, [.fungible 66]), (.settled, [.fungible 66])] &&
+  s2.1.assetBalance oneIssued.2.id == .ok ⟨132, 132, 132⟩
+
+/-- `w` with Trudy's copy of Alice's first transfer to the reusable invoice `rq`. -/
+def copiedTo (w : World) : World :=
+  let key := (deriveShared trudy rq.2.2.publicKey).symKey
+  let p := Proxy.ConsignmentPost.make trudy iidQ endpoint (Payload.consignment copyQ).hash false
+    (Blob.encrypt (.consignment copyQ) key) w.now
+  withServer w ((proxyOf w).consignmentPost p).toOption.get!
+/-- Bob after receiving Alice's first transfer, then the world with Trudy's copy. -/
+def bobQ1 : Refreshed := refreshed rq.1 q1e.2.1 bobO
+def lateCopy : World := copiedTo bobQ1.2.1
+-- the copy takes the invoice's other slot
+#guard (proxyOf lateCopy).invoiceCheck [iidQ] == [(iidQ, .full)]
+def bobLate : Refreshed := refreshed bobQ1.1 lateCopy bobO
+-- discovery refuses it, as its payment is received: no transfer, deleted on the proxy, the slot
+-- free again
+#guard (bobLate.1.db.transfers.filter (·.invoiceIdx.isSome)).length == 1 &&
+  ((proxyOf bobLate.2.1).transferList iidQ).map (·.length) == .ok 1 &&
+  (proxyOf bobLate.2.1).invoiceCheck [iidQ] == [(iidQ, .available)]
 
 end Rgb.Examples.ReceiveChecksScenario

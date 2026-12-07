@@ -171,6 +171,24 @@ def findPayments (c : Consignment) (b : Beneficiary) (blinding : Option UInt64 :
           bs.revealed?.any fun g => g.txptr == .witnessTx && g.vout.toNat == v
         if r.isEmpty then none else some (tx.txid, v, r)
 
+/-- `new_payments`: the payments to `tr` (`findPayments`) that no incoming transfer to its
+recipient id other than `except` and not failed received (same transaction, same vout for a
+witness receive), and whether any was left out as received. A repeat payer to a reusable blind
+invoice carries its earlier payment, to the same seal, in the consignment's history. -/
+def newPayments (w : Wallet) (c : Consignment) (b : Beneficiary) (blinding : Option UInt64)
+    (tr : DbTransfer) (except : Option Nat) :
+    List (Txid × Nat × List (Opout × AllocatedState)) × Bool :=
+  let payments := findPayments c b blinding
+  let received (p : Txid × Nat × List (Opout × AllocatedState)) : Bool :=
+    w.db.transfers.any fun t => some t.idx != except && t.recipientId == tr.recipientId &&
+      (w.db.batchOfAssetTransfer? t.assetTransferIdx).any (fun x =>
+        x.incoming && x.status != .failed && x.txid == some p.1) &&
+      match t.recipientType with
+      | some (.witness v) => v == some p.2.1.toUInt32
+      | _ => true
+  let fresh := payments.filter (!received ·)
+  (fresh, fresh.length != payments.length)
+
 /-! ## Mints -/
 
 /-- `update_bfa_known_circulating_supply`: a supply read from the bridge replaces the known one. -/
@@ -567,18 +585,10 @@ def processReceived (w : Wallet) (b : DbBatchTransfer) (file : Payload) (mode : 
     match NoWallet.bridgeLocation c.genesis with
     | .ok (.evm b) => pure (some b)
     | .error e => throw (.internal s!"unexpected bridge location error: {e}")
-  let payments := findPayments c beneficiary blinding
+  -- the payments no other transfer received: an output is credited to a single transfer
+  let (payments, _) := w.newPayments c beneficiary blinding tr (some tr.idx)
   if payments.length != 1 then return ← refuse false
   let (txid, vout, receiving) := payments.headD default
-  -- already received with the same transaction, at the same output for a witness receive
-  let paidVout := match tr.recipientType with
-    | some (.witness _) => some vout.toUInt32
-    | _ => none
-  let dup := w.db.transfers.any fun t => t.idx != tr.idx && t.recipientId == some rid &&
-    (w.db.batchOfAssetTransfer? t.assetTransferIdx).any (fun b =>
-      b.incoming && b.status != .failed && b.txid == some txid) &&
-    (match t.recipientType with | some (.witness v) => v == paidVout | _ => true)
-  if dup then return ← refuse false
   if receiving.length != 1 then return ← refuse false
   let payingOpid := payingMintOpid schema c txid receiving
   -- the type the invoice requests, unless any, and an amount the policy accepts: a mint's is
@@ -1067,7 +1077,8 @@ def addInvoiceTransfer (w : Wallet) (first : DbTransfer) (firstBatch : DbBatchTr
 
 /-- `check_discovered_transfer`: a transfer found for a reusable invoice is kept only if its
 consignment decrypts, matches its hash, is of a supported schema and of the invoice's asset, and
-pays the invoice at a single destination with the derived blinding (it is not validated). -/
+pays the invoice at a single destination not received yet (`newPayments`; a copy of a received
+transfer is refused) with the derived blinding (it is not validated). -/
 def checkDiscovered (w : Wallet) (first : DbTransfer) (inv : DbInvoice) (url tid : String)
     (res : Proxy.ConsignmentGetResult) (recipient : SecretKey) :
     Option (ProxyReceiveData × Payload) := do
@@ -1084,7 +1095,7 @@ def checkDiscovered (w : Wallet) (first : DbTransfer) (inv : DbInvoice) (url tid
   guard (inv.assetId.all (· == toString c.contractId))
   let blinding ← ProxyClient.sealBlinding recipient res.senderPk
   let (_, beneficiary) ← (Beneficiary.parse (first.recipientId.getD "")).toOption
-  guard ((findPayments c beneficiary (some blinding)).length == 1)
+  guard ((w.newPayments c beneficiary (some blinding) first none).1.length == 1)
   return (d, file)
 
 /-- `discover_invoice_transfers`: each live reusable invoice (of the asset, if given) asks its

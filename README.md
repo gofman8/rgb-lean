@@ -179,7 +179,9 @@ that the model does not check (see Model simplifications).
 - `RejectList`: reject-list decisions; lines trimmed of Unicode white space.
 - `ReceiveChecks`: the requested assignment type and the receive amount policy a
   receiver checks, out of band and through a proxy; donations accepted whatever
-  they pay; each transfer to a reusable invoice checked; a policy needing an amount.
+  they pay; each transfer to a reusable invoice checked; a policy needing an amount;
+  a repeat payer to a reusable blind invoice, whose history carries its earlier
+  payment; a copy of a received transfer refused on discovery.
 - `RejectListWallet`: a burn, an inflation and a send leaving out rejected inputs
   and selecting again, or failing when the rest does not cover them; lists that
   cannot be read; a receiver refusing a transfer whose history the list rejects
