@@ -1,5 +1,6 @@
 import Rgb.Lib.Vanilla
 import Rgb.Lib.Assets
+import Rgb.Ops.Builder
 
 /-!
 # Issuance
@@ -8,8 +9,9 @@ import Rgb.Lib.Assets
 genesis assigns state to the wallet's own UTXOs. Issuance is offline. Inputs are
 checked in rgb-lib's order; every allocation goes to a different UTXO (asset
 state to a UTXO with a free slot, inflation/link/mint rights to an empty one).
-The contract is validated, imported into the stash, and recorded as a settled
-incoming transfer of kind `issuance`; the issuer returns the asset object of its schema.
+The genesis is made by rgb-ops' contract builder, which sorts each type's
+assignments by seal and validates it; the contract is imported into the stash, and recorded as a
+settled incoming transfer of kind `issuance`; the issuer returns the asset object of its schema.
 -/
 
 namespace Rgb.Lib
@@ -116,14 +118,45 @@ def checkLinkedFromId (w : Wallet) (linkedFrom : Option String) (skipContractChe
   if !l.startsWith assetIdPrefix then throw (.invalidContractId l)
   if !skipContractChecks then w.checkLinkedFrom l
 
-/-- Validate the genesis, import it, save the asset (`add_asset_to_db`) and record the issuance
-as a settled transfer. -/
-def finalizeIssuance (w : Wallet) (now : Nat) (schema : AssetSchema) (g : Genesis)
+/-- A step of rgb-lib's contract builder, which rgb-lib expects to succeed: a failure is the
+`internal` error of the `expect` message. -/
+def expectBuilt {α : Type} (b : Built α) (msg : String) : Result α :=
+  b.mapError fun _ => .internal msg
+
+/-- A call of rgb-lib's contract builder, with the message rgb-lib expects it with. -/
+structure BuilderStep where
+  call : ContractBuilder → Built ContractBuilder
+  msg : String
+
+namespace BuilderStep
+/-- `add_global_state`. -/
+def global (name : String) (v : StrictValue) (msg : String) : BuilderStep :=
+  ⟨fun c => c.addGlobalState name v, msg⟩
+/-- `add_fungible_state`. -/
+def fungible (name : String) (s : BuilderSeal GenesisSeal) (v : UInt64) : BuilderStep :=
+  ⟨fun c => c.addFungibleState name s v, "invalid global state data"⟩
+/-- `add_data`. -/
+def data (name : String) (s : BuilderSeal GenesisSeal) (v : StrictValue) : BuilderStep :=
+  ⟨fun c => c.addData name s v, "invalid global state data"⟩
+/-- `add_rights`. -/
+def rights (name : String) (s : BuilderSeal GenesisSeal) (msg : String) : BuilderStep :=
+  ⟨fun c => c.addRights name s, msg⟩
+end BuilderStep
+
+/-- The genesis rgb-ops' contract builder issues (`ContractBuilder::with`, `issue_contract`)
+after rgb-lib's calls in its order: global states and allocations by name; the builder sorts
+each owned type's assignments by seal and validates the genesis ("issuance should succeed"). -/
+def issueGenesis (w : Wallet) (schema : AssetSchema) (now : Nat) (steps : List BuilderStep) :
+    Result Genesis := do
+  let mut c := ContractBuilder.of {} schema.rules w.chainNet
+  for st in steps do
+    c ← expectBuilt (st.call c) st.msg
+  return (← expectBuilt (c.issueContractRaw now) "issuance should succeed").consignment.genesis
+
+/-- Import the genesis, save the asset (`add_asset_to_db`) and record the issuance as a settled
+transfer. -/
+def finalizeIssuance (w : Wallet) (now : Nat) (g : Genesis)
     (allocs : List (DbTxo × Assignment)) (data : AssetData) : Result (Wallet × DbAsset) := do
-  let c : Consignment := { transfer := false, genesis := g }
-  match c.validate false schema.rules .dumb { chainNet := w.chainNet } with
-  | .error e => throw (.internal s!"invalid issuance: {reprStr e}")
-  | .ok _ => pure ()
   let (asset, db) := w.db.addAsset data
   let (bi, db) := db.fresh
   let (ati, db) := db.fresh
@@ -146,9 +179,6 @@ def finalizeIssuance (w : Wallet) (now : Nat) (schema : AssetSchema) (g : Genesi
 def issueSeal (now : Nat) (i : Nat) (t : DbTxo) : BuilderSeal GenesisSeal :=
   .revealed ⟨t.outpoint.txid, t.outpoint.vout, (now * 1000 + i).toUInt64⟩
 
-def baseGenesis (w : Wallet) (schema : Schema) (now : Nat) : Genesis :=
-  { schemaId := schema.schemaId, timestamp := now, chainNet := w.chainNet }
-
 def terms : ContractTerms := ⟨⟨""⟩, none⟩
 
 /-- `issue_asset_nia(ticker, name, precision, amounts)`. -/
@@ -162,13 +192,13 @@ def issueAssetNia (w : Wallet) (now : Nat) (ticker name : String) (precision : N
   let spec : AssetSpec := ⟨⟨ticker⟩, ⟨name⟩, none, p⟩
   addGlobal (.assetSpec spec) "invalid spec"
   let utxos ← w.pickIssueUtxos (amounts.map fun _ => false) now
-  let g := { w.baseGenesis Schemas.nia now with
-    globals := OrdMap.ofList
-      [ (Schemas.gsNominal, [⟨.assetSpec spec⟩]), (Schemas.gsTerms, [⟨.contractTerms terms⟩])
-      , (Schemas.gsIssuedSupply, [⟨.amount total.toUInt64⟩]) ]
-    assignments := OrdMap.ofList [(Schemas.osAsset, .fungible
-      ((utxos.zip amounts).zipIdx.map fun ((t, a), i) => (issueSeal now i t, ⟨a.toUInt64⟩)))] }
-  let (w, a) ← w.finalizeIssuance now .nia g (utxos.zip (amounts.map (.fungible ·.toUInt64)))
+  let g ← w.issueGenesis .nia now
+    ([ .global "spec" (.assetSpec spec) "invalid spec"
+     , .global "terms" (.contractTerms terms) "invalid terms"
+     , .global "issuedSupply" (.amount total.toUInt64) "invalid issuedSupply" ] ++
+     (utxos.zip amounts).zipIdx.map fun ((t, a), i) =>
+       .fungible "assetOwner" (issueSeal now i t) a.toUInt64)
+  let (w, a) ← w.finalizeIssuance now g (utxos.zip (amounts.map (.fungible ·.toUInt64)))
     ⟨{ idx := 0, id := toString g.contractId, schema := .nia, addedAt := now, name
        ticker := some ticker, details := none, precision, initialSupply := total
        timestamp := now },
@@ -192,15 +222,16 @@ def issueAssetCfa (w : Wallet) (now : Nat) (name : String) (details : Option Str
     if let some d := details then checkDetails d
     let utxos ← w.pickIssueUtxos (amounts.map fun _ => false) now
     let terms : ContractTerms := ⟨⟨""⟩, file.map (·.1)⟩
-    let g := { w.baseGenesis Schemas.cfa now with
-      globals := OrdMap.ofList
-        ([ (Schemas.gsName, [⟨.name ⟨name⟩⟩]), (Schemas.gsPrecision, [⟨.precision p⟩])
-         , (Schemas.gsTerms, [⟨.contractTerms terms⟩])
-         , (Schemas.gsIssuedSupply, [⟨.amount total.toUInt64⟩]) ] ++
-         (details.map fun d => (Schemas.gsDetails, [⟨.details ⟨d⟩⟩])).toList)
-      assignments := OrdMap.ofList [(Schemas.osAsset, .fungible
-        ((utxos.zip amounts).zipIdx.map fun ((t, a), i) => (issueSeal now i t, ⟨a.toUInt64⟩)))] }
-    let (w, a) ← w.finalizeIssuance now .cfa g (utxos.zip (amounts.map (.fungible ·.toUInt64)))
+    let g ← w.issueGenesis .cfa now
+      ([ .global "name" (.name ⟨name⟩) "invalid name"
+       , .global "precision" (.precision p) "invalid precision"
+       , .global "terms" (.contractTerms terms) "invalid terms"
+       , .global "issuedSupply" (.amount total.toUInt64) "invalid issuedSupply" ] ++
+       (details.map fun d =>
+         BuilderStep.global "details" (.details ⟨d⟩) "invalid details").toList ++
+       (utxos.zip amounts).zipIdx.map fun ((t, a), i) =>
+         .fungible "assetOwner" (issueSeal now i t) a.toUInt64)
+    let (w, a) ← w.finalizeIssuance now g (utxos.zip (amounts.map (.fungible ·.toUInt64)))
       ⟨{ idx := 0, id := toString g.contractId, schema := .cfa, addedAt := now, name
          ticker := none, details, precision, initialSupply := total, timestamp := now },
        file.map (·.2), none⟩
@@ -231,14 +262,13 @@ def issueAssetUda (w : Wallet) (now : Nat) (ticker name : String) (details : Opt
     addGlobal (.assetSpec spec) "invalid spec"
     let td : TokenData :=
       { index := ⟨udaFixedIndex.toUInt32⟩, media := media.map (·.1), attachments }
-    let g := { w.baseGenesis Schemas.uda now with
-      globals := OrdMap.ofList
-        [ (Schemas.gsNominal, [⟨.assetSpec spec⟩]), (Schemas.gsTerms, [⟨.contractTerms terms⟩])
-        , (Schemas.gsTokens, [⟨.tokenData td⟩]) ]
-      assignments := OrdMap.ofList
-        [(Schemas.osAsset, .structured [(issueSeal now 0 t, ⟨.allocation td.index 1⟩)])] }
+    let g ← w.issueGenesis .uda now
+      [ .global "spec" (.assetSpec spec) "invalid spec"
+      , .global "terms" (.contractTerms terms) "invalid terms"
+      , .data "assetOwner" (issueSeal now 0 t) (.allocation td.index 1)
+      , .global "tokens" (.tokenData td) "invalid tokens" ]
     let tok := Token.ofTokenData w.mediaDir td
-    let (w, a) ← w.finalizeIssuance now .uda g [(t, .nonFungible)]
+    let (w, a) ← w.finalizeIssuance now g [(t, .nonFungible)]
       ⟨{ idx := 0, id := toString g.contractId, schema := .uda, addedAt := now, name
          ticker := some ticker, details, precision, initialSupply := 1, timestamp := now },
        none, some tok⟩
@@ -269,24 +299,24 @@ def issueAssetIfa (w : Wallet) (now : Nat) (ticker name : String) (precision : N
   let assetU := utxos.take amounts.length
   let inflU := (utxos.drop amounts.length).take inflationAmounts.length
   let linkU := utxos.drop (amounts.length + inflationAmounts.length)
-  let g := { w.baseGenesis Schemas.ifa now with
-    globals := OrdMap.ofList
-      ([ (Schemas.gsNominal, [⟨.assetSpec spec⟩]), (Schemas.gsTerms, [⟨.contractTerms terms⟩])
-       , (Schemas.gsIssuedSupply, [⟨.amount issued.toUInt64⟩])
-       , (Schemas.gsMaxSupply, [⟨.amount (issued + infl).toUInt64⟩]) ] ++
-       (rejectListUrl.map fun u => (Schemas.gsRejectListUrl, [⟨.rejectListUrl ⟨u⟩⟩])).toList ++
-       (linkedFrom.map fun l =>
-         (Schemas.gsLinkedFromContract, [⟨linkedContractValue l w.knownContracts⟩])).toList)
-    assignments := OrdMap.ofList
-      ((if amounts.isEmpty then [] else [(Schemas.osAsset, .fungible
-          ((assetU.zip amounts).zipIdx.map fun ((t, a), i) => (issueSeal now i t, ⟨a.toUInt64⟩)))]) ++
-       (if inflationAmounts.isEmpty then [] else [(Schemas.osInflation, .fungible
-          ((inflU.zip inflationAmounts).zipIdx.map fun ((t, a), i) => (issueSeal now (100 + i) t, ⟨a.toUInt64⟩)))]) ++
-       (if linkRight then [(Schemas.osLink, .declarative (linkU.zipIdx.map fun (t, i) => issueSeal now (200 + i) t))]
-        else [])) }
+  let g ← w.issueGenesis .ifa now
+    ([ .global "spec" (.assetSpec spec) "invalid spec"
+     , .global "terms" (.contractTerms terms) "invalid terms"
+     , .global "issuedSupply" (.amount issued.toUInt64) "invalid issuedSupply"
+     , .global "maxSupply" (.amount (issued + infl).toUInt64) "invalid maxSupply" ] ++
+     (rejectListUrl.map fun u =>
+       BuilderStep.global "rejectListUrl" (.rejectListUrl ⟨u⟩) "invalid rejectListUrl").toList ++
+     (assetU.zip amounts).zipIdx.map (fun ((t, a), i) =>
+       .fungible "assetOwner" (issueSeal now i t) a.toUInt64) ++
+     (inflU.zip inflationAmounts).zipIdx.map (fun ((t, a), i) =>
+       .fungible "inflationAllowance" (issueSeal now (100 + i) t) a.toUInt64) ++
+     linkU.zipIdx.map (fun (t, i) => .rights "linkRight" (issueSeal now (200 + i) t)
+       "invalid link right") ++
+     (linkedFrom.map fun l => BuilderStep.global "linkedFromContract"
+       (linkedContractValue l w.knownContracts) "invalid global state data").toList)
   let allocs := assetU.zip (amounts.map (.fungible ·.toUInt64)) ++
     inflU.zip (inflationAmounts.map (.inflationRight ·.toUInt64)) ++ linkU.map (·, .linkRight)
-  let (w, a) ← w.finalizeIssuance now .ifa g allocs
+  let (w, a) ← w.finalizeIssuance now g allocs
     ⟨{ idx := 0, id := toString g.contractId, schema := .ifa, addedAt := now, name
        ticker := some ticker, details := none, precision, initialSupply := issued
        maxSupply := some (issued + infl), knownCirculatingSupply := some issued, timestamp := now
@@ -317,19 +347,21 @@ def issueAssetBfa (w : Wallet) (now : Nat) (ticker name : String) (precision : N
   let mintU := utxos.take mintRights
   let linkU := utxos.drop mintRights
   let bridge : EvmContract := ⟨chainId.toUInt64, addr⟩
-  let g := { w.baseGenesis Schemas.bfa now with
-    globals := OrdMap.ofList
-      ([ (Schemas.gsTicker, [⟨.unicodeTicker ⟨ticker⟩⟩]), (Schemas.gsName, [⟨.name ⟨name⟩⟩])
-       , (Schemas.gsPrecision, [⟨.precision p⟩]), (Schemas.gsTerms, [⟨.contractTerms terms⟩])
-       , (Schemas.gsBridgeLocation, [⟨.bridgeLocation (.evm bridge)⟩]) ] ++
-       (rl.map fun a => (Schemas.gsRejectList, [⟨.rejectListLocation (.evm ⟨chainId.toUInt64, a⟩)⟩])).toList ++
-       (linkedFrom.map fun l =>
-         (Schemas.gsLinkedFromContract, [⟨linkedContractValue l w.knownContracts⟩])).toList)
-    assignments := OrdMap.ofList
-      ([(Schemas.osMint, .declarative (mintU.zipIdx.map fun (t, i) => issueSeal now i t))] ++
-       (if linkRight then [(Schemas.osLink, .declarative (linkU.zipIdx.map fun (t, i) => issueSeal now (200 + i) t))]
-        else [])) }
-  let (w, a) ← w.finalizeIssuance now .bfa g
+  let g ← w.issueGenesis .bfa now
+    ([ .global "ticker" (.unicodeTicker ⟨ticker⟩) "invalid ticker"
+     , .global "name" (.name ⟨name⟩) "invalid name"
+     , .global "precision" (.precision p) "invalid precision"
+     , .global "terms" (.contractTerms terms) "invalid terms"
+     , .global "bridgeLocation" (.bridgeLocation (.evm bridge)) "invalid bridgeLocation" ] ++
+     (rl.map fun a => BuilderStep.global "rejectList"
+       (.rejectListLocation (.evm ⟨chainId.toUInt64, a⟩)) "invalid rejectList").toList ++
+     mintU.zipIdx.map (fun (t, i) => .rights "mintRight" (issueSeal now i t)
+       "invalid global state data") ++
+     linkU.zipIdx.map (fun (t, i) => .rights "linkRight" (issueSeal now (200 + i) t)
+       "invalid link right") ++
+     (linkedFrom.map fun l => BuilderStep.global "linkedFromContract"
+       (linkedContractValue l w.knownContracts) "invalid global state data").toList)
+  let (w, a) ← w.finalizeIssuance now g
     (mintU.map (·, .mintRight) ++ linkU.map (·, .linkRight))
     ⟨{ idx := 0, id := toString g.contractId, schema := .bfa, addedAt := now, name
        ticker := some ticker, details := none, precision, initialSupply := 0, timestamp := now

@@ -120,6 +120,20 @@ def usdt : String := issued.2.assetId
 #guard alice4.transferStatuses usdt == [(alice4.db.batchTransfers.getLast!.idx, .settled, .issuance)]
 -- created settled, a path of the status machine
 #guard follows alice4.db.batchTransfers.getLast!.idx [alice3, alice4] [.settled]
+-- the contract builder lists the genesis assignments by seal: four amounts take the three empty
+-- UTXOs first, then the first UTXO, whose assignment comes first
+def fourAmounts : Wallet × AssetNIA :=
+  (alice4.issueAssetNia world1.now "FOUR" "Four" 0 [100, 200, 300, 400]).toOption.get!
+/-- The output index and amount of each asset assignment of a genesis, in order. -/
+def genesisVouts (g : Genesis) : List (UInt32 × UInt64) :=
+  match g.assignments.find? Schemas.osAsset with
+  | some (.fungible l) => l.map fun ((s : BuilderSeal GenesisSeal), (v : RevealedValue)) =>
+    match s with
+    | .revealed x => (x.vout, v.v)
+    | .concealed _ => (0, v.v)
+  | _ => []
+#guard (fourAmounts.1.stock.geneses.find? (toString ·.contractId == fourAmounts.2.assetId)).map
+  genesisVouts == some [(0, 400), (2, 100), (3, 200), (4, 300)]
 -- input checks, in rgb-lib's order
 #guard (alice3.issueAssetNia 1 "USDT" "Tether" 2 []).map (·.2.assetId) == .error .noIssuanceAmounts
 #guard (alice3.issueAssetNia 1 "USDT" "Tether" 2 [5, 0]).map (·.2.assetId)
