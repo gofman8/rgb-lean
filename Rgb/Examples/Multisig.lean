@@ -663,6 +663,11 @@ def payTo (i : Nat) : Rgb.Invoice.XChainNet Rgb.Invoice.Beneficiary :=
 -- a receive without transport endpoints is refused (no out-of-band exchange)
 #guard out g14 2 (receive true { req with transportEndpoints := [] })
   == .error .unsupportedTransportType
+-- a receive amount policy other than `whatever` needs an amount, after the endpoints check
+#guard [ReceiveAmountPolicy.exact, .atLeast].all fun p =>
+  out g14 2 (receive true { req with receiveAmountPolicy := p }) == .error .noReceiveAmount &&
+  out g14 2 (receive false { req with receiveAmountPolicy := p, transportEndpoints := [] })
+    == .error .unsupportedTransportType
 -- C's witness receive takes the next colored address from the hub (the begins took six); it
 -- is approved at once
 #guard recvC.address == some "colored/6" && recvC.batchTransferIdx == 3

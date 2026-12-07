@@ -313,6 +313,7 @@ structure ReceiveMetadata where
   secretSeal : Option String := none
   /-- Operation seed (hex); legacy operation data lacks it. -/
   seed : Option String
+  receiveAmountPolicy : ReceiveAmountPolicy := .whatever
   deriving DecidableEq, Repr, Inhabited
 
 /-- Content of a hub file (symbolic). -/
@@ -1340,16 +1341,20 @@ structure ReceiveRequest where
   seed : String
   /-- UTXO a blind receive blinds (rgb-lib picks a free one). -/
   utxo : String := ""
+  receiveAmountPolicy : ReceiveAmountPolicy := .whatever
   deriving DecidableEq, Repr, Inhabited
 
-/-- `blind_receive` and `witness_receive`: no out-of-band exchange; a witness receive takes
-its colored address from the hub, then the endpoints are read (`TransportEndpoint::new`; the
-other endpoint checks of a receive are not modelled here). The invoice pays the address or the
-concealed seal of the UTXO on the wallet's network; its data is posted and approved at once. -/
+/-- `blind_receive` and `witness_receive`: no out-of-band exchange; a receive amount policy
+other than `whatever` needs an amount, which the model's receives do not ask for; a witness
+receive takes its colored address from the hub, then the endpoints are read
+(`TransportEndpoint::new`; the other endpoint checks of a receive are not modelled here). The
+invoice pays the address or the concealed seal of the UTXO on the wallet's network; its data,
+with the policy, is posted and approved at once. -/
 def receive (witness : Bool) (r : ReceiveRequest) (now : Nat) : WalletM ReceiveData := do
   checkOnline
   checkIsCosigner
   if r.transportEndpoints.isEmpty then throw .unsupportedTransportType
+  if r.receiveAmountPolicy != .whatever then throw .noReceiveAmount
   let (inner, address) ← if witness then do
       let i ← newAddressIdx .external 1
       pure (Rgb.Invoice.Beneficiary.witnessVout (coloredVout i) none, some (addressAt .external i))
@@ -1362,7 +1367,8 @@ def receive (witness : Bool) (r : ReceiveRequest) (now : Nat) : WalletM ReceiveD
   let m : ReceiveMetadata :=
     { invoice, minConfirmations := r.minConfirmations
       expirationTimestamp := r.expirationTimestamp
-      secretSeal := if witness then none else some r.utxo, seed := some r.seed }
+      secretSeal := if witness then none else some r.utxo, seed := some r.seed
+      receiveAmountPolicy := r.receiveAmountPolicy }
   let t : OperationType := if witness then .witnessReceive else .blindReceive
   let idx ← hub fun h u => h.postOperation u t [(.operationData, .receive m)] (some r.seed)
   markOnHub idx

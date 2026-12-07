@@ -79,3 +79,4 @@ import Rgb.Lib.Mint
 import Rgb.Examples.Mint
 import Rgb.Examples.ReceiveInvoice
 import Rgb.Examples.RejectListWallet
+import Rgb.Examples.ReceiveChecks

@@ -381,6 +381,15 @@ def bobY : Refreshed := refreshed rcv4.1 m4.2.1 bobMO
 #guard reported bobY rcv4.2.2.batchTransferIdx == some ⟨some .failed, none⟩
 -- before it is checked: nothing to lock for it
 #guard bobY.1.getReceivedMint rcv4.2.2.recipientId == []
+/-- Bob's receive of 400 that accepts more, and Alice's mint of 500 to it. -/
+def rcv4A : Wallet × World × ReceiveData :=
+  (bobM.blindReceive wm0 none (.fungible 400) (wm0.now + 86400) [endpoint] (online := some bobMO)
+    (policy := .atLeast)).toOption.get!
+def bobYA : Refreshed :=
+  refreshed rcv4A.1 (mintBy aliceM rcv4A.2.1 (toMint rcv4A.2.2 500) 80).toOption.get!.2.1 bobMO
+-- a mint pays exactly the requested amount, whatever the policy: refused, nothing to lock
+#guard reported bobYA rcv4A.2.2.batchTransferIdx == some ⟨some .failed, none⟩ &&
+  bobYA.1.getReceivedMint rcv4A.2.2.recipientId == []
 -- a wallet that does not accept mints refuses one (a multisig wallet)
 #guard reported (refreshed { bobR1 with acceptsReceivedMints := false } wm2 bobMO)
     inv.batchTransferIdx == some ⟨some .failed, none⟩

@@ -151,6 +151,8 @@ inductive Error where
   | noMaxAllocationsPerUtxo
   | noMedia
   | noMintRights
+  /-- A receive amount policy other than `whatever` on an invoice with no non-zero amount. -/
+  | noReceiveAmount
   | noRejectListResolver
   | noSupportedSchemas
   | noValidTransportEndpoint

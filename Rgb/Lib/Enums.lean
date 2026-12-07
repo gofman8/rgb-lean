@@ -118,7 +118,32 @@ def isFungible : Assignment → Bool
   | fungible _ => true
   | _ => false
 
+/-- The amount of an assignment, if it has one (`amount`). -/
+def amount? : Assignment → Option Nat
+  | fungible n | inflationRight n => some n.toNat
+  | _ => none
+
+/-- The amount an invoice requests, if any: a zero amount means any amount (`requested_amount`). -/
+def requestedAmount? (a : Assignment) : Option Nat := a.amount?.filter (· > 0)
+
+/-- Whether two assignments are of the same type, whatever their amounts. -/
+def sameType : Assignment → Assignment → Bool
+  | fungible _, fungible _ | inflationRight _, inflationRight _ => true
+  | nonFungible, nonFungible | linkRight, linkRight | mintRight, mintRight | any, any => true
+  | _, _ => false
+
 end Assignment
+
+/-- How a receive checks the received amount against the one its invoice requests
+(`ReceiveAmountPolicy`); a mint is always checked as `exact`, a donation is not checked. -/
+inductive ReceiveAmountPolicy where
+  /-- Any received amount is accepted. -/
+  | whatever
+  /-- An amount other than the requested one is refused. -/
+  | exact
+  /-- An amount lower than the requested one is refused. -/
+  | atLeast
+  deriving DecidableEq, Repr, Inhabited
 
 /-- Assignments each schema supports (`supports_assignment`). -/
 def AssetSchema.supportsAssignment : AssetSchema → Assignment → Bool

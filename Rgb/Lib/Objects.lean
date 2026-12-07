@@ -176,6 +176,8 @@ structure TransferView where
   receiveUtxo : Option Outpoint
   changeUtxos : List Outpoint
   expirationTimestamp : Option Nat
+  /-- The receive amount policy of a receive; none for other transfers. -/
+  receiveAmountPolicy : Option ReceiveAmountPolicy := none
   deriving DecidableEq, Repr, Inhabited
 
 /-- A wallet UTXO (`Utxo`). -/

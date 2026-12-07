@@ -190,13 +190,15 @@ def payingMintOpid (schema : AssetSchema) (c : Consignment) (txid : Txid)
     kt.transition.transitionType == Schemas.tsMint && receiving.any (·.1.op == kt.opid)
   return kt.opid
 
-/-- `mint_pays_requested`: an invoice asking for an amount is paid exactly it; one asking for any
-amount, for anything or for nothing, any amount; one asking for a right, no mint. -/
-def mintPaysRequested (requested : Option Assignment) (received : Nat) : Bool :=
-  match requested with
-  | some (.fungible r) => r == 0 || r.toNat == received
-  | some .any | none => true
-  | some _ => false
+/-- `received_matches_requested`: the received assignment is of the requested type, with an
+amount the policy accepts; a request with no non-zero amount accepts any amount. -/
+def receivedMatchesRequested (requested : Assignment) (policy : ReceiveAmountPolicy)
+    (received : Assignment) : Bool :=
+  received.sameType requested &&
+  match requested.requestedAmount?, policy with
+  | none, _ | some _, .whatever => true
+  | some r, .exact => received.amount? == some r
+  | some r, .atLeast => received.amount?.any (· ≥ r)
 
 /-- The mint transition of a fascia's bundle of a contract. -/
 def mintOpid? (f : Fascia) (cid : ContractId) : Option OpId :=
@@ -517,10 +519,11 @@ def takenSlots (w : Wallet) (o : Outpoint) (assetId : String) (ti ati : Nat) : T
 /-- Accept or refuse a consignment received for an incoming batch
 (`process_received_consignment`); `file` is the received file, which must be a consignment.
 Through a proxy a witness payment must carry the derived blinding. A paying witness already on
-chain counts as a donation (the model's transactions carry no signatures). A mint paying the
+chain counts as a donation (the model's transactions carry no signatures). The received
+assignment must be of the type the invoice requests, unless any, with an amount the receive
+amount policy accepts: a mint is checked as `exact`, a donation is not checked. A mint paying the
 receiver is refused unless the wallet accepts mints, it came through a proxy, and the receiver
-gets the whole amount of its claim and the amount its invoice asks for; claims are then resolved
-(`resolveReceivedClaims`). After phase 2 the opouts paying the receiver pass the asset's reject
+gets the whole amount of its claim; claims are then resolved (`resolveReceivedClaims`). After phase 2 the opouts paying the receiver pass the asset's reject
 list, unless the consignment is a mint paying the receiver: its lock may have been made, so the
 mint completes whatever the wallet does. A rejected one is refused. -/
 def processReceived (w : Wallet) (b : DbBatchTransfer) (file : Payload) (mode : ReceiveMode) :
@@ -577,15 +580,24 @@ def processReceived (w : Wallet) (b : DbBatchTransfer) (file : Payload) (mode : 
     (match t.recipientType with | some (.witness v) => v == paidVout | _ => true)
   if dup then return ← refuse false
   if receiving.length != 1 then return ← refuse false
+  let payingOpid := payingMintOpid schema c txid receiving
+  -- the type the invoice requests, unless any, and an amount the policy accepts: a mint's is
+  -- checked as exact, as the lock matches the amount minted; a donation's is not checked
+  let policy : Option ReceiveAmountPolicy :=
+    if payingOpid.isSome then some .exact
+    else if (confirmationsOf world.chain txid).isSome then none
+    else some (tr.receiveAmountPolicy.getD .whatever)
+  if let (some p, some req) := (policy, tr.requestedAssignment.filter (· != .any)) then
+    if !(receiving.head?.any fun (o, st) => receivedMatchesRequested req p (assignmentOf o st)) then
+      return ← refuse false
   -- a mint paying the receiver is refused before it is checked, so that no lock is made for it
   let received := (receiving.map fun (o, st) => (assignmentOf o st).mainAmount).sum
   let mut payingClaim : Option Claim := none
-  if let some opid := payingMintOpid schema c txid receiving then
+  if let some opid := payingOpid then
     if !w.acceptsReceivedMints || mode == .outOfBand then return ← refuse false
     let claim := claims.find? (·.opid == opid)
     if claim.map (·.amount.toNat) != some received || receiving.any (·.1.op != opid) then
       return ← refuse false
-    if !mintPaysRequested tr.requestedAssignment received then return ← refuse false
     payingClaim := claim
   let outpoint : Outpoint := match tr.recipientType with
     | some (.blind o) => o
@@ -1039,6 +1051,7 @@ def addInvoiceTransfer (w : Wallet) (first : DbTransfer) (firstBatch : DbBatchTr
   let rid := first.recipientId.getD ""
   let tr : DbTransfer :=
     { idx := ti, assetTransferIdx := ati, requestedAssignment := first.requestedAssignment
+      receiveAmountPolicy := first.receiveAmountPolicy
       recipientId := first.recipientId, recipientType, invoiceString := first.invoiceString
       recipientPubkey := first.recipientPubkey, recipientEncryption := first.recipientEncryption
       invoiceIdx := first.invoiceIdx, proxyTransferId := some tid

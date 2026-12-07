@@ -95,12 +95,13 @@ in rgb-lib's order. With transport endpoints the invoice is reserved on its prox
 blind receive keeps their retention deadline, and a reusable invoice (`quota > 1`) gets an
 invoice row live until that deadline plus the clock skew margin. A witness receive may reuse an
 address the wallet revealed, unless an earlier witness receive on it used the out-of-band
-exchange. A receive failing after a proxy took the reservation leaves it there. -/
+exchange. The transfer keeps the receive amount policy, which needs a non-zero amount unless it is
+`whatever`. A receive failing after a proxy took the reservation leaves it there. -/
 def receiveStep (w : Wallet) (witness : Bool) (assetId : Option String)
     (assignment : Assignment) (expiration : Nat) (endpoints : List String := [])
     (minConfirmations : Nat := 1) (quota : Nat := 1) (online : Option Online := none)
-    (address : Option Script := none) (encryption : Option Encryption := none) :
-    Net (Wallet × ReceiveData) := do
+    (address : Option Script := none) (encryption : Option Encryption := none)
+    (policy : ReceiveAmountPolicy := .whatever) : Net (Wallet × ReceiveData) := do
   let now ← Net.now
   let encryption := encryption.getD .required
   let outOfBand := endpoints.isEmpty
@@ -112,6 +113,8 @@ def receiveStep (w : Wallet) (witness : Bool) (assetId : Option String)
   if address.isSome && outOfBand then
     throw (.unsupportedAddressReuse
       "a witness receive reusing an address requires transport endpoints")
+  -- a policy checking the received amount needs an amount to check it against
+  if policy != .whatever && assignment.requestedAmount?.isNone then throw .noReceiveAmount
   if !witness && quota > w.maxUtxoAllocations then
     throw (.invalidQuota s!"a blind invoice can receive at most {w.maxUtxoAllocations} transfers")
   match online with
@@ -194,7 +197,8 @@ def receiveStep (w : Wallet) (witness : Bool) (assetId : Option String)
     { idx := ti, assetTransferIdx := ati, requestedAssignment := some a
       recipientType := some recipientType, recipientId := some recipientId
       invoiceString := some invoice, recipientPubkey := some pk, recipientEncryption := encryption
-      invoiceIdx := invoiceDeadline.map fun _ => ii, receiveDir }
+      invoiceIdx := invoiceDeadline.map fun _ => ii, receiveDir
+      receiveAmountPolicy := some policy }
   let invoiceRow := invoiceDeadline.map fun d =>
     ({ idx := ii, quota, assetId, deadline := d } : DbInvoice)
   -- the earlier receives keep their data in the directory named after the recipient id
@@ -221,27 +225,29 @@ error (the world it leaves, reservations included, is the step's). -/
 def receive (w : Wallet) (world : World) (witness : Bool) (assetId : Option String)
     (assignment : Assignment) (expiration : Nat) (endpoints : List String := [])
     (minConfirmations : Nat := 1) (quota : Nat := 1) (online : Option Online := none)
-    (address : Option Script := none) (encryption : Option Encryption := none) :
-    Result (Wallet × World × ReceiveData) :=
+    (address : Option Script := none) (encryption : Option Encryption := none)
+    (policy : ReceiveAmountPolicy := .whatever) : Result (Wallet × World × ReceiveData) :=
   match (w.receiveStep witness assetId assignment expiration endpoints minConfirmations quota
-      online address encryption).exec world with
+      online address encryption policy).exec world with
   | (.ok (w, d), world) => .ok (w, world, d)
   | (.error e, _) => .error e
 
 /-- `blind_receive`. -/
 def blindReceive (w : Wallet) (world : World) (assetId : Option String) (a : Assignment)
     (expiration : Nat) (endpoints : List String := []) (minConfirmations : Nat := 1)
-    (online : Option Online := none) (encryption : Option Encryption := none) (quota : Nat := 1) :
-    Result (Wallet × World × ReceiveData) :=
+    (online : Option Online := none) (encryption : Option Encryption := none) (quota : Nat := 1)
+    (policy : ReceiveAmountPolicy := .whatever) : Result (Wallet × World × ReceiveData) :=
   w.receive world false assetId a expiration endpoints minConfirmations quota online none encryption
+    policy
 
 /-- `witness_receive`. -/
 def witnessReceive (w : Wallet) (world : World) (assetId : Option String) (a : Assignment)
     (expiration : Nat) (endpoints : List String := []) (minConfirmations : Nat := 1)
     (online : Option Online := none) (encryption : Option Encryption := none) (quota : Nat := 1)
-    (address : Option Script := none) : Result (Wallet × World × ReceiveData) :=
+    (address : Option Script := none) (policy : ReceiveAmountPolicy := .whatever) :
+    Result (Wallet × World × ReceiveData) :=
   w.receive world true assetId a expiration endpoints minConfirmations quota online address
-    encryption
+    encryption policy
 
 end Wallet
 

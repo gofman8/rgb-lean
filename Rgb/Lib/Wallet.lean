@@ -497,7 +497,7 @@ def listTransfers (w : Wallet) (filter : AssetFilter) (scope : TransferScope := 
             | some (.witness (some v)) => b.txid.map (⟨·, v⟩)
             | _ => none
           changeUtxos := changeTxos.eraseDups.map (·.outpoint)
-          expirationTimestamp := b.expiration })
+          expirationTimestamp := b.expiration, receiveAmountPolicy := t.receiveAmountPolicy })
 
 /-- Status of every transfer of an asset, by batch index. -/
 def transferStatuses (w : Wallet) (assetId : String) : List (Nat × TransferStatus × TransferKind) :=

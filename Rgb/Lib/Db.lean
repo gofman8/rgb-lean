@@ -80,6 +80,8 @@ structure DbTransfer where
   invoiceIdx : Option Nat := none
   /-- Data directory of a receive sharing its recipient id with others (`receive_dir`). -/
   receiveDir : Option String := none
+  /-- The receive amount policy of a receive; none for other transfers. -/
+  receiveAmountPolicy : Option ReceiveAmountPolicy := none
   deriving DecidableEq, Repr, Inhabited
 
 /-- One allocation put on or taken off a TXO (`coloring`). -/
