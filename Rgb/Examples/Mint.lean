@@ -530,4 +530,59 @@ def danSecond (id : String) (a : Assignment) : Result (List (Nat × RefreshedTra
     == .ok [(danR2.2.batchTransferIdx, ⟨some .failed, none⟩)] &&
   danSecond everyUtxo.2.assetId (.fungible 5)
     == .ok [(danR2.2.batchTransferIdx, ⟨some .waitingConfirmations, none⟩)]
+
+/-! ## The media of a received mint -/
+
+/-- The media file of a BFA's terms, in Alice's media directory. -/
+def termsText : String := "bridge terms"
+def termsMedia : Media :=
+  ⟨alice5.mediaDir ++ "/" ++ sha256Hex termsText, sha256Hex termsText, "text/plain"⟩
+/-- A BFA with two mint rights whose terms carry that media, issued as `issue_asset_bfa` issues
+one (rgb-lib issues none with media). -/
+def mediaBfa : Wallet × String := Id.run do
+  let now := wm0.now
+  let bridge : EvmContract := ⟨1, bridgeAddress⟩
+  let terms : ContractTerms := ⟨⟨""⟩, some ⟨.ofText "text/plain", sha256 termsText⟩⟩
+  let r : Result (Wallet × String) := do
+    let p ← checkPrecision 0
+    let utxos ← alice5.pickIssueUtxos [true, true] now
+    let g ← alice5.issueGenesis .bfa now
+      ([ .global "ticker" (.unicodeTicker ⟨"MED"⟩) "invalid ticker"
+       , .global "name" (.name ⟨"Media"⟩) "invalid name"
+       , .global "precision" (.precision p) "invalid precision"
+       , .global "terms" (.contractTerms terms) "invalid terms"
+       , .global "bridgeLocation" (.bridgeLocation (.evm bridge)) "invalid bridgeLocation" ] ++
+       utxos.zipIdx.map fun (t, i) =>
+         .rights "mintRight" (Wallet.issueSeal now i t) "invalid rights")
+    let (w, a) ← alice5.finalizeIssuance now g (utxos.map (·, .mintRight))
+      ⟨{ idx := 0, id := toString g.contractId, schema := .bfa, addedAt := now, name := "Media"
+         ticker := some "MED", details := none, precision := 0, initialSupply := 0
+         timestamp := now, bridgeLocation := some (.evm bridge) }, some termsMedia, none⟩
+    return (w, a.id)
+  return r.toOption.get!
+/-- The world with the media file, Alice and Bob online with the bridge's chain. -/
+def wMed : World := { wm0 with fs := wm0.fs.write termsMedia.filePath (.file termsText) }
+def aliceMed : Wallet × Online × Result Unit := mediaBfa.1.goOnline wMed (evmChains := chains)
+def rcvMed : Wallet × World × ReceiveData := bobInvoice bobM wMed 500
+/-- Alice's mint of 500 to Bob: the proxy keeps its consignment and the media. -/
+def mintMed : Wallet × World × MintBeginResult :=
+  (aliceMed.1.mintBegin rcvMed.2.1 aliceMed.2.1 mediaBfa.2 (toMint rcvMed.2.2 500) 80 1 1
+    endpoint).toOption.get!
+#guard (proxyOf mintMed.2.1).transfers.toList.map (·.2.media.length) == [1]
+/-- Bob's first check of the mint. -/
+def bobMed : Refreshed := refreshed rcvMed.1 mintMed.2.1 bobMO
+-- it fetches the media of the asset it does not know: saved, the mint checked and waiting
+#guard reported bobMed rcvMed.2.2.batchTransferIdx == some ⟨none, none⟩ &&
+  bobMed.2.1.fs.get? (bob1.mediaDir ++ "/" ++ sha256Hex termsText) == some (.file termsText) &&
+  (bobMed.1.getReceivedMint rcvMed.2.2.recipientId).length == 1
+/-- The proxy without the media. -/
+def medDropped : World :=
+  let drop (s : Proxy.Server) : Proxy.Server :=
+    { s with transfers := OrdMap.ofList (s.transfers.toList.map fun (k, t) =>
+      (k, { t with media := [] })) }
+  { mintMed.2.1 with proxies := mintMed.2.1.proxies.map fun (u, s) => (u, drop s) }
+-- without it the mint is refused at its first check: the receive fails, nothing is saved
+#guard reported (refreshed rcvMed.1 medDropped bobMO) rcvMed.2.2.batchTransferIdx
+    == some ⟨some .failed, none⟩ &&
+  ((refreshed rcvMed.1 medDropped bobMO).1.getReceivedMint rcvMed.2.2.recipientId).isEmpty
 end Rgb.Examples.MintScenario

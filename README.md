@@ -250,7 +250,9 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
   mint at its end, by `fail_transfers` and at the receiver; mints a receiver
   refuses; mints to invoices asking for no amount; a checked mint whose inputs
   are spent elsewhere; mint rights moved by a send; a blind receive and a
-  received payment refusing a second mint right on a UTXO.
+  received payment refusing a second mint right on a UTXO; the media of a BFA's terms (built by
+  hand: rgb-lib issues none) fetched at a received mint's first check, the mint refused
+  without it.
 - `Lifecycle`: wallets created, closed and opened again: the directory lock against a second
   instance, a load or a restore; the manifest `load` reads back and the settings `new` refuses
   to change; manifests and directories `load` refuses; directories from before the manifest;
