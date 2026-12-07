@@ -24,10 +24,10 @@ open Rgb Rgb.Lib Rgb.Lib.Evm Rgb.Lib.ProxyCrypto Rgb.Examples.WalletScenario
 def rlUrl : String := "https://rl.test/rj"
 def rlUtxos : Wallet × World × Nat := (alice5.createUtxos world2 aliceO false).toOption.get!
 def rlW0 : World := { rlUtxos.2.1 with chain := rlUtxos.2.1.chain.mine }
-def rlIssued : Wallet × DbAsset :=
+def rlIssued : Wallet × AssetIFA :=
   (rlUtxos.1.issueAssetIfa rlW0.now "RJ" "Rejectable" 0 [30, 100] [50]
     (rejectListUrl := some rlUrl)).toOption.get!
-def rj : String := rlIssued.2.id
+def rj : String := rlIssued.2.assetId
 def aliceRl : Wallet := rlIssued.1
 /-- The opout holding a state in a wallet's stash. -/
 def opoutOf (w : Wallet) (st : AllocatedState) : Opout :=
@@ -75,10 +75,10 @@ def burn20 : Result (Wallet × PendingOp) := aliceRl.burnBegin (wr (toString o30
 
 def rkUrl : String := "https://rl.test/rk"
 /-- An asset of 60 and 40 with inflation rights of 60 and 40, its list at `rkUrl`. -/
-def rkIssued : Wallet × DbAsset :=
+def rkIssued : Wallet × AssetIFA :=
   (rlUtxos.1.issueAssetIfa rlW0.now "RK" "Kept" 0 [60, 40] [60, 40]
     (rejectListUrl := some rkUrl)).toOption.get!
-def rk : String := rkIssued.2.id
+def rk : String := rkIssued.2.assetId
 def aliceRk : Wallet := rkIssued.1
 /-- The opout holding an amount of assignment type `ty` in a wallet's stash. -/
 def amountOpout (w : Wallet) (ty : AssignmentType) (n : UInt64) : Opout :=
@@ -142,23 +142,23 @@ def validateBurn (b : World × Consignment) (body : String) : Result Unit :=
 
 def lkUrl : String := "https://rl.test/lk"
 /-- An asset with a link right, its list at `lkUrl`, and a contract issued linked from it. -/
-def lkIssued : Wallet × DbAsset :=
+def lkIssued : Wallet × AssetIFA :=
   (rlUtxos.1.issueAssetIfa rlW0.now "LK" "Linkable" 0 [10] [] (rejectListUrl := some lkUrl)
     (linkRight := true)).toOption.get!
-def lk : String := lkIssued.2.id
-def ltIssued : Wallet × DbAsset :=
+def lk : String := lkIssued.2.assetId
+def ltIssued : Wallet × AssetIFA :=
   (lkIssued.1.issueAssetIfa rlW0.now "LT" "Linked" 0 [5] [] (linkedFrom := some lk)).toOption.get!
 def oLink : Opout :=
   ((ltIssued.1.stock.allocs.find? (·.opout.ty == Schemas.osLink)).map (·.opout)).getD default
 /-- Alice links `lk` to the other contract with the list serving `body`. -/
 def linkWith (body : String) : Result (Wallet × World × OperationResult) :=
-  ltIssued.1.link (rlW0.withRejectList lkUrl body) aliceO lk ltIssued.2.id
+  ltIssued.1.link (rlW0.withRejectList lkUrl body) aliceO lk ltIssued.2.assetId
 
 -- the link right rejected: selected again, it is left out and nothing covers it
 #guard (linkWith (toString oLink)).map (·.2.2) == .error (.insufficientAssignments lk {})
 -- allowed by a later entry, it is spent and the asset records its link
 #guard (linkWith s!"{oLink}\n!{oLink}").map (fun r => (r.1.db.asset? lk).bind (·.linkedToContract))
-  == .ok (some ltIssued.2.id)
+  == .ok (some ltIssued.2.assetId)
 
 /-! ## Send -/
 
@@ -300,13 +300,13 @@ def ledgerRl (latest fin : Nat) (es : List RejectListRecord) (locks : List LockR
     accounts := [{ address := bridgeAddress, code := .bridge locks supply },
                  { address := rlAddress, code := .rejectList es }] }
 def wRl0 : World := withLedger wp (ledgerRl 50 45 [])
-def bfaRl : Wallet × DbAsset :=
+def bfaRl : Wallet × AssetBFA :=
   (alice5.issueAssetBfa wRl0.now "₿RJ" "Rejectable" 0 3 1 bridgeHex
     (rejectListAddress := some rlHex)).toOption.get!
 def onRl : Wallet × Online × Result Unit := bfaRl.1.goOnline wRl0 (evmChains := chains)
 def rcvRl : Wallet × World × ReceiveData := bobInvoice bobM wRl0 500
 def mRl : Wallet × World × Wallet.MintBeginResult :=
-  (onRl.1.mintBegin rcvRl.2.1 onRl.2.1 bfaRl.2.id (toMint rcvRl.2.2 500) 80 1 1 endpoint)
+  (onRl.1.mintBegin rcvRl.2.1 onRl.2.1 bfaRl.2.assetId (toMint rcvRl.2.2 500) 80 1 1 endpoint)
     |>.toOption.get!
 /-- The output of the mint paying Bob. -/
 def minted : Opout := ⟨mRl.2.2.opid, Schemas.osAsset, 0⟩
@@ -349,7 +349,7 @@ def rightsRl : List Opout :=
   (onRl.1.stock.allocs.filter (·.opout.ty == Schemas.osMint)).map (·.opout)
 /-- Alice's mint to Bob with the list contract holding `es`, finalized at block 45. -/
 def mintWith (es : List RejectListRecord) : Result (Wallet × World × Wallet.MintBeginResult) :=
-  onRl.1.mintBegin (withLedger rcvRl.2.1 (ledgerRl 50 45 es)) onRl.2.1 bfaRl.2.id
+  onRl.1.mintBegin (withLedger rcvRl.2.1 (ledgerRl 50 45 es)) onRl.2.1 bfaRl.2.assetId
     (toMint rcvRl.2.2 500) 80 1 1 endpoint
 /-- Alice's mint to Bob with the list contract rejecting `os`, not finalized yet. -/
 def mintRejecting (os : List Opout) : Result (Wallet × World × Wallet.MintBeginResult) :=
@@ -361,7 +361,7 @@ def right1 : Opout := rightsRl.headD default
 
 -- with every mint right rejected Alice cannot mint
 #guard (mintRejecting rightsRl).map (·.2.2.opid)
-  == .error (.insufficientAssignments bfaRl.2.id { mint := 3 })
+  == .error (.insufficientAssignments bfaRl.2.assetId { mint := 3 })
 -- the first two rejected, the mint spends the third and moves them, each to a UTXO of its own:
 -- the bitcoin change and a UTXO holding no mint right
 #guard (mintRejecting (rightsRl.take 2)).map (fun r =>
@@ -375,7 +375,8 @@ def right1 : Opout := rightsRl.headD default
 
 -- the list on a chain Alice has no RPC URL for: her send of a mint right fails
 #guard spentOf (bfaRl.1.sendBegin wRl0 aliceO
-    [(bfaRl.2.id, [{ recipientId := bobRl.2.recipientId, assignment := .mintRight }])] false 1 1
+    [(bfaRl.2.assetId, [{ recipientId := bobRl.2.recipientId, assignment := .mintRight }])] false
+    1 1
     (wRl0.now + 3600)) == .error (.noEvmRpcUrl 1)
 /-- Bob's invoice for any assignment on the proxy, his wallet with no RPC URL. -/
 def bobMr : Wallet × World × ReceiveData :=
@@ -386,7 +387,7 @@ def rightTo (d : ReceiveData) : Recipient :=
   { recipientId := d.recipientId, assignment := .mintRight, transportEndpoints := [endpoint]
     publicKey := some d.publicKey, expirationTimestamp := some d.expirationTimestamp }
 def mrBegun : Wallet × PendingOp :=
-  (onRl.1.sendBegin bobMr.2.1 onRl.2.1 [(bfaRl.2.id, [rightTo bobMr.2.2])] false 1 1
+  (onRl.1.sendBegin bobMr.2.1 onRl.2.1 [(bfaRl.2.assetId, [rightTo bobMr.2.2])] false 1 1
     (wRl0.now + 3600) (some endpoint)).toOption.get!
 def mrEnded : Wallet × World × List (String × Consignment) :=
   (mrBegun.1.sendEnd bobMr.2.1 onRl.2.1 mrBegun.2.txid).toOption.get!

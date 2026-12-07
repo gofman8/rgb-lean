@@ -188,12 +188,12 @@ def blindAsk (a : Assignment) (p : ReceiveAmountPolicy) (quota : Nat := 1)
 /-! ## A repeat payer and a copy of a received transfer -/
 
 /-- Alice's asset with a single allocation, so a second send spends the change of the first. -/
-def oneIssued : Wallet × DbAsset :=
+def oneIssued : Wallet × AssetNIA :=
   (alice5.issueAssetNia world2.now "ONE" "One" 0 [1000]).toOption.get!
 def rR : Wallet × World × ReceiveData := bobReceive bob1 wp 66 (quota := 2)
 /-- Alice's send of 66 of that asset to the reusable invoice, through the proxy. -/
 def payOne (w : Wallet) (world : World) : Wallet × World × List (String × Consignment) :=
-  let b := (w.sendBegin world aliceO [(oneIssued.2.id, [toProxy rR.2.2 66])] false 1 1 opExp
+  let b := (w.sendBegin world aliceO [(oneIssued.2.assetId, [toProxy rR.2.2 66])] false 1 1 opExp
     (some endpoint)).toOption.get!
   aliceEnd b world
 /-- Bob then Alice refresh, a block is mined, both refresh again. -/
@@ -212,7 +212,7 @@ def p2 : Wallet × World × List (String × Consignment) := payOne s1.2.1 s1.2.2
 def s2 : Wallet × Wallet × World := settle s1.1 p2.1 p2.2.1
 -- the received one is left out: both transfers settle, each credited once
 #guard creditsOf s2.1 == .ok [(.settled, [.fungible 66]), (.settled, [.fungible 66])] &&
-  s2.1.assetBalance oneIssued.2.id == .ok ⟨132, 132, 132⟩
+  s2.1.assetBalance oneIssued.2.assetId == .ok ⟨132, 132, 132⟩
 
 /-- `w` with Trudy's copy of Alice's first transfer to the reusable invoice `rq`. -/
 def copiedTo (w : World) : World :=
@@ -294,7 +294,9 @@ def begunBR : Wallet × PendingOp := (aliceBegin alice5 wBR [toProxy daveB.2.2 6
 def sentB : Wallet × World × List (String × Consignment) := aliceEnd begunBR wBR
 def daveBR : Refreshed := refreshed daveBS sentB.2.1 daveO
 -- a payment to it is refused before its asset is registered; the send fails
-#guard outcomes daveBR == [⟨some .failed, none⟩] && daveBR.1.listAssets == []
+#guard outcomes daveBR == [⟨some .failed, none⟩] &&
+  daveBR.1.listAssets ==
+    { nia := some [], uda := some [], cfa := some [], ifa := some [], bfa := some [] }
 #guard reported (refreshed sentB.1 daveBR.2.1 aliceO) (batchOf sentB.1 begunBR.2.txid)
   == some ⟨some .failed, none⟩
 

@@ -37,7 +37,8 @@ def exportPath : String := exportedTo.2
   == .error (.invalidFilePath exportPath)
 -- Bob imports it from that path: the asset is known, with no balance
 def bobImported : Wallet := (bob1.importContract exportedTo.1 exportPath).toOption.get!
-#guard (bobImported.listAssets).map (fun a => (a.assetId, a.balance)) == [(usdt, ⟨0, 0, 0⟩)]
+#guard (bobImported.listAssets).nia.map (·.map fun a => (a.assetId, a.balance))
+  == some [(usdt, ⟨0, 0, 0⟩)]
 #guard (bobImported.importContract exportedTo.1 exportPath) matches .error (.assetAlreadyKnown _)
 /-- The exported world with node `n` at path `p`. -/
 def withNode (p : String) (n : Backup.Node) : World :=
@@ -127,30 +128,30 @@ def wEst : World :=
 /-! ## An IFA asset imported or received -/
 
 /-- Alice's IFA asset: 100 issued, 50 more allowed, a reject list. -/
-def ifaIssued : Wallet × DbAsset :=
+def ifaIssued : Wallet × AssetIFA :=
   (alice5.issueAssetIfa world2.now "INF" "Inflatable" 0 [100] [50]
     (rejectListUrl := some "https://rl.test")).toOption.get!
-def ifaId : String := ifaIssued.2.id
+def ifaId : String := ifaIssued.2.assetId
 /-- The world with the asset's reject list served, empty. -/
 def worldRl : World := world2.withRejectList "https://rl.test" ""
 def inflatedIfa : Wallet × World × OperationResult :=
   (ifaIssued.1.inflate worldRl aliceO ifaId [30]).toOption.get!
 def wInf : World := { inflatedIfa.2.1 with chain := inflatedIfa.2.1.chain.mine }
 /-- Alice after the inflation of 30 settled, then issuing an asset linked from hers. -/
-def aliceInf : Wallet × DbAsset :=
+def aliceInf : Wallet × AssetIFA :=
   ((inflatedIfa.1.refresh wInf aliceO).toOption.get!.1.issueAssetIfa wInf.now "KID" "Child" 0 [5] []
     (linkedFrom := some ifaId)).toOption.get!
 /-- The genesis-only consignment of an asset of Alice's. -/
 def contractOf (id : String) : Consignment := (aliceInf.1.contractConsignment id).toOption.get!
 def bobIfa : Wallet :=
   ((bob1.importLoadedContract world2.now (contractOf ifaId)).toOption.get!.importLoadedContract
-    world2.now (contractOf aliceInf.2.id)).toOption.get!
+    world2.now (contractOf aliceInf.2.assetId)).toOption.get!
 -- imported, the asset shows its max supply, its initial supply as circulating, its reject list
-#guard ((bobIfa.listAssets [.ifa]).map fun a =>
-    (a.maxSupply, a.knownCirculatingSupply, a.rejectList))
-  == [(150, 100, some (.url ⟨"https://rl.test"⟩)), (5, 5, none)]
+#guard ((bobIfa.listAssets [.ifa]).ifa.map (·.map fun a =>
+    (a.maxSupply, a.knownCirculatingSupply, a.rejectList)))
+  == some [(150, 100, some (.url "https://rl.test")), (5, 5, none)]
 -- the linked one shows the contract it was issued linked from
-#guard (bobIfa.db.asset? aliceInf.2.id).bind (·.linkedFromContract) == some ifaId
+#guard (bobIfa.getAssetMetadata aliceInf.2.assetId).map (·.linkedFromContract) == .ok (some ifaId)
 /-- `w`'s receive of the 130 Alice holds, sent and handed over out of band: the receiver's wallet,
 the world, the receive and the sender's wallet. -/
 def got130 (w : Wallet) : Wallet × World × ReceiveData × Wallet :=

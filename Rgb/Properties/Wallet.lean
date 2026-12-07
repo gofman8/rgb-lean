@@ -264,4 +264,61 @@ theorem goOnline_same_indexer (w : Wallet) (world : World) (skip : Bool)
   repeat' split
   all_goals rfl
 
+/-! ## Asset listings, metadata and media rows -/
+
+/-- `list_assets` depends on its filter only through the schemas it asks for. -/
+theorem listAssets_eq_of_wants (w : Wallet) (f₁ f₂ : List AssetSchema) (now : Option Nat)
+    (h : ∀ s, Wallet.wantsSchema f₁ s = Wallet.wantsSchema f₂ s) :
+    w.listAssets f₁ now = w.listAssets f₂ now := by
+  simp only [Wallet.listAssets, h]
+
+/-- An empty filter lists every schema. -/
+theorem listAssets_nil (w : Wallet) (now : Option Nat) :
+    w.listAssets [] now = w.listAssets AssetSchema.all now :=
+  listAssets_eq_of_wants w [] AssetSchema.all now fun s => by cases s <;> rfl
+
+/-- The metadata of an asset the database does not know is refused as not found. -/
+theorem getAssetMetadata_unknown (w : Wallet) (id : String) (h : w.db.asset? id = none) :
+    w.getAssetMetadata id = .error (.assetNotFound id) := by
+  simp [Wallet.getAssetMetadata, Wallet.asset?, h, bind, Except.bind]
+
+/-- A known digest keeps its `media` row, and the database is unchanged. -/
+theorem getOrInsertMedia_known (d : Db) (x mime : String) (m : DbMedia)
+    (h : d.mediaByDigest? x = some m) : d.getOrInsertMedia x mime = (m.idx, d) := by
+  simp [Db.getOrInsertMedia, h]
+
+/-- `get_or_insert_media` takes no database-wide row index. -/
+theorem getOrInsertMedia_next (d : Db) (x mime : String) :
+    (d.getOrInsertMedia x mime).2.next = d.next := by
+  unfold Db.getOrInsertMedia; split <;> rfl
+
+/-- Nor does a token's media row. -/
+theorem saveTokenMedia_next (d : Db) (t : Nat) (m : Media) (k : Option Nat) :
+    (d.saveTokenMedia t m k).next = d.next := by
+  have h := getOrInsertMedia_next d m.digest m.mime
+  unfold Db.saveTokenMedia
+  generalize d.getOrInsertMedia m.digest m.mime = p at h ⊢
+  obtain ⟨i, d'⟩ := p
+  exact h
+
+/-- Nor does a token with its media rows. -/
+theorem saveToken_next (d : Db) (ai : Nat) (t : Token) : (d.saveToken ai t).next = d.next := by
+  have hl : ∀ (l : List (Nat × Media)) (d : Db) (ti : Nat),
+      (l.foldl (fun d (k, m) => d.saveTokenMedia ti m (some k)) d).next = d.next := by
+    intro l; induction l with
+    | nil => intro d ti; rfl
+    | cons x l ih => intro d ti; simp only [List.foldl]; rw [ih, saveTokenMedia_next]
+  unfold Db.saveToken
+  rw [hl]
+  cases t.media <;> simp [saveTokenMedia_next]
+
+/-- Saving an asset takes one database-wide row index: media and token rows number their own. -/
+theorem addAsset_next (d : Db) (a : AssetData) : (d.addAsset a).2.next = d.next + 1 := by
+  have hm : (d.saveTermsMedia a.media).2.next = d.next := by
+    cases a.media <;> simp [Db.saveTermsMedia, getOrInsertMedia_next]
+  unfold Db.addAsset
+  generalize d.saveTermsMedia a.media = p at hm ⊢
+  obtain ⟨mi, d'⟩ := p
+  cases a.token <;> simp_all [Db.fresh, saveToken_next]
+
 end Rgb.Lib

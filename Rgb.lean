@@ -54,6 +54,7 @@ import Rgb.Lib.Indexer
 import Rgb.Lib.Bdk
 import Rgb.Lib.Wallet
 import Rgb.Lib.Sync
+import Rgb.Lib.Assets
 import Rgb.Lib.Vanilla
 import Rgb.Lib.Issue
 import Rgb.Examples.Wallet
@@ -96,6 +97,7 @@ import Rgb.Examples.Mint
 import Rgb.Lib.Lifecycle
 import Rgb.Examples.Lifecycle
 import Rgb.Examples.ReceiveInvoice
+import Rgb.Examples.Assets
 import Rgb.Examples.RejectListWallet
 import Rgb.Examples.ReceiveChecks
 import Rgb.Examples.Indexer

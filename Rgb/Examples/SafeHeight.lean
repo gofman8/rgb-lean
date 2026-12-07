@@ -81,8 +81,8 @@ def bobDone : Wallet := (bobSafe.refresh wC4 bobO).toOption.get!.1
 /-! ## Listings -/
 
 -- Bob lists one NIA asset, with its balance
-#guard (bobDone.listAssets).map (fun a => (a.schema, a.balance)) == [(.nia, ⟨100, 100, 100⟩)]
-#guard (bobDone.listAssets [.uda]).isEmpty
+#guard (bobDone.listAssets).nia.map (·.map (·.balance)) == some [⟨100, 100, 100⟩]
+#guard (bobDone.listAssets).uda == some [] && (bobDone.listAssets [.nia]).uda == none
 -- Carol's transfers of the asset: received 300 (settled), sent 100 (waiting confirmations)
 #guard ((carolSettled.listTransfers (.id usdt)).map fun l => l.map (·.kind)) == .ok [.receiveBlind]
 #guard ((toBobEnd.1.listTransfers (.id usdt)).map fun l => l.map (fun t => (t.kind, t.status)))

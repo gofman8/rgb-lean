@@ -27,10 +27,7 @@ def importLoadedContract (w : Wallet) (now : Nat) (c : Consignment) : Result Wal
   match c.validate false schema.rules .dumb { chainNet := w.chainNet } with
   | .error e => throw (.consignmentValidationFailed (reprStr e))
   | .ok _ => pure ()
-  let (ai, db) := w.db.fresh
-  let row := assetRowOf schema c.genesis now
-  let stock ← (w.stock.consumeGenesis c.genesis).mapError fun e => .internal (reprStr e)
-  let w := { w with db := { db with assets := db.assets ++ [{ row with idx := ai }] }, stock }
+  let w ← w.saveNewAsset now schema c.genesis
   return w.updateBackupInfo now
 
 /-- `import_contract` of the file at `contractPath`: it must open as a regular file

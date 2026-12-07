@@ -68,28 +68,56 @@ structure Media where
   mime : String
   deriving DecidableEq, Repr, Inhabited
 
-/-- An asset as `list_assets` shows it; schema-specific fields are optional. -/
-structure AssetInfo where
-  assetId : String
-  schema : AssetSchema
-  ticker : Option String
-  name : String
-  details : Option String
-  precision : Nat
-  issuedSupply : Nat
-  /-- IFA: supply cap; others: the issued supply. -/
-  maxSupply : Nat
-  /-- IFA/BFA: last circulating supply the wallet learned. -/
-  knownCirculatingSupply : Nat
-  timestamp : Int
-  addedAt : Int
-  balance : Balance
-  media : Option Media := none
-  rejectList : Option RejectListLocation := none
-  bridgeLocation : Option BridgeLocation := none
-  linkedFromContract : Option String := none
-  linkedToContract : Option String := none
+/-- `Media::from_attachment`: the hex digest, the media type as text, the file `dir/<digest>`. -/
+def Media.ofAttachment (dir : String) (a : Attachment) : Media :=
+  let digest := Hex.ofBytes a.digest
+  ⟨dir ++ "/" ++ digest, digest, a.ty.text⟩
+
+/-- Media a token embeds, as rgb-lib shows it (`EmbeddedMedia`): its media type as text. -/
+structure EmbeddedMedia where
+  mime : String
+  data : Bytes
   deriving DecidableEq, Repr, Inhabited
+
+/-- A UDA token (`Token`); attachments by id, in id order (rgb-lib's `HashMap<u8, Media>`). -/
+structure Token where
+  index : Nat
+  ticker : Option String := none
+  name : Option String := none
+  details : Option String := none
+  embeddedMedia : Option Lib.EmbeddedMedia := none
+  media : Option Media := none
+  attachments : List (Nat × Media) := []
+  reserves : Option ProofOfReserves := none
+  deriving DecidableEq, Repr, Inhabited
+
+/-- A token as an asset listing shows it (`TokenLight`): whether it embeds media and proves
+reserves. -/
+structure TokenLight where
+  index : Nat
+  ticker : Option String := none
+  name : Option String := none
+  details : Option String := none
+  embeddedMedia : Bool := false
+  media : Option Media := none
+  attachments : List (Nat × Media) := []
+  reserves : Bool := false
+  deriving DecidableEq, Repr, Inhabited
+
+/-- `Token::from_token_data`: media and attachments as files of the media directory `dir`. -/
+def Token.ofTokenData (dir : String) (t : TokenData) : Token :=
+  { index := t.index.v.toNat, ticker := t.ticker.map (·.s), name := t.name.map (·.s)
+    details := t.details.map (·.s)
+    embeddedMedia := t.preview.map fun p => ⟨p.ty.text, p.data⟩
+    media := t.media.map (Media.ofAttachment dir)
+    attachments := t.attachments.map fun (k, a) => (k.toNat, Media.ofAttachment dir a)
+    reserves := t.reserves }
+
+/-- `From<Token> for TokenLight`. -/
+def TokenLight.ofToken (t : Token) : TokenLight :=
+  { index := t.index, ticker := t.ticker, name := t.name, details := t.details
+    embeddedMedia := t.embeddedMedia.isSome, media := t.media, attachments := t.attachments
+    reserves := t.reserves.isSome }
 
 /-- Assignments of one asset, summed: what an operation needs, or what its inputs hold
 (`AssignmentsCollection`). -/

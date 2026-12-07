@@ -340,10 +340,10 @@ def bobKnows : Wallet :=
 def rn : Wallet × World × ReceiveData :=
   (bobKnows.blindReceive wp (some usdt) (.fungible 10) exp [endpoint]
     (online := some bobO)).toOption.get!
-def euro : Wallet × DbAsset :=
+def euro : Wallet × AssetNIA :=
   (alice5.issueAssetNia world2.now "EUR" "Euro" 2 [500]).toOption.get!
 def begunN : Wallet × PendingOp :=
-  (euro.1.sendBegin rn.2.1 aliceO [(euro.2.id, [toProxy rn.2.2 10])] false 1 1 opExp
+  (euro.1.sendBegin rn.2.1 aliceO [(euro.2.assetId, [toProxy rn.2.2 10])] false 1 1 opExp
     (some endpoint)).toOption.get!
 def endedN : Wallet × World × List (String × Consignment) := aliceEnd begunN rn.2.1
 def bobN : Refreshed := refreshed rn.1 endedN.2.1 bobO
@@ -714,7 +714,7 @@ def rqU : Wallet × World × ReceiveData :=
   (bobKnows.blindReceive wp (some usdt) (.fungible 10) exp [endpoint] (online := some bobO)
     (quota := 2)).toOption.get!
 def eurQ : Wallet × PendingOp :=
-  (euro.1.sendBegin rqU.2.1 aliceO [(euro.2.id, [toProxy rqU.2.2 10])] false 1 1 opExp
+  (euro.1.sendBegin rqU.2.1 aliceO [(euro.2.assetId, [toProxy rqU.2.2 10])] false 1 1 opExp
     (some endpoint)).toOption.get!
 def eurQe : Wallet × World × List (String × Consignment) := aliceEnd eurQ rqU.2.1
 def bobEurQ : Refreshed := refreshed rqU.1 eurQe.2.1 bobO
@@ -1022,10 +1022,10 @@ def legacy (w : Wallet) (bi : Nat) : Wallet :=
 
 /-! ## An expired reusable invoice keeps no slot -/
 
-def infIssued : Wallet × DbAsset :=
+def infIssued : Wallet × AssetIFA :=
   (alice5.issueAssetIfa world2.now "INF" "Inflatable" 0 [100] []).toOption.get!
 def infQ : Wallet × PendingOp :=
-  (infIssued.1.sendBegin rq.2.1 aliceO [(infIssued.2.id, [toProxy rq.2.2 100])] false 1 1 opExp
+  (infIssued.1.sendBegin rq.2.1 aliceO [(infIssued.2.assetId, [toProxy rq.2.2 100])] false 1 1 opExp
     (some endpoint)).toOption.get!
 def infQe : Wallet × World × List (String × Consignment) := aliceEnd infQ rq.2.1
 def bobInfQ : Refreshed := refreshed rq.1 infQe.2.1 bobO
@@ -1033,7 +1033,7 @@ def bobInf : Refreshed :=
   refreshed bobInfQ.1 (mined (refreshed infQe.1 bobInfQ.2.1 aliceO).2.1) bobO
 /-- Bob's burn of the 100 he received, at time `t`. -/
 def burnAt (t : Nat) : Result Txid :=
-  (bobInf.1.burn (bobInf.2.1.setTime t) bobO infIssued.2.id 100).map (·.2.2.txid)
+  (bobInf.1.burn (bobInf.2.1.setTime t) bobO infIssued.2.assetId 100).map (·.2.2.txid)
 -- while the invoice is live its UTXO keeps a slot for a second transfer: the 100 stay
 #guard burnAt (exp + 86400 + 299) matches .error (.insufficientAssignments _ _)
 -- once its deadline passed the slot goes: the burn spends them

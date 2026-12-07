@@ -31,10 +31,6 @@ def notADatabase : String := "file is not a database"
 
 namespace Wallet
 
-/-- The wallet directory: the data directory, canonical, and the master fingerprint
-(`get_wallet_dir`). -/
-def walletDir (w : Wallet) : String := join (norm w.data.dataDir) w.fingerprint
-
 /-- What the database keeps of a wallet: all but the mnemonic and the online session. -/
 def stored (w : Wallet) : Wallet :=
   { w with keys := { w.keys with mnemonic := none }, onlineId := none, evmChains := [],
@@ -101,7 +97,7 @@ def newLocked (data : WalletData) (keys : SinglesigKeys) (dir : String) : Net Wa
   if data.maxAllocationsPerUtxo == 0 then throw .noMaxAllocationsPerUtxo
   onFs do
     FsM.io (·.createDirAll (join dir assetsDir))
-    FsM.io (·.createDirAll (join dir mediaDir))
+    FsM.io (·.createDirAll (join dir mediaDirName))
     FsM.io (·.touch (join dir logFile))
   let requested := Manifest.ofSettings data keys
   let manifestPath := join dir walletManifestFile
@@ -187,7 +183,7 @@ def MultisigKeys.newWallet (k : MultisigKeys) (data : WalletData) : Net String :
   let dir ← Lifecycle.onFs (Backup.lockWalletDir data.dataDir d.multisigDirName true)
   Lifecycle.onFs do
     FsM.io (·.createDirAll (join dir assetsDir))
-    FsM.io (·.createDirAll (join dir mediaDir))
+    FsM.io (·.createDirAll (join dir mediaDirName))
     FsM.io (·.touch (join dir logFile))
     FsM.io (·.createDirAll (join dir hubOpsDir))
   let _ ← Net.ofResult (k.checkNewWallet data)

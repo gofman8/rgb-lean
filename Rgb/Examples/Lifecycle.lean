@@ -388,9 +388,9 @@ def oA : Online := onA.2.1
 def createdA : Wallet × World × Nat :=
   (onA.1.createUtxos worldA oA false (feeRate := 1)).toOption.get!
 def worldA1 : World := { createdA.2.1 with chain := createdA.2.1.chain.mine }
-def issuedA : Wallet × DbAsset :=
+def issuedA : Wallet × AssetIFA :=
   (createdA.1.issueAssetIfa 1700000700 "INF" "Inflatable" 0 [100] [50]).toOption.get!
-def inf : String := issuedA.2.id
+def inf : String := issuedA.2.assetId
 -- an inflation, settled
 def inflatedA : Wallet × World × OperationResult :=
   (issuedA.1.inflate worldA1 oA inf [30]).toOption.get!
@@ -448,13 +448,15 @@ def colored (w : Wallet) : List Unspent :=
   (w.listUnspents).filter (·.utxo.colorable)
 #guard onRec.2.2 == .ok ()
 #guard (alice4.getBtcBalance world1 (some onl) false).map (·.2) == .ok onRec.1.btcBalance
-#guard onRec.1.listAssets.isEmpty && onRec.1.assetBalance usdt == .error (.assetNotFound usdt)
+#guard onRec.1.listAssets ==
+  { nia := some [], uda := some [], cfa := some [], ifa := some [], bfa := some [] }
+#guard onRec.1.assetBalance usdt == .error (.assetNotFound usdt)
 #guard (colored onRec.1).map (·.utxo.outpoint) == (colored alice4).map (·.utxo.outpoint)
 #guard (colored onRec.1).all (·.rgbAllocations.isEmpty)
 #guard (colored alice4).any (!·.rgbAllocations.isEmpty)
 -- the recovered UTXOs are free: an asset issued lands on them
 #guard (onRec.1.issueAssetNia 1700000900 "REC" "Recovered" 0 [5]).map
-  (fun (w, a) => (colored w).any (·.rgbAllocations.any (·.assetId == some a.id))) == .ok true
+  (fun (w, a) => (colored w).any (·.rgbAllocations.any (·.assetId == some a.assetId))) == .ok true
 
 /-! ## Multisig wallets -/
 

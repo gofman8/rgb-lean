@@ -60,7 +60,8 @@ def onl : Online := online.2.1
 #guard online.2.2 == .ok ()
 #guard alice2.btcBalance.vanilla == ⟨100000, 100000, 100000⟩
 -- nothing can be issued before colored UTXOs exist
-#guard (alice2.issueAssetNia 1 "USDT" "Tether" 2 [1000]).map (·.2.id) == .error .insufficientAllocationSlots
+#guard (alice2.issueAssetNia 1 "USDT" "Tether" 2 [1000]).map (·.2.assetId)
+  == .error .insufficientAllocationSlots
 
 /-- Create the default 5 colored UTXOs of 1000 sats. -/
 def created : Wallet × World × Nat := (alice2.createUtxos world0 onl false (feeRate := 1)).toOption.get!
@@ -97,9 +98,10 @@ def again : Wallet × Online × Result Unit := alice3.goOnline { world1 with now
 
 /-! ## Issuance -/
 
-def issued : Wallet × DbAsset := (alice3.issueAssetNia 1700000700 "USDT" "Tether" 2 [600, 400]).toOption.get!
+def issued : Wallet × AssetNIA :=
+  (alice3.issueAssetNia 1700000700 "USDT" "Tether" 2 [600, 400]).toOption.get!
 def alice4 : Wallet := issued.1
-def usdt : String := issued.2.id
+def usdt : String := issued.2.assetId
 
 -- two allocations on two UTXOs, the whole supply settled and spendable
 #guard alice4.assetBalance usdt == .ok ⟨1000, 1000, 1000⟩
@@ -108,13 +110,14 @@ def usdt : String := issued.2.id
 -- created settled, a path of the status machine
 #guard follows alice4.db.batchTransfers.getLast!.idx [alice3, alice4] [.settled]
 -- input checks, in rgb-lib's order
-#guard (alice3.issueAssetNia 1 "USDT" "Tether" 2 []).map (·.2.id) == .error .noIssuanceAmounts
-#guard (alice3.issueAssetNia 1 "USDT" "Tether" 2 [5, 0]).map (·.2.id) == .error .invalidAmountZero
-#guard (alice3.issueAssetNia 1 "usdt" "Tether" 2 [5]).map (·.2.id)
+#guard (alice3.issueAssetNia 1 "USDT" "Tether" 2 []).map (·.2.assetId) == .error .noIssuanceAmounts
+#guard (alice3.issueAssetNia 1 "USDT" "Tether" 2 [5, 0]).map (·.2.assetId)
+  == .error .invalidAmountZero
+#guard (alice3.issueAssetNia 1 "usdt" "Tether" 2 [5]).map (·.2.assetId)
   == .error (.invalidTicker "ticker needs to be all uppercase")
-#guard (alice3.issueAssetNia 1 "USDT" "" 2 [5]).map (·.2.id)
+#guard (alice3.issueAssetNia 1 "USDT" "" 2 [5]).map (·.2.assetId)
   == .error (.invalidName "must contain at least one character.")
-#guard (alice3.issueAssetNia 1 "USDT" "Tether" 19 [5]).map (·.2.id)
+#guard (alice3.issueAssetNia 1 "USDT" "Tether" 19 [5]).map (·.2.assetId)
   == .error (.invalidPrecision "precision is too high")
 -- the texts of rgb-lib's tests: the first character, then the others, then the length
 #guard checkTicker "" == .error (.invalidTicker "must contain at least one character.")
@@ -137,22 +140,22 @@ def usdt : String := issued.2.id
 -- a control character passes the name and URL checks; the contract builder then refuses it and
 -- rgb-lib panics, at its place in each issuance
 #guard checkName "Te\tther" == .ok () && checkRejectListUrl "http://x\n" == .ok ()
-#guard (alice3.issueAssetNia 1 "USDT" "Te\tther" 2 [5]).map (·.2.id)
+#guard (alice3.issueAssetNia 1 "USDT" "Te\tther" 2 [5]).map (·.2.assetId)
   == .error (.internal "invalid spec")
-#guard (alice3.issueAssetNia 1 "USDT" "Te\tther" 19 [5]).map (·.2.id)
+#guard (alice3.issueAssetNia 1 "USDT" "Te\tther" 19 [5]).map (·.2.assetId)
   == .error (.invalidPrecision "precision is too high")
-#guard (alice3.issueAssetCfa 1 "Te\tther" (some "") 2 [5]).map (·.2.id)
+#guard (alice3.issueAssetCfa 1 "Te\tther" (some "") 2 [5]).map (·.2.assetId)
   == .error (.internal "invalid name")
-#guard (alice2.issueAssetUda 1 "NFT" "Uni\tque" none 0).map (·.2.id)
+#guard (alice2.issueAssetUda 1 "NFT" "Uni\tque" none 0).map (·.2.assetId)
   == .error .insufficientAllocationSlots
-#guard (alice3.issueAssetUda 1 "NFT" "Uni\tque" none 0).map (·.2.id)
+#guard (alice3.issueAssetUda 1 "NFT" "Uni\tque" none 0).map (·.2.assetId)
   == .error (.internal "invalid spec")
-#guard (alice3.issueAssetIfa 1 "INF" "Inflatable" 0 [100] [] (some "http://x\n")).map (·.2.id)
+#guard (alice3.issueAssetIfa 1 "INF" "Inflatable" 0 [100] [] (some "http://x\n")).map (·.2.assetId)
   == .error (.internal "invalid rejectListUrl")
 def addr1 : String := "0x0000000000000000000000000000000000000001"
-#guard (alice3.issueAssetBfa 1 "₿" "Bri\x7fdged" 19 2 1 addr1).map (·.2.id)
+#guard (alice3.issueAssetBfa 1 "₿" "Bri\x7fdged" 19 2 1 addr1).map (·.2.assetId)
   == .error (.internal "invalid name")
-#guard (alice3.issueAssetNia 1 "USDT" "Tether" 2 [18446744073709551615, 1]).map (·.2.id)
+#guard (alice3.issueAssetNia 1 "USDT" "Tether" 2 [18446744073709551615, 1]).map (·.2.assetId)
   == .error .tooHighIssuanceAmounts
 -- amounts are added in order: an overflow before a zero is reported, a zero before an overflow
 #guard totalIssueAmount [18446744073709551615, 1, 0] == .error .tooHighIssuanceAmounts
@@ -160,43 +163,50 @@ def addr1 : String := "0x0000000000000000000000000000000000000001"
 #guard totalInflationAmount [18446744073709551615, 1, 0] 0 == .error .tooHighInflationAmounts
 #guard totalInflationAmount [5] 18446744073709551615 == .error .tooHighInflationAmounts
 -- each amount needs its own UTXO
-#guard (alice3.issueAssetNia 1 "USDT" "Tether" 2 [1, 1, 1, 1, 1, 1]).map (·.2.id) == .error .insufficientAllocationSlots
+#guard (alice3.issueAssetNia 1 "USDT" "Tether" 2 [1, 1, 1, 1, 1, 1]).map (·.2.assetId)
+  == .error .insufficientAllocationSlots
 -- a schema the wallet does not support
-#guard ((Wallet.create (dataOf [.nia]) (keysOf "b")).toOption.get!.issueAssetCfa 1 "C" none 0 [1]).map (·.2.id)
+#guard ((Wallet.create (dataOf [.nia]) (keysOf "b")).toOption.get!.issueAssetCfa 1 "C" none 0
+  [1]).map (·.2.assetId)
   == .error (.unsupportedSchema .cfa)
 
 -- UDA: one token; IFA: inflation rights need empty UTXOs; BFA: mint rights
-#guard ((alice3.issueAssetUda 1 "NFT" "Unique" none 0).bind fun (w, a) => w.assetBalance a.id)
+#guard ((alice3.issueAssetUda 1 "NFT" "Unique" none 0).bind fun (w, a) => w.assetBalance a.assetId)
   == .ok ⟨1, 1, 1⟩
 #guard ((alice3.issueAssetIfa 1 "INF" "Inflatable" 0 [100] [50] (linkRight := true)).map
-  fun (_, a) => (a.initialSupply, a.maxSupply)) == .ok (100, some 150)
-#guard (alice3.issueAssetIfa 1 "INF" "Inflatable" 0 [] []).map (·.2.id) == .error .noIssuanceAmounts
-#guard (alice3.issueAssetBfa 1 "₿" "Bridged" 0 0 1 "0x0000000000000000000000000000000000000001").map (·.2.id)
+  fun (_, a) => (a.initialSupply, a.maxSupply)) == .ok (100, 150)
+#guard (alice3.issueAssetIfa 1 "INF" "Inflatable" 0 [] []).map (·.2.assetId)
+  == .error .noIssuanceAmounts
+#guard (alice3.issueAssetBfa 1 "₿" "Bridged" 0 0 1 "0x0000000000000000000000000000000000000001").map
+  (·.2.assetId)
   == .error .noMintRights
-#guard (alice3.issueAssetBfa 1 "₿" "Bridged" 0 2 1 "0000").map (·.2.id)
+#guard (alice3.issueAssetBfa 1 "₿" "Bridged" 0 2 1 "0000").map (·.2.assetId)
   == .error (.invalidEvmContractAddress "address must start with 0x")
 #guard ((alice3.issueAssetBfa 1 "₿" "Bridged" 0 2 1 "0x0000000000000000000000000000000000000001").map
   fun (w, a) => ((w.listUnspents).filter
     (·.rgbAllocations.any (·.assignment == .mintRight))).length == 2 &&
-    a.initialSupply == 0) == .ok true
--- the bridge contract address is read as its 20 bytes, from hex of either case
+    a.knownCirculatingSupply == 0) == .ok true
+-- the bridge contract address is read as its 20 bytes, from hex of either case, and shown as
+-- lowercase hex
 def bridgeAddr : String := "0x" ++ String.ofList (List.replicate 38 '0') ++ "Ff"
 #guard ((alice3.issueAssetBfa 1 "₿" "Bridged" 0 2 1 bridgeAddr).map (·.2.bridgeLocation))
-  == .ok (some (.evm ⟨1, ⟨List.replicate 19 0 ++ [255]⟩⟩))
+  == .ok (.evm ⟨1, "0x" ++ String.ofList (List.replicate 38 '0') ++ "ff"⟩)
 -- the contract an asset is linked from: its id must read as a contract id (before the amounts),
 -- then, unless the contract checks are skipped, it must be a known asset of a schema with links
 #guard (alice4.issueAssetIfa 1 "INF" "Inflatable" 0 [] [] (linkedFrom := some "garbage")).map
-  (·.2.id) == .error (.invalidContractId "garbage")
+  (·.2.assetId) == .error (.invalidContractId "garbage")
 #guard (alice4.issueAssetBfa 1 "₿" "Bridged" 0 0 1 addr1 (linkedFrom := some "garbage")).map
-  (·.2.id) == .error (.invalidContractId "garbage")
+  (·.2.assetId) == .error (.invalidContractId "garbage")
 #guard (alice4.issueAssetIfa 1 "INF" "Inflatable" 0 [100] [] (linkedFrom := some usdt)).map
-  (·.2.id) == .error (.invalidLinkedContract usdt "schema Nia doesn't support links")
+  (·.2.assetId) == .error (.invalidLinkedContract usdt "schema Nia doesn't support links")
 #guard (alice4.issueAssetIfa 1 "INF" "Inflatable" 0 [100] [] (linkedFrom := some "rgb:x")).map
-  (·.2.id) == .error (.unknownLinkedContract "rgb:x")
-#guard (alice4.issueAssetIfa 1 "INF" "Inflatable" 0 [100] [] (linkedFrom := some "rgb:x")
-  (skipContractChecks := true)).map (·.2.linkedFromContract) == .ok (some "rgb:x")
-#guard (alice4.issueAssetBfa 1 "₿" "Bridged" 0 2 1 addr1 (linkedFrom := some "rgb:x")
-  (skipContractChecks := true)).map (·.2.linkedFromContract) == .ok (some "rgb:x")
+  (·.2.assetId) == .error (.unknownLinkedContract "rgb:x")
+#guard ((alice4.issueAssetIfa 1 "INF" "Inflatable" 0 [100] [] (linkedFrom := some "rgb:x")
+  (skipContractChecks := true)).bind fun (w, a) => w.getAssetMetadata a.assetId).map
+  (·.linkedFromContract) == .ok (some "rgb:x")
+#guard ((alice4.issueAssetBfa 1 "₿" "Bridged" 0 2 1 addr1 (linkedFrom := some "rgb:x")
+  (skipContractChecks := true)).bind fun (w, a) => w.getAssetMetadata a.assetId).map
+  (·.linkedFromContract) == .ok (some "rgb:x")
 
 /-! ## Balances and listings -/
 
@@ -204,9 +214,14 @@ def bridgeAddr : String := "0x" ++ String.ofList (List.replicate 38 '0') ++ "Ff"
 #guard alice4.assetBalance "rgb:none" == .error (.assetNotFound "rgb:none")
 /-- Alice with an NIA and a UDA asset. -/
 def alice4u : Wallet := (alice4.issueAssetUda 1700000800 "NFT" "Unique" none 0).toOption.get!.1
--- assets are listed by schema in the library's order, each schema once
-#guard (alice4u.listAssets [.uda, .nia, .uda]).map (·.schema) == [.nia, .uda]
-#guard (alice4u.listAssets).map (·.schema) == [.nia, .uda]
+-- assets are listed by schema: each schema asked for once, whatever the order or repetition, and
+-- every schema for an empty filter
+#guard alice4u.listAssets [.uda, .nia, .uda] == alice4u.listAssets [.nia, .uda]
+#guard ((alice4u.listAssets [.nia, .uda]).cfa,
+  (alice4u.listAssets [.nia, .uda]).nia.map (·.length))
+  == (none, some 1)
+#guard (alice4u.listAssets).nia.map (·.map (·.assetId)) == some [usdt]
+#guard ((alice4u.listAssets).uda.map (·.length), (alice4u.listAssets).cfa) == (some 1, some [])
 
 /-! ## Pending vanilla transactions -/
 

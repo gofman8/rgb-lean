@@ -203,21 +203,23 @@ new UTXOs. -/
 def fiveU : Wallet × World × Nat :=
   (MintScenario.aliceM.createUtxos MintScenario.wm0 MintScenario.aliceMO false).toOption.get!
 def fiveW : World := fiveU.2.1
-def fiveD : Wallet × DbAsset :=
+def fiveD : Wallet × AssetUDA :=
   (fiveU.1.issueAssetUda (fiveW.now + 1) "NFT" "Unique" none 0).toOption.get!
-def fiveC : Wallet × DbAsset :=
+def fiveC : Wallet × AssetCFA :=
   (fiveD.1.issueAssetCfa (fiveW.now + 2) "Collectible" none 0 [100]).toOption.get!
-def fiveI : Wallet × DbAsset :=
+def fiveI : Wallet × AssetIFA :=
   (fiveC.1.issueAssetIfa (fiveW.now + 3) "INF" "Inflatable" 0 [100] [50]
     (linkRight := true)).toOption.get!
 def fiveSchemas : Wallet := fiveI.1
 def assetOf : AssetSchema → String
   | .nia => usdt
-  | .uda => fiveD.2.id
-  | .cfa => fiveC.2.id
-  | .ifa => fiveI.2.id
+  | .uda => fiveD.2.assetId
+  | .cfa => fiveC.2.assetId
+  | .ifa => fiveI.2.assetId
   | .bfa => MintScenario.bfa
-#guard (fiveSchemas.listAssets).map (·.schema) == AssetSchema.all
+#guard let l := fiveSchemas.listAssets
+  [l.nia.map (·.length), l.uda.map (·.length), l.cfa.map (·.length), l.ifa.map (·.length),
+   l.bfa.map (·.length)] == List.replicate 5 (some 1)
 
 /-- A witness receive of `a` for `s`: invoice data and the transfer's requested assignment. -/
 def walletReceive (s : Option AssetSchema) (a : Assignment) :

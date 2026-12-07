@@ -15,10 +15,10 @@ namespace Rgb.Examples.IfaOperations
 
 open Rgb Rgb.Lib Rgb.Examples.WalletScenario
 
-def ifaIssued : Wallet × DbAsset :=
+def ifaIssued : Wallet × AssetIFA :=
   (alice3.issueAssetIfa 1700000700 "INF" "Inflatable" 0 [100] [50] (linkRight := true)).toOption.get!
 def a0 : Wallet := ifaIssued.1
-def inf : String := ifaIssued.2.id
+def inf : String := ifaIssued.2.assetId
 def w0 : World := { world1 with now := 1700001000 }
 def on0 : Wallet × Online × Result Unit := a0.goOnline w0
 def a1 : Wallet := on0.1
@@ -108,10 +108,10 @@ def burnCons : List (String × Consignment) := keptOf burned.1 burned.2.2.txid
 
 /-! ## Link -/
 
-def child : Wallet × DbAsset :=
+def child : Wallet × AssetIFA :=
   (a3.issueAssetIfa w2.now "KID" "Child" 0 [5] [] (linkedFrom := some inf)).toOption.get!
 def a4 : Wallet := child.1
-def kid : String := child.2.id
+def kid : String := child.2.assetId
 def linked : Wallet × World × OperationResult := (a4.link w2 o inf kid).toOption.get!
 
 -- the link right is spent and the asset records its link

@@ -1,4 +1,5 @@
 import Rgb.Lib.Vanilla
+import Rgb.Lib.Assets
 
 /-!
 # Issuance
@@ -8,7 +9,7 @@ genesis assigns state to the wallet's own UTXOs. Issuance is offline. Inputs are
 checked in rgb-lib's order; every allocation goes to a different UTXO (asset
 state to a UTXO with a free slot, inflation/link/mint rights to an empty one).
 The contract is validated, imported into the stash, and recorded as a settled
-incoming transfer of kind `issuance`.
+incoming transfer of kind `issuance`; the issuer returns the asset object of its schema.
 -/
 
 namespace Rgb.Lib
@@ -113,25 +114,24 @@ def checkLinkedFromId (w : Wallet) (linkedFrom : Option String) (skipContractChe
   if !l.startsWith assetIdPrefix then throw (.invalidContractId l)
   if !skipContractChecks then w.checkLinkedFrom l
 
-/-- Validate the genesis, import it, and record the issuance as a settled transfer. -/
+/-- Validate the genesis, import it, save the asset (`add_asset_to_db`) and record the issuance
+as a settled transfer. -/
 def finalizeIssuance (w : Wallet) (now : Nat) (schema : AssetSchema) (g : Genesis)
-    (allocs : List (DbTxo × Assignment)) (row : DbAsset) : Result (Wallet × DbAsset) := do
+    (allocs : List (DbTxo × Assignment)) (data : AssetData) : Result (Wallet × DbAsset) := do
   let c : Consignment := { transfer := false, genesis := g }
   match c.validate false schema.rules .dumb { chainNet := w.chainNet } with
   | .error e => throw (.internal s!"invalid issuance: {reprStr e}")
   | .ok _ => pure ()
-  let (ai, db) := w.db.fresh
+  let (asset, db) := w.db.addAsset data
   let (bi, db) := db.fresh
   let (ati, db) := db.fresh
   let (ti, db) := db.fresh
-  let asset := { row with idx := ai }
   let batch : DbBatchTransfer :=
     { idx := bi, status := .settled, createdAt := now, updatedAt := now, minConfirmations := 0
       incoming := true }
   let mut db := { db with
-    assets := db.assets ++ [asset]
     batchTransfers := db.batchTransfers ++ [batch]
-    assetTransfers := db.assetTransfers ++ [⟨ati, true, bi, some row.id, none⟩]
+    assetTransfers := db.assetTransfers ++ [⟨ati, true, bi, some asset.id, none⟩]
     transfers := db.transfers ++ [{ idx := ti, assetTransferIdx := ati }] }
   for (t, a) in allocs do
     let (ci, d) := db.fresh
@@ -151,7 +151,7 @@ def terms : ContractTerms := ⟨⟨""⟩, none⟩
 
 /-- `issue_asset_nia(ticker, name, precision, amounts)`. -/
 def issueAssetNia (w : Wallet) (now : Nat) (ticker name : String) (precision : Nat)
-    (amounts : List Nat) : Result (Wallet × DbAsset) := do
+    (amounts : List Nat) : Result (Wallet × AssetNIA) := do
   w.checkSchemaSupport .nia
   let total ← totalIssueAmount amounts
   checkTicker ticker
@@ -166,13 +166,16 @@ def issueAssetNia (w : Wallet) (now : Nat) (ticker name : String) (precision : N
       , (Schemas.gsIssuedSupply, [⟨.amount total.toUInt64⟩]) ]
     assignments := OrdMap.ofList [(Schemas.osAsset, .fungible
       ((utxos.zip amounts).zipIdx.map fun ((t, a), i) => (issueSeal now i t, ⟨a.toUInt64⟩)))] }
-  w.finalizeIssuance now .nia g (utxos.zip (amounts.map (.fungible ·.toUInt64)))
-    { idx := 0, id := toString g.contractId, schema := .nia, addedAt := now, name, ticker := some ticker
-      details := none, precision, initialSupply := total, timestamp := now }
+  let (w, a) ← w.finalizeIssuance now .nia g (utxos.zip (amounts.map (.fungible ·.toUInt64)))
+    ⟨{ idx := 0, id := toString g.contractId, schema := .nia, addedAt := now, name
+       ticker := some ticker, details := none, precision, initialSupply := total
+       timestamp := now },
+     none, none⟩
+  return (w, w.assetNia a (some now))
 
 /-- `issue_asset_cfa(name, details, precision, amounts)`. -/
 def issueAssetCfa (w : Wallet) (now : Nat) (name : String) (details : Option String) (precision : Nat)
-    (amounts : List Nat) : Result (Wallet × DbAsset) := do
+    (amounts : List Nat) : Result (Wallet × AssetCFA) := do
   w.checkSchemaSupport .cfa
   let total ← totalIssueAmount amounts
   let p ← checkPrecision precision
@@ -187,13 +190,14 @@ def issueAssetCfa (w : Wallet) (now : Nat) (name : String) (details : Option Str
        (details.map fun d => (Schemas.gsDetails, [⟨.details ⟨d⟩⟩])).toList)
     assignments := OrdMap.ofList [(Schemas.osAsset, .fungible
       ((utxos.zip amounts).zipIdx.map fun ((t, a), i) => (issueSeal now i t, ⟨a.toUInt64⟩)))] }
-  w.finalizeIssuance now .cfa g (utxos.zip (amounts.map (.fungible ·.toUInt64)))
-    { idx := 0, id := toString g.contractId, schema := .cfa, addedAt := now, name, ticker := none
-      details, precision, initialSupply := total, timestamp := now }
+  let (w, a) ← w.finalizeIssuance now .cfa g (utxos.zip (amounts.map (.fungible ·.toUInt64)))
+    ⟨{ idx := 0, id := toString g.contractId, schema := .cfa, addedAt := now, name, ticker := none
+       details, precision, initialSupply := total, timestamp := now }, none, none⟩
+  return (w, w.assetCfa a (some now))
 
 /-- `issue_asset_uda(ticker, name, details, precision, attachments)`: one token, index 0. -/
 def issueAssetUda (w : Wallet) (now : Nat) (ticker name : String) (details : Option String)
-    (precision : Nat) (attachments : Nat := 0) : Result (Wallet × DbAsset) := do
+    (precision : Nat) (attachments : Nat := 0) : Result (Wallet × AssetUDA) := do
   w.checkSchemaSupport .uda
   if attachments > maxAttachments then throw (.invalidAttachments "no more than 20 attachments are supported")
   if let some d := details then checkDetails d
@@ -204,14 +208,19 @@ def issueAssetUda (w : Wallet) (now : Nat) (ticker name : String) (details : Opt
   let t := utxos.headD default
   let spec : AssetSpec := ⟨⟨ticker⟩, ⟨name⟩, details.map Details.mk, p⟩
   addGlobal (.assetSpec spec) "invalid spec"
+  let td : TokenData := { index := ⟨udaFixedIndex.toUInt32⟩ }
   let g := { w.baseGenesis Schemas.uda now with
     globals := OrdMap.ofList
       [ (Schemas.gsNominal, [⟨.assetSpec spec⟩]), (Schemas.gsTerms, [⟨.contractTerms terms⟩])
-      , (Schemas.gsTokens, [⟨.tokenData { index := ⟨0⟩ }⟩]) ]
-    assignments := OrdMap.ofList [(Schemas.osAsset, .structured [(issueSeal now 0 t, ⟨.allocation ⟨0⟩ 1⟩)])] }
-  w.finalizeIssuance now .uda g [(t, .nonFungible)]
-    { idx := 0, id := toString g.contractId, schema := .uda, addedAt := now, name, ticker := some ticker
-      details, precision, initialSupply := 1, timestamp := now }
+      , (Schemas.gsTokens, [⟨.tokenData td⟩]) ]
+    assignments := OrdMap.ofList
+      [(Schemas.osAsset, .structured [(issueSeal now 0 t, ⟨.allocation td.index 1⟩)])] }
+  let tok := Token.ofTokenData w.mediaDir td
+  let (w, a) ← w.finalizeIssuance now .uda g [(t, .nonFungible)]
+    ⟨{ idx := 0, id := toString g.contractId, schema := .uda, addedAt := now, name
+       ticker := some ticker, details, precision, initialSupply := 1, timestamp := now },
+     none, some tok⟩
+  return (w, w.assetUda a (some (TokenLight.ofToken tok)) (some now))
 
 /-- `issue_asset_ifa(...)`: issued amounts, inflation rights (max supply = issued
 + inflation), an optional reject list URL, link right and linked-from contract, whose checks
@@ -219,7 +228,7 @@ def issueAssetUda (w : Wallet) (now : Nat) (ticker name : String) (details : Opt
 def issueAssetIfa (w : Wallet) (now : Nat) (ticker name : String) (precision : Nat)
     (amounts inflationAmounts : List Nat) (rejectListUrl : Option String := none)
     (linkRight : Bool := false) (linkedFrom : Option String := none)
-    (skipContractChecks : Bool := false) : Result (Wallet × DbAsset) := do
+    (skipContractChecks : Bool := false) : Result (Wallet × AssetIFA) := do
   w.checkSchemaSupport .ifa
   w.checkLinkedFromId linkedFrom skipContractChecks
   let issued ← totalIssueAmount amounts (allowEmpty := true)
@@ -256,11 +265,12 @@ def issueAssetIfa (w : Wallet) (now : Nat) (ticker name : String) (precision : N
   let allocs := assetU.zip (amounts.map (.fungible ·.toUInt64)) ++
     inflU.zip (inflationAmounts.map (.inflationRight ·.toUInt64)) ++ linkU.map (·, .linkRight)
   let (w, a) ← w.finalizeIssuance now .ifa g allocs
-    { idx := 0, id := toString g.contractId, schema := .ifa, addedAt := now, name, ticker := some ticker
-      details := none, precision, initialSupply := issued, maxSupply := some (issued + infl)
-      knownCirculatingSupply := some issued, timestamp := now
-      rejectList := rejectListUrl.map (.url ⟨·⟩), linkedFromContract := linkedFrom }
-  return (w, a)
+    ⟨{ idx := 0, id := toString g.contractId, schema := .ifa, addedAt := now, name
+       ticker := some ticker, details := none, precision, initialSupply := issued
+       maxSupply := some (issued + infl), knownCirculatingSupply := some issued, timestamp := now
+       rejectList := rejectListUrl.map (.url ⟨·⟩), linkedFromContract := linkedFrom },
+     none, none⟩
+  return (w, w.assetIfa a (some now))
 
 /-- `issue_asset_bfa(...)`: mint rights on empty UTXOs, the bridge contract, an
 optional EVM reject list on the same chain, link right and linked-from contract, whose checks
@@ -268,7 +278,7 @@ optional EVM reject list on the same chain, link right and linked-from contract,
 def issueAssetBfa (w : Wallet) (now : Nat) (ticker name : String) (precision : Nat) (mintRights : Nat)
     (chainId : Nat) (contractAddress : String) (rejectListAddress : Option String := none)
     (linkRight : Bool := false) (linkedFrom : Option String := none)
-    (skipContractChecks : Bool := false) : Result (Wallet × DbAsset) := do
+    (skipContractChecks : Bool := false) : Result (Wallet × AssetBFA) := do
   w.checkSchemaSupport .bfa
   w.checkLinkedFromId linkedFrom skipContractChecks
   if mintRights == 0 then throw .noMintRights
@@ -297,11 +307,13 @@ def issueAssetBfa (w : Wallet) (now : Nat) (ticker name : String) (precision : N
       ([(Schemas.osMint, .declarative (mintU.zipIdx.map fun (t, i) => issueSeal now i t))] ++
        (if linkRight then [(Schemas.osLink, .declarative (linkU.zipIdx.map fun (t, i) => issueSeal now (200 + i) t))]
         else [])) }
-  w.finalizeIssuance now .bfa g (mintU.map (·, .mintRight) ++ linkU.map (·, .linkRight))
-    { idx := 0, id := toString g.contractId, schema := .bfa, addedAt := now, name, ticker := some ticker
-      details := none, precision, initialSupply := 0, timestamp := now
-      rejectList := rl.map fun a => .evm ⟨chainId.toUInt64, a⟩, bridgeLocation := some (.evm bridge)
-      linkedFromContract := linkedFrom }
+  let (w, a) ← w.finalizeIssuance now .bfa g
+    (mintU.map (·, .mintRight) ++ linkU.map (·, .linkRight))
+    ⟨{ idx := 0, id := toString g.contractId, schema := .bfa, addedAt := now, name
+       ticker := some ticker, details := none, precision, initialSupply := 0, timestamp := now
+       rejectList := rl.map fun a => .evm ⟨chainId.toUInt64, a⟩
+       bridgeLocation := some (.evm bridge), linkedFromContract := linkedFrom }, none, none⟩
+  return (w, w.assetBfa a (some now))
 
 end Wallet
 

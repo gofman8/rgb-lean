@@ -74,7 +74,7 @@ def walletRestoreMarker : String := "restore.in_progress"
 def walletManifestFile : String := "wallet_manifest.json"
 /-- Directories of imported assets and of media files (`ASSETS_DIR`, `MEDIA_DIR`). -/
 def assetsDir : String := "assets"
-def mediaDir : String := "media_files"
+def mediaDirName : String := "media_files"
 /-- Cache of the hub operations of a multisig wallet (`HUB_OPS_DIR`). -/
 def hubOpsDir : String := "hub_ops"
 

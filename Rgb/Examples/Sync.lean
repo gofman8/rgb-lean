@@ -157,7 +157,7 @@ def eveFailed : Wallet := (eveRecv.1.failTransfers world2 eveO (some recvIdx)).1
 -- a payment to it is an ordinary TXO: its allocation is not Eve's, the script goes
 def eveH1 : Wallet := colSync eveFailed wDonated
 #guard txoFlags eveH1 == [(donationTxid, true, false)] && eveH1.db.pendingWitnessScripts == [] &&
-  eveH1.listUnspents.all (·.rgbAllocations.isEmpty) && eveH1.listAssets == []
+  eveH1.listUnspents.all (·.rgbAllocations.isEmpty) && eveH1.listAssets.isEmpty
 #guard ((eveH1.refresh wDonated eveO).map fun r => statusOf r.1 recvIdx) == .ok (some .failed)
 #guard (eveH1.blindReceive wDonated none (.fungible 5) exp (online := some eveO)) matches .ok _
 -- past the grace time a fast sync drops the script: only a full sync finds the payment

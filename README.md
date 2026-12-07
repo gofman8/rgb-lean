@@ -73,7 +73,7 @@ sealed with (`Lib.ProxyCrypto`, `Lib.Backup`); secrecy is assumed, not modelled.
 | Standard types | `Stl.Types`, `Stl.Value` | ticker, name, details, precision, terms, token data, EVM and bridge types, with their bounds, strict-encoded sizes and the errors of building them from text; what the strict-types check of consensus accepts and what rgb-lib's StrictDecode reads (ASCII control characters too) |
 | Containers and stash | `Ops.State`, `Ops.Consignment`, `Ops.Psbt`, `Ops.Witness`, `Ops.Stock`, `Ops.ContractData` | consignments, pending consignments, the constraint check of unchecked ones (`intoChecked`), fascia; RGB data in a PSBT (transitions, consumer maps, close method, batches; per output MPC entropy, messages and minimum depth, opret and tapret hosts; bytes another tool wrote) and its opret or tapret commit, with what a failed commit leaves; terminal derivations; the stash: import, acceptance with merge-revealed copies, composition with retrieved SPV proofs, under a named witness and with the DAG of its operations, visibility, reorg (in)validation, the unsafe history of an outpoint, single SPV proofs, the schemata listing; contract data (`ContractData`): a snapshot of a contract's visible state, globals and allocations by schema name, type and filter, and its history from a wallet's point of view |
 | Invoices | `Invoice.Amount`, `Invoice.Invoice`, `Lib.InvoiceCodec` | amounts in fast32 text, coin amounts, allocations; the `rgb:` invoice URI with its parser (every error, in the library's order), printer and builder; rgb-lib's invoice layer: invoice data, the assignment each schema accepts, recipient ids, transport endpoints; the wallets' codec, the invoice a receive builds, the recipient a payer makes from an invoice |
-| Wallet | `Lib.*` | rgb-lib: constants, enums, all 170 errors, objects, database, wallet state, balances, UTXO slots, BDK's view of the chain and the sync (`Lib.Bdk`, `Lib.Sync`: a full scan with its stop gap, a full sync of the revealed scripts, a fast sync of the pending witness scripts, the wallet's unconfirmed colored spends and a vanilla lookback, the unconfirmed incoming transactions evicted when no longer reported, the scripts of dropped transactions watched; `skip_sync`; the scripts of failed witness receives watched for a grace time; going online with the same or another indexer), vanilla operations (create UTXOs, send bitcoin, drain: begin, end, all in one) with BDK's coin selection and the inputs they reserve, the wallet's bitcoin transactions (`list_transactions`), PSBT inspection (`inspect_psbt`), issuance of the five schemas, receive (its invoice built as rgb-lib builds it; the type and amount a receiver accepts, by its receive amount policy), send, refresh (each transfer's new status or the error its refresh failed with), out-of-band exchange (consignments from files), contracts imported from and exported to files, fail and delete, inflate, burn, link (begin, end, all in one), BFA mints (begin, end, received mints waiting for their bridge locks), reject lists (checked by a receive, and by every operation on the inputs it spends, selected again without the rejected ones), the transfer status machine as a table; keys and mnemonics, account keys (`get_account_data`), backups and restore, multisig wallets coordinated through a hub (`Lib.Keys`, `Lib.Backup`, `Lib.Multisig`); the wallet lifecycle in the directories of a file system: the lock an open wallet holds, `new` on an existing directory, `load` and the manifest, closing, backups of a wallet restored and opened (`Lib.Lifecycle`) |
+| Wallet | `Lib.*` | rgb-lib: constants, enums, all 170 errors, objects, database, wallet state, balances, UTXO slots, BDK's view of the chain and the sync (`Lib.Bdk`, `Lib.Sync`: a full scan with its stop gap, a full sync of the revealed scripts, a fast sync of the pending witness scripts, the wallet's unconfirmed colored spends and a vanilla lookback, the unconfirmed incoming transactions evicted when no longer reported, the scripts of dropped transactions watched; `skip_sync`; the scripts of failed witness receives watched for a grace time; going online with the same or another indexer), vanilla operations (create UTXOs, send bitcoin, drain: begin, end, all in one) with BDK's coin selection and the inputs they reserve, the wallet's bitcoin transactions (`list_transactions`), PSBT inspection (`inspect_psbt`), issuance of the five schemas, the asset object of each schema, `list_assets` by schema and `get_asset_metadata` with a UDA's token and the media its rows name (`Lib.Assets`), receive (its invoice built as rgb-lib builds it; the type and amount a receiver accepts, by its receive amount policy), send, refresh (each transfer's new status or the error its refresh failed with), out-of-band exchange (consignments from files), contracts imported from and exported to files, fail and delete, inflate, burn, link (begin, end, all in one), BFA mints (begin, end, received mints waiting for their bridge locks), reject lists (checked by a receive, and by every operation on the inputs it spends, selected again without the rejected ones), the transfer status machine as a table; keys and mnemonics, account keys (`get_account_data`), backups and restore, multisig wallets coordinated through a hub (`Lib.Keys`, `Lib.Backup`, `Lib.Multisig`); the wallet lifecycle in the directories of a file system: the lock an open wallet holds, `new` on an existing directory, `load` and the manifest, closing, backups of a wallet restored and opened (`Lib.Lifecycle`) |
 | Indexers | `Lib.Indexer` | indexer configs (Electrum, Esplora, Bitcoin Core with its credentials), the servers of the world, `check_indexer_url`, connecting (a server answering its protocol, a node's credentials and indexes, the network), sessions per indexer; fee estimates and broadcasts per protocol through the session's indexer |
 | Proxies | `Lib.ProxyCrypto`, `Lib.Proxy`, `Lib.ProxyClient` | proxy protocol 1.0, a proxy server, the wallet through proxies |
 | EVM | `Lib.Evm` | the JSON-RPC reads rgb-lib makes (bridge lock records, circulating supply, reject-list contracts in pages), retries, ABI decoding, mint lock statuses, the lock check of a sent mint, claim resolvers, the EVM chain checks of `go_online` |
@@ -165,6 +165,10 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
 - `Container`: the NIA schema definition verified, each verification error, imported and
   exported; files of each container and every load error; armor read back and every parse
   error, the crate's malformed texts; V0 consignments converted with and without a resolver.
+- `Assets`: the asset objects of issuance and listings, filters, the metadata of every schema
+  issued, imported, received, inflated, linked and minted; a UDA token with embedded media,
+  attachments and a proof of reserves, read from the stash only when its row flags them; media
+  rows shared by digest; a received contract in the stash from its acceptance.
 - `Wallet`, `Transfer`, `Operations2`: two rgb-lib wallets: setup, issuance,
   blind and witness receives, sends, donations, out-of-band exchange, refresh,
   settlement, balances, inflate, burn, link (parent and child holding each other's contract
@@ -315,7 +319,10 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
   nothing;
 - a new session's handle is never the current one's, and going online with the same indexer
   keeps the handle; a server of another chain serves another network; `check_indexer_url` with
-  credentials finds a Bitcoin Core node or fails.
+  credentials finds a Bitcoin Core node or fails;
+- `list_assets` depends on its filter only through the schemas asked for, an empty filter asking
+  for all; the metadata of an unknown asset is refused; a known media digest keeps its row; saving
+  an asset takes one database-wide row index.
 
 ## Model simplifications
 
@@ -386,9 +393,13 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
   drops what its sync or broadcast brought into BDK's view, which rgb-lib keeps in memory, except
   a failed consistency check and `fail_transfers`, which keep it.
 - A proxy answers every call at once; a call to a URL where no proxy answers
-  fails with the transport error. Contracts carry no media files, so the calls that take
-  media file paths take none. The model's size of an exported contract file is its
+  fails with the transport error. The model's size of an exported contract file is its
   genesis' encoding and the container's head.
+- Media files are not kept, so the calls that take media file paths take none: an asset
+  records the digest and media type of each media its contract names, and its `Media` names
+  `media_files/<digest>`. rgb-lib saves a token's attachments in no fixed order; the model
+  saves them in id order, which only matters when two attachments share a digest with
+  different media types.
 - Whether a wallet accepts received mints (a multisig wallet does not) is a field of the wallet.
 - A multisig sync applies the failures cosigners registered on the hub to the transfers waiting
   for their counterparty; the rest of a refresh needs the counterparty, whose readiness is an

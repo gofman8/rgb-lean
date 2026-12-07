@@ -281,6 +281,28 @@ def failExpiredMint (w : Wallet) (b : DbBatchTransfer) : Net (Wallet × Bool) :=
 
 /-! ## Receiving -/
 
+/-- What `extract_asset_data` reads of a contract: `assetRowOf`, the media of its terms and a
+UDA's token, as files of the media directory. -/
+def assetDataOf (w : Wallet) (schema : AssetSchema) (g : Genesis) (now : Nat)
+    (circulating : Option Nat := none) : AssetData :=
+  let first (t : GlobalStateType) : Option StrictValue :=
+    ((g.globals.find? t).bind (·.head?)).map (·.v)
+  let media := match first Schemas.gsTerms with
+    | some (.contractTerms t) => t.media.map (Media.ofAttachment w.mediaDir)
+    | _ => none
+  let token := match schema, first Schemas.gsTokens with
+    | .uda, some (.tokenData t) => some (Token.ofTokenData w.mediaDir t)
+    | _, _ => none
+  ⟨assetRowOf schema g now circulating, media, token⟩
+
+/-- `save_new_asset_internal`: the contract into the stash (merged into a stored copy), then the
+asset into the database (`add_asset_to_db`). -/
+def saveNewAsset (w : Wallet) (now : Nat) (schema : AssetSchema) (g : Genesis)
+    (circulating : Option Nat := none) : Result Wallet := do
+  let stock ← (w.stock.consumeGenesis g).mapError fun e => .internal (reprStr e)
+  let w := { w with stock }
+  return { w with db := (w.db.addAsset (w.assetDataOf schema g now circulating)).2 }
+
 /-- A transfer downloaded from a recipient proxy (`ProxyReceiveData`). -/
 structure ProxyReceiveData where
   proxyUrl : String
@@ -676,9 +698,7 @@ def processReceived (w : Wallet) (b : DbBatchTransfer) (file : Payload) (mode : 
   if let some rm := receivedMint then
     w := { w with receivedMints := (w.receivedMints.filter (·.1 != tr.idx)) ++ [(tr.idx, rm)] }
   if (w.db.asset? (toString c.contractId)).isNone then
-    let (ai, db) := w.db.fresh
-    let row := { assetRowOf schema c.genesis now (some (issuedSupplyOf c)) with idx := ai }
-    w := { w with db := { db with assets := db.assets ++ [row] } }
+    w ← Net.ofResult (w.saveNewAsset now schema c.genesis (some (issuedSupplyOf c)))
   w := w.setKnownSupply (toString c.contractId) supply
   let setAsset (a : DbAssetTransfer) : DbAssetTransfer :=
     if a.idx == at_.idx then { a with assetId := some (toString c.contractId) } else a

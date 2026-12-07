@@ -150,6 +150,17 @@ def MediaType.regNameValid (s : String) : Bool :=
 def MediaType.valid (m : MediaType) : Bool :=
   regNameValid m.ty && (m.subtype.map regNameValid).getD true && (m.charset.map regNameValid).getD true
 
+/-- How rgb-ops prints a media type (`Display`): `type/subtype`, `type/*`; never the charset. -/
+def MediaType.text (m : MediaType) : String := m.ty ++ "/" ++ m.subtype.getD "*"
+
+/-- `MediaType::with`: the text before the first `/` and the subtype after it, none for `*`. -/
+def MediaType.ofText (s : String) : MediaType :=
+  match s.splitOn "/" with
+  | ty :: rest =>
+    let sub := "/".intercalate rest
+    { ty, subtype := if sub == "*" then none else some sub, charset := none }
+  | [] => { ty := s, subtype := none, charset := none }
+
 /-- Off-chain file referenced by its 32-byte digest (`Bytes32`). -/
 structure Attachment where
   ty : MediaType

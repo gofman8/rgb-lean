@@ -320,15 +320,17 @@ def recv2 : Wallet × ReceiveData :=
 def single : Wallet × World × Nat :=
   (alice2.createUtxos world0 onl false (num := some 1)).toOption.get!
 def wSingle : World := { single.2.1 with chain := single.2.1.chain.mine, now := world2.now }
-def onlyA : Wallet × DbAsset :=
+def onlyA : Wallet × AssetNIA :=
   (single.1.issueAssetNia wSingle.now "AAA" "A" 0 [1000]).toOption.get!
-def withB : Wallet × DbAsset := (onlyA.1.issueAssetNia wSingle.now "BBB" "B" 0 [500]).toOption.get!
-def aaa : String := onlyA.2.id
+def withB : Wallet × AssetNIA :=
+  (onlyA.1.issueAssetNia wSingle.now "BBB" "B" 0 [500]).toOption.get!
+def aaa : String := onlyA.2.assetId
 /-- A send of `n` of AAA, plus 100 of BBB with `withBbb`, at fee rate `fee`. -/
 def sendSingle (w : Wallet) (n : UInt64) (withBbb : Bool) (fee : Nat := 1) :
     Result (Wallet × PendingOp) :=
   w.sendBegin wSingle onl
-    ([(aaa, [toR invoice n])] ++ if withBbb then [(withB.2.id, [toR recv2.2 100])] else []) false
+    ([(aaa, [toR invoice n])] ++ if withBbb then [(withB.2.assetId, [toR recv2.2 100])] else [])
+    false
     fee 1 (wSingle.now + 3600)
 -- the UTXO selected for one asset counts for the next one: both assets are spent from it
 #guard (sendSingle withB.1 100 true).map (·.2.tx.inputs.length) == .ok 1
@@ -340,24 +342,26 @@ def sendSingle (w : Wallet) (n : UInt64) (withBbb : Bool) (fee : Nat := 1) :
 def pair : Wallet × World × Nat :=
   (alice2.createUtxos world0 onl false (num := some 2)).toOption.get!
 def wPair : World := { pair.2.1 with chain := pair.2.1.chain.mine, now := world2.now }
-def pairA : Wallet × DbAsset := (pair.1.issueAssetNia wPair.now "AAA" "A" 0 [600]).toOption.get!
-def pairB : Wallet × DbAsset :=
+def pairA : Wallet × AssetNIA := (pair.1.issueAssetNia wPair.now "AAA" "A" 0 [600]).toOption.get!
+def pairB : Wallet × AssetNIA :=
   (pairA.1.issueAssetNia wPair.now "BBB" "B" 0 [500, 900]).toOption.get!
 def pairSend : Wallet × PendingOp :=
-  (pairB.1.sendBegin wPair onl [(pairA.2.id, [toR invoice 100]), (pairB.2.id, [toR recv2.2 100])]
+  (pairB.1.sendBegin wPair onl
+    [(pairA.2.assetId, [toR invoice 100]), (pairB.2.assetId, [toR recv2.2 100])]
     false 1 1 (wPair.now + 3600)).toOption.get!
 -- each asset's transitions spend the inputs selected for it: BBB spends its 500, its 900 on the
 -- input selected for AAA moves along by a transition of its own
-#guard ((pairSend.2.changes.filter (·.1 == pairB.2.id)).map (·.2.1)) == [.fungible 400] &&
-  pairSend.2.extra.map (fun e => (e.1, e.2.2.1)) == [(pairB.2.id, .fungible 900)]
+#guard ((pairSend.2.changes.filter (·.1 == pairB.2.assetId)).map (·.2.1)) == [.fungible 400] &&
+  pairSend.2.extra.map (fun e => (e.1, e.2.2.1)) == [(pairB.2.assetId, .fungible 900)]
 -- the send lists its change, not what moves along, which is recorded apart, not user-driven
-#guard ((pairSend.1.listTransfers (.id pairB.2.id)).map fun l =>
+#guard ((pairSend.1.listTransfers (.id pairB.2.assetId)).map fun l =>
     (l.filter (·.kind == .send)).map (·.assignments)) == .ok [[.fungible 400]] &&
-  (pairSend.1.db.assetTransfers.filter fun a => !a.userDriven).map (·.assetId) == [some pairB.2.id]
+  (pairSend.1.db.assetTransfers.filter fun a => !a.userDriven).map (·.assetId)
+    == [some pairB.2.assetId]
 /-- That wallet after a donation of BBB 100, settled, at a fee rate leaving the bitcoin change as
 dust. -/
 def pairDonated : Wallet × World :=
-  let (w, op) := (pairB.1.sendBegin wPair onl [(pairB.2.id, [toR recv2.2 100])] true 5 1
+  let (w, op) := (pairB.1.sendBegin wPair onl [(pairB.2.assetId, [toR recv2.2 100])] true 5 1
     (wPair.now + 3600)).toOption.get!
   let (w, world, _) := (w.sendEnd wPair onl op.txid).toOption.get!
   let world := { world with chain := world.chain.mine }
@@ -367,13 +371,13 @@ def pairDonated : Wallet × World :=
   == [[.fungible 600, .fungible 900, .fungible 400]]
 /-- A send of BBB 300 from that UTXO. -/
 def pairSend2 : PendingOp :=
-  (pairDonated.1.sendBegin pairDonated.2 onl [(pairB.2.id, [toR invoice 300])] false 1 1
+  (pairDonated.1.sendBegin pairDonated.2 onl [(pairB.2.assetId, [toR invoice 300])] false 1 1
     (pairDonated.2.now + 3600)).toOption.get!.2
 -- the 400 covers it and is spent; the 900 of the asset on the same input moves along
 #guard pairSend2.tx.inputs.length == 1 &&
-  (pairSend2.spent.filter (·.1 == pairB.2.id)).map (·.2.2) == [.fungible 400] &&
-  (pairSend2.changes.filter (·.1 == pairB.2.id)).map (·.2.1) == [.fungible 100] &&
-  (pairSend2.extra.filter (·.1 == pairB.2.id)).map (·.2.2.1) == [.fungible 900]
+  (pairSend2.spent.filter (·.1 == pairB.2.assetId)).map (·.2.2) == [.fungible 400] &&
+  (pairSend2.changes.filter (·.1 == pairB.2.assetId)).map (·.2.1) == [.fungible 100] &&
+  (pairSend2.extra.filter (·.1 == pairB.2.assetId)).map (·.2.2.1) == [.fungible 900]
 /-- Bob's receive on a wallet whose UTXOs hold at most `n` allocations each: two UTXOs with AAA
 600 and BBB 10 on one, AAA 400 and CCC 10 on the other. -/
 def capped (n : Nat) : Wallet × String :=
@@ -386,7 +390,7 @@ def capped (n : Nat) : Wallet × String :=
   let (w4, a) := (w3.issueAssetNia now "AAA" "A" 0 [600, 400]).toOption.get!
   let w5 := ((w4.issueAssetNia now "BBB" "B" 0 [10]).toOption.get!.1.issueAssetNia now "CCC" "C" 0
     [10]).toOption.get!.1
-  (w5, a.id)
+  (w5, a.assetId)
 /-- A send of AAA 900, spending both UTXOs, in the wallet `capped n`. -/
 def cappedSend (n : Nat) : Result Txid :=
   let (w, a) := capped n
@@ -425,18 +429,19 @@ def picked (w : Wallet) (a : String) (need : AssignmentsCollection) (max : Nat :
   (Wallet.selectInputs a need w.inputUnspents {} max).map fun (s, _) =>
     (s.inputs.map (·.outpoint.vout), s.collected)
 /-- An IFA asset with inflation rights 60 and 30 on outputs 1 and 2. -/
-def rights : Wallet × DbAsset :=
+def rights : Wallet × AssetIFA :=
   (alice3.issueAssetIfa world1.now "TWO" "Two" 0 [100] [60, 30]).toOption.get!
 -- inflation is selected by its amount, smaller first
-#guard picked rights.1 rights.2.id { inflation := 20 } == .ok ([2], { inflation := 30 })
+#guard picked rights.1 rights.2.assetId { inflation := 20 } == .ok ([2], { inflation := 30 })
 /-- An NIA asset of 10, 20 and 300 on outputs 0, 1 and 2. -/
-def thirds : Wallet × DbAsset :=
+def thirds : Wallet × AssetNIA :=
   (alice3.issueAssetNia world1.now "TRI" "Three" 0 [10, 20, 300]).toOption.get!
 -- the smaller UTXOs first; a UTXO taking an asset past the allocations an operation can spend is
 -- skipped, and the selection then starts again from the largest
-#guard picked thirds.1 thirds.2.id { fungible := 300 } == .ok ([0, 1, 2], { fungible := 330 }) &&
-  picked thirds.1 thirds.2.id { fungible := 300 } 2 == .ok ([2], { fungible := 300 }) &&
-  picked thirds.1 thirds.2.id { fungible := 310 } 2 == .ok ([2, 1], { fungible := 320 })
+#guard picked thirds.1 thirds.2.assetId { fungible := 300 }
+    == .ok ([0, 1, 2], { fungible := 330 }) &&
+  picked thirds.1 thirds.2.assetId { fungible := 300 } 2 == .ok ([2], { fungible := 300 }) &&
+  picked thirds.1 thirds.2.assetId { fungible := 310 } 2 == .ok ([2, 1], { fungible := 320 })
 -- nor can the inputs take an asset past `u64::MAX`
 #guard (({ allocations := [("a", 1, Bound.u64)] } : Wallet.SelectedInputs).select default
   [⟨some "a", .fungible 1, .settled, true, false⟩] 10).isNone

@@ -233,6 +233,13 @@ namespace Wallet
 
 def fingerprint (w : Wallet) : String := w.keys.masterFingerprint
 
+/-- The wallet directory: the data directory, canonical, and the master fingerprint
+(`get_wallet_dir`). -/
+def walletDir (w : Wallet) : String := Backup.join (Backup.norm w.data.dataDir) w.fingerprint
+
+/-- The directory of the wallet's media files (`media_dir`). -/
+def mediaDir (w : Wallet) : String := Backup.join w.walletDir mediaDirName
+
 /-! ## Keychains and addresses -/
 
 def script (w : Wallet) (keychain : String) (i : Nat) : Script :=
@@ -594,23 +601,6 @@ def transferKind (w : Wallet) (t : DbTransfer) : TransferKind :=
       | some .link => .link
       | some .mint => .mint
       | _ => .send
-
-/-- An asset as `list_assets` shows it, with its balance as of `now`. -/
-def assetInfo (w : Wallet) (a : DbAsset) (now : Option Nat := none) : AssetInfo :=
-  { assetId := a.id, schema := a.schema, ticker := a.ticker, name := a.name, details := a.details
-    precision := a.precision, issuedSupply := a.initialSupply, maxSupply := a.maxSupply.getD a.initialSupply
-    knownCirculatingSupply := a.knownCirculatingSupply.getD a.initialSupply, timestamp := a.timestamp
-    addedAt := a.addedAt, balance := w.balanceOf a.id now, rejectList := a.rejectList
-    bridgeLocation := a.bridgeLocation, linkedFromContract := a.linkedFromContract
-    linkedToContract := a.linkedToContract }
-
-/-- Assets of the requested schemas (all when none is given), with their balances as of `now`
-(`list_assets`): one list per schema, in `AssetSchema.all` order, whatever order or repetition
-the request has. -/
-def listAssets (w : Wallet) (schemas : List AssetSchema := []) (now : Option Nat := none) :
-    List AssetInfo :=
-  let ss := if schemas.isEmpty then AssetSchema.all else AssetSchema.all.filter schemas.contains
-  ss.flatMap fun s => (w.db.assets.filter (·.schema == s)).map (w.assetInfo · now)
 
 /-- Transfers as `list_transfers` shows them, by transfer index: those of user-driven asset
 transfers the filter matches, in the scope's batches. A filter's asset must be known; an unknown

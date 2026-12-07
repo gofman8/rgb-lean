@@ -42,9 +42,9 @@ def wm0 : World := withLedger wp (ledgerAt 50 45)
 
 /-! ## A BFA issuance with several mint rights -/
 
-def issuedB : Wallet × DbAsset :=
+def issuedB : Wallet × AssetBFA :=
   (alice5.issueAssetBfa wm0.now "₿TC" "Bridged" 0 3 1 bridgeHex).toOption.get!
-def bfa : String := issuedB.2.id
+def bfa : String := issuedB.2.assetId
 def onA : Wallet × Online × Result Unit := issuedB.1.goOnline wm0 (evmChains := chains)
 def aliceM : Wallet := onA.1
 def aliceMO : Online := onA.2.1
@@ -275,8 +275,9 @@ def aliceDoneM : Refreshed := refreshed aliceE1 bobDoneM.2.1 aliceMO
 -- Alice holds no asset, two mint rights left
 #guard aliceDoneM.1.assetBalance bfa == .ok ⟨0, 0, 0⟩ && rights aliceDoneM.1 == 2
 -- both know the circulating supply the bridge accounts
-#guard ((bobDoneM.1.listAssets [.bfa]).map (·.knownCirculatingSupply)) == [500] &&
-  ((aliceDoneM.1.listAssets [.bfa]).map (·.knownCirculatingSupply)) == [500]
+#guard ((bobDoneM.1.listAssets [.bfa]).bfa.map (·.map (·.knownCirculatingSupply)))
+    == some [500] &&
+  ((aliceDoneM.1.listAssets [.bfa]).bfa.map (·.map (·.knownCirculatingSupply))) == some [500]
 -- the sender's and the receiver's paths are of the status machine
 #guard follows mintIdx [aliceB1, aliceE1, aliceDoneM.1]
     [.initiated, .waitingConfirmations, .settled] &&
@@ -461,14 +462,14 @@ def bobSpent : Refreshed := refreshed bobC3.1 spentElsewhere bobMO
 /-! ## Mint rights moved by a send -/
 
 /-- Five mint rights, one on each UTXO, then NIA 600 and 400 on two of them. -/
-def everyUtxo : Wallet × DbAsset :=
+def everyUtxo : Wallet × AssetNIA :=
   ((alice3.issueAssetBfa 1700000600 "₿" "Bridged" 0 5 1 bridgeHex).toOption.get!.1.issueAssetNia
     1700000700 "USDX" "Tether" 2 [600, 400]).toOption.get!
 def everyOn : Wallet × Online × Result Unit := everyUtxo.1.goOnline world2
 /-- A send of `n` of the NIA asset. -/
 def sendNia (n : UInt64) : Result Txid :=
   let r : Recipient := { toBob with assignment := .fungible n }
-  (everyOn.1.sendBegin world2 everyOn.2.1 [(everyUtxo.2.id, [r])] false 1 1
+  (everyOn.1.sendBegin world2 everyOn.2.1 [(everyUtxo.2.assetId, [r])] false 1 1
     (world2.now + 3600)).map (·.2.txid)
 -- a send of 400 spends one of them: its mint right moves to the bitcoin change
 #guard sendNia 400 matches .ok _
@@ -518,6 +519,6 @@ def danSecond (id : String) (a : Assignment) : Result (List (Nat × RefreshedTra
 -- a second one to the UTXO due to hold the first is refused; an amount of another asset is not
 #guard danSecond everyBfa .mintRight
     == .ok [(danR2.2.batchTransferIdx, ⟨some .failed, none⟩)] &&
-  danSecond everyUtxo.2.id (.fungible 5)
+  danSecond everyUtxo.2.assetId (.fungible 5)
     == .ok [(danR2.2.batchTransferIdx, ⟨some .waitingConfirmations, none⟩)]
 end Rgb.Examples.MintScenario

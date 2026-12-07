@@ -111,6 +111,35 @@ structure DbAsset where
   bridgeLocation : Option BridgeLocation := none
   linkedFromContract : Option String := none
   linkedToContract : Option String := none
+  /-- The `media` row of the contract terms' media. -/
+  mediaIdx : Option Nat := none
+  deriving DecidableEq, Repr, Inhabited
+
+/-- A media file the wallet knows (`media`), unique by digest. -/
+structure DbMedia where
+  idx : Nat
+  digest : String
+  mime : String
+  deriving DecidableEq, Repr, Inhabited
+
+/-- A UDA token of an asset (`token`): whether it embeds media and proves reserves. -/
+structure DbToken where
+  idx : Nat
+  assetIdx : Nat
+  index : Nat
+  ticker : Option String
+  name : Option String
+  details : Option String
+  embeddedMedia : Bool
+  reserves : Bool
+  deriving DecidableEq, Repr, Inhabited
+
+/-- A media of a token (`token_media`): an attachment by its id, or the token's media. -/
+structure DbTokenMedia where
+  idx : Nat
+  tokenIdx : Nat
+  mediaIdx : Nat
+  attachmentId : Option Nat
   deriving DecidableEq, Repr, Inhabited
 
 /-- A transport endpoint used by a transfer, with its role. -/
@@ -207,6 +236,10 @@ structure Db where
   transfers : List DbTransfer := []
   colorings : List DbColoring := []
   assets : List DbAsset := []
+  /-- `media`, `token` and `token_media` rows; each table numbers its own rows, never deleted. -/
+  media : List DbMedia := []
+  tokens : List DbToken := []
+  tokenMedias : List DbTokenMedia := []
   endpoints : List DbTransferEndpoint := []
   walletTransactions : List DbWalletTransaction := []
   reserved : List DbReservedTxo := []
@@ -337,6 +370,67 @@ def incomingTransfer? (d : Db) (bi : Nat) : Option (DbAssetTransfer × DbTransfe
 def reservedColored (d : Db) : List Outpoint := (d.reserved.filter (·.forColored.isSome)).map (·.outpoint)
 def reservedVanilla (d : Db) : List Outpoint := (d.reserved.filter (·.forVanilla.isSome)).map (·.outpoint)
 
+/-- The `media` row of an index. -/
+def media? (d : Db) (i : Nat) : Option DbMedia := d.media.find? (·.idx == i)
+/-- The `media` row of a digest. -/
+def mediaByDigest? (d : Db) (digest : String) : Option DbMedia :=
+  d.media.find? (·.digest == digest)
+
+/-- `get_or_insert_media`: the digest's row, keeping the media type first saved; else a new row. -/
+def getOrInsertMedia (d : Db) (digest mime : String) : Nat × Db :=
+  match d.mediaByDigest? digest with
+  | some m => (m.idx, d)
+  | none =>
+    let i := d.media.length + 1
+    (i, { d with media := d.media ++ [⟨i, digest, mime⟩] })
+
+/-- `save_token_media`: a media of token `tokenIdx`, `none` the token's own. -/
+def saveTokenMedia (d : Db) (tokenIdx : Nat) (m : Media) (attachmentId : Option Nat) : Db :=
+  let (mi, d) := d.getOrInsertMedia m.digest m.mime
+  let row : DbTokenMedia := ⟨d.tokenMedias.length + 1, tokenIdx, mi, attachmentId⟩
+  { d with tokenMedias := d.tokenMedias ++ [row] }
+
 end Db
+
+/-- What `add_asset_to_db` saves (`LocalAssetData`): the asset row (its index and media row are
+set on saving), the contract terms' media and a UDA's token. -/
+structure AssetData where
+  row : DbAsset
+  media : Option Media := none
+  token : Option Token := none
+  deriving DecidableEq, Repr, Inhabited
+
+/-- `Media::from_db_media`: a `media` row as a file of the media directory `dir`. -/
+def Media.ofDb (dir : String) (m : DbMedia) : Media :=
+  ⟨dir ++ "/" ++ m.digest, m.digest, m.mime⟩
+
+/-- The `media` row of an asset's terms media, if any. -/
+def Db.saveTermsMedia (d : Db) : Option Media → Option Nat × Db
+  | some m => let (i, d) := d.getOrInsertMedia m.digest m.mime; (some i, d)
+  | none => (none, d)
+
+/-- A token's row for asset `assetIdx`, then its media rows: the token's own first, then the
+attachments in id order. -/
+def Db.saveToken (d : Db) (assetIdx : Nat) (t : Token) : Db :=
+  let ti := d.tokens.length + 1
+  let row : DbToken := { idx := ti, assetIdx, index := t.index, ticker := t.ticker, name := t.name
+                         details := t.details, embeddedMedia := t.embeddedMedia.isSome
+                         reserves := t.reserves.isSome }
+  let d := { d with tokens := d.tokens ++ [row] }
+  let d := match t.media with
+    | some m => d.saveTokenMedia ti m none
+    | none => d
+  t.attachments.foldl (fun d (k, m) => d.saveTokenMedia ti m (some k)) d
+
+/-- `add_asset_to_db`: the terms media's row, the asset row (not linked to a contract yet), then a
+UDA's token (`Db.saveToken`). -/
+def Db.addAsset (d : Db) (a : AssetData) : DbAsset × Db :=
+  let (mediaIdx, d) := d.saveTermsMedia a.media
+  let (ai, d) := d.fresh
+  let asset := { a.row with idx := ai, mediaIdx, linkedToContract := none }
+  let d := { d with assets := d.assets ++ [asset] }
+  (asset, match a.token with
+    | some t => d.saveToken ai t
+    | none => d)
 
 end Rgb.Lib
