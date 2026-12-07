@@ -63,6 +63,15 @@ def indexerStopGap : Nat := 20
 def logFile : String := "log"
 /-- Directory an interrupted RGB store migration leaves, left out of backups. -/
 def rgbRuntimeDeletingDir : String := "rgb.deleting"
+/-- Lock file an open wallet instance holds (`WALLET_LOCK_FILE`), left out of backups. -/
+def walletLockFile : String := "wallet.lock"
+/-- Marker of a restore in progress (`WALLET_RESTORE_MARKER`), left out of backups. -/
+def walletRestoreMarker : String := "restore.in_progress"
+/-- The wallet's settings (`WALLET_MANIFEST_FILE`). -/
+def walletManifestFile : String := "wallet_manifest.json"
+/-- Directories of imported assets and of media files (`ASSETS_DIR`, `MEDIA_DIR`). -/
+def assetsDir : String := "assets"
+def mediaDir : String := "media_files"
 
 /-! ## Key derivation -/
 

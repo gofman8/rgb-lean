@@ -165,8 +165,9 @@ def stream : List Backup.SealedChunk := (Backup.encrypt key1 pfx plain).toOption
 
 def wdir : String := "/data/a0592f23"
 def fs0 : Backup.Fs :=
-  [("wallet_manifest.json", "{}"), ("log", "lines"), ("rgb.deleting/old", "old"),
-    ("media_files/abcd", "img")].foldl (fun fs (p, c) => fs.write (Backup.join wdir p) (.file c)) {}
+  [("wallet_manifest.json", "master_fingerprint=a0592f23"), ("log", "lines"),
+    ("rgb.deleting/old", "old"), ("media_files/abcd", "img")].foldl
+    (fun fs (p, c) => fs.write (Backup.join wdir p) (.file c)) {}
 def fs1 : Backup.Fs := Backup.recordOperation fs0 wdir 100
 
 -- a fresh wallet needs no backup; after an operation it does
@@ -195,7 +196,8 @@ def restored : Backup.Fs × Result Unit := Backup.restoreBackup fs2 "/bak/w.rgb"
 #guard restored.2 == .ok ()
 #guard (restored.1.below "/restore").map (·.1) == ["/restore/a0592f23",
   "/restore/a0592f23/media_files", "/restore/a0592f23/media_files/abcd",
-  "/restore/a0592f23/rgb_lib_db", "/restore/a0592f23/wallet_manifest.json", "/restore/restore_9"]
+  "/restore/a0592f23/rgb_lib_db", "/restore/a0592f23/wallet.lock",
+  "/restore/a0592f23/wallet_manifest.json", "/restore/restore_9"]
 -- the restored wallet needs no backup until its next operation
 #guard !Backup.backupRequired restored.1 "/restore/a0592f23"
 #guard Backup.backupRequired (Backup.recordOperation restored.1 "/restore/a0592f23" 300)

@@ -1,4 +1,4 @@
-import Rgb.Lib.Db
+import Rgb.Lib.Backup
 import Rgb.Lib.Evm
 import Rgb.Lib.Keys
 import Rgb.Lib.SchemaMap
@@ -52,53 +52,6 @@ structure WalletFiles where
   /-- Transactions released to the wallet as a recipient, by transfer index (`rcv_signed.tx`). -/
   releasedTxs : List (Nat × Tx) := []
   deriving Repr, Inhabited
-
-/-- What online operations act on: the chain, the time, the EVM chain behind each RPC URL, the
-RGB proxy behind each HTTP URL and the files of each wallet. -/
-structure World where
-  chain : Chain
-  now : Nat
-  evm : List (String × Evm.EvmLedger) := []
-  /-- The proxy answering at each HTTP URL; a call to any other URL gets no answer. -/
-  proxies : List (String × Proxy.Server) := []
-  /-- The files of each wallet, by its data directory (its master fingerprint). -/
-  files : List (String × WalletFiles) := []
-  /-- The HTTP status and body each reject list URL serves; any other URL gets no answer. -/
-  rejectListServers : List (String × Nat × String) := []
-  deriving Repr, Inhabited
-
-/-- The node answering at each URL: the honest node of its ledger; nothing answers elsewhere. -/
-def World.evmNet (w : World) : Evm.EvmNet := fun url =>
-  match w.evm.lookup url with
-  | some l => l.node
-  | none => .unreachable
-
-/-- Add a proxy, answering at its URL. -/
-def World.withProxy (w : World) (s : Proxy.Server) : World :=
-  { w with proxies := w.proxies ++ [(s.url, s)] }
-
-/-- Serve `body` with HTTP `status` at the reject list URL `url`, replacing what it served. -/
-def World.withRejectList (w : World) (url : String) (body : String) (status : Nat := 200) :
-    World :=
-  let others := w.rejectListServers.filter (·.1 != url)
-  { w with rejectListServers := others ++ [(url, status, body)] }
-
-/-- What each reject list URL answers: its status and body, or why the request failed. -/
-def World.rejectListWeb (w : World) (url : String) : Except String (Nat × String) :=
-  match w.rejectListServers.lookup url with
-  | some r => .ok r
-  | none => .error s!"error sending request for url ({url})"
-
-/-- The files of the wallet whose data directory is `dir`. -/
-def World.filesOf (w : World) (dir : String) : WalletFiles := (w.files.lookup dir).getD {}
-
-/-- Replace the files of the wallet whose data directory is `dir`. -/
-def World.setFiles (w : World) (dir : String) (f : WalletFiles) : World :=
-  { w with files := (w.files.filter (·.1 != dir)) ++ [(dir, f)] }
-
-/-- The world at time `t`, not before now: every proxy's clock moves with it. -/
-def World.setTime (w : World) (t : Nat) : World :=
-  { w with now := t, proxies := w.proxies.map fun (u, s) => (u, s.tick (t - s.now)) }
 
 /-- The handle `go_online` returns; it must match the wallet's online session. -/
 structure Online where
@@ -193,6 +146,58 @@ structure Wallet where
   URL, the transfer id, the recipient key and whether the transfer is deleted. -/
   releases : List (String × String × ProxyCrypto.SecretKey × Bool) := []
   deriving Repr, Inhabited
+
+/-- What wallet operations act on: the chain, the time, the EVM chain behind each RPC URL, the
+RGB proxy behind each HTTP URL, the files of each wallet and the file system of the wallet
+directories. -/
+structure World where
+  chain : Chain
+  now : Nat
+  evm : List (String × Evm.EvmLedger) := []
+  /-- The proxy answering at each HTTP URL; a call to any other URL gets no answer. -/
+  proxies : List (String × Proxy.Server) := []
+  /-- The files of each wallet, by its data directory (its master fingerprint). -/
+  files : List (String × WalletFiles) := []
+  /-- Files and directories by path, with the wallet directories open wallets hold. -/
+  fs : Backup.Fs := {}
+  /-- Wallet database snapshots: a database file holds the index of one (`Lib.Lifecycle`). -/
+  databases : List Wallet := []
+  /-- The HTTP status and body each reject list URL serves; any other URL gets no answer. -/
+  rejectListServers : List (String × Nat × String) := []
+  deriving Repr, Inhabited
+
+/-- The node answering at each URL: the honest node of its ledger; nothing answers elsewhere. -/
+def World.evmNet (w : World) : Evm.EvmNet := fun url =>
+  match w.evm.lookup url with
+  | some l => l.node
+  | none => .unreachable
+
+/-- Add a proxy, answering at its URL. -/
+def World.withProxy (w : World) (s : Proxy.Server) : World :=
+  { w with proxies := w.proxies ++ [(s.url, s)] }
+
+/-- Serve `body` with HTTP `status` at the reject list URL `url`, replacing what it served. -/
+def World.withRejectList (w : World) (url : String) (body : String) (status : Nat := 200) :
+    World :=
+  let others := w.rejectListServers.filter (·.1 != url)
+  { w with rejectListServers := others ++ [(url, status, body)] }
+
+/-- What each reject list URL answers: its status and body, or why the request failed. -/
+def World.rejectListWeb (w : World) (url : String) : Except String (Nat × String) :=
+  match w.rejectListServers.lookup url with
+  | some r => .ok r
+  | none => .error s!"error sending request for url ({url})"
+
+/-- The files of the wallet whose data directory is `dir`. -/
+def World.filesOf (w : World) (dir : String) : WalletFiles := (w.files.lookup dir).getD {}
+
+/-- Replace the files of the wallet whose data directory is `dir`. -/
+def World.setFiles (w : World) (dir : String) (f : WalletFiles) : World :=
+  { w with files := (w.files.filter (·.1 != dir)) ++ [(dir, f)] }
+
+/-- The world at time `t`, not before now: every proxy's clock moves with it. -/
+def World.setTime (w : World) (t : Nat) : World :=
+  { w with now := t, proxies := w.proxies.map fun (u, s) => (u, s.tick (t - s.now)) }
 
 namespace Wallet
 

@@ -77,6 +77,8 @@ import Rgb.Lib.ProxyClient
 import Rgb.Examples.ProxyTransfer
 import Rgb.Lib.Mint
 import Rgb.Examples.Mint
+import Rgb.Lib.Lifecycle
+import Rgb.Examples.Lifecycle
 import Rgb.Examples.ReceiveInvoice
 import Rgb.Examples.RejectListWallet
 import Rgb.Examples.ReceiveChecks

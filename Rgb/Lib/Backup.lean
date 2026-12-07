@@ -2,9 +2,10 @@ import Rgb.Lib.Db
 import Rgb.Lib.Keys
 
 /-!
-# rgb-lib backups
+# rgb-lib wallet directories and backups
 
-`backup`, `backup_info` and `restore_backup` (`wallet/backup.rs`).
+The file system the wallets keep their directories in, the directory lock and the wallet
+manifest (`wallet/core.rs`); `backup`, `backup_info` and `restore_backup` (`wallet/backup.rs`).
 
 A backup file is a zip archive of two files: `backup.pub_data`, the public data
 (scrypt parameters, salt, nonce prefix, version) as JSON, and `backup.enc`, the
@@ -15,8 +16,10 @@ big-endian `u32` and a last-chunk flag. The model keeps the chunks and nonces
 exactly and makes the cipher symbolic: a sealed chunk opens only with the key and
 nonce it was sealed with, so a wrong password fails with `wrongPassword`.
 
-The file system is a map from absolute paths to nodes. Of the wallet database the
-model keeps the `backup_info` row, written as text in the database file.
+The file system is a map from absolute paths to nodes, with the wallet directories whose
+lock an open wallet instance holds. A database file holds either the `backup_info` row as
+text (this module's backups of a directory) or the index of a wallet snapshot
+(`Lib.Lifecycle`).
 -/
 
 namespace Rgb.Lib.Backup
@@ -46,6 +49,13 @@ def dbFile : String := "rgb_lib_db"
 def tempDir : String := ".tmp"
 /-- Text of the `io` error for a missing file (`ErrorKind::NotFound`). -/
 def notFound : String := "No such file or directory (os error 2)"
+/-- Texts of the `io` errors for a directory opened as a file, a file used as a directory and
+a directory made where a file is. -/
+def isADirectory : String := "Is a directory (os error 21)"
+def notADirectory : String := "Not a directory (os error 20)"
+def fileExists : String := "File exists (os error 17)"
+/-- Text of the `io` error for text that is not UTF-8 (`ErrorKind::InvalidData`). -/
+def notUtf8 : String := "stream did not contain valid UTF-8"
 /-- Model text of the `internal` error for public data that is not JSON (serde's text). -/
 def notJson : String := "backup.pub_data is not valid JSON"
 /-- Model text of the `internal` error for a nonce shorter than 19 bytes (rgb-lib panics). -/
@@ -214,9 +224,11 @@ inductive Node where
   | backup (enc : Option (List SealedChunk)) (pubData : Option PubDataText)
   deriving DecidableEq, Repr, Inhabited
 
-/-- Nodes by absolute path, written without a trailing `/`. -/
+/-- Nodes by absolute path, written without a trailing `/`, and the wallet directories whose
+`wallet.lock` an open wallet instance holds (`File::try_lock`). -/
 structure Fs where
   nodes : OrdMap String Node := {}
+  locks : List String := []
   deriving DecidableEq, Repr, Inhabited
 
 /-- A path without its trailing `/` (the root stays `/`). -/
@@ -239,6 +251,13 @@ def parent? (p : String) : Option String :=
 /-- Last component of a path. -/
 def baseName (p : String) : String := (((norm p).splitOn "/").getLast?).getD ""
 
+/-- The directories above a path, nearest first. -/
+def ancestors (p : String) : List String := go p.length (parent? p)
+where
+  go : Nat → Option String → List String
+    | 0, _ | _, none => []
+    | n + 1, some d => if d == "" then [] else d :: go n (parent? d)
+
 namespace Fs
 
 /-- The node at a path. -/
@@ -252,21 +271,289 @@ def mkdirAll (fs : Fs) (p : String) : Fs :=
     | 0, _ => []
     | n + 1, q => q :: ((parent? q).filter (· ≠ "")).elim [] (up n)
   (up (p.length + 1) (norm p)).foldl
-    (fun fs d => if fs.exists_ d then fs else ⟨fs.nodes.insert d .dir⟩) fs
+    (fun fs d => if fs.exists_ d then fs else { fs with nodes := fs.nodes.insert d .dir }) fs
 
 /-- Write a node, creating the parent directories. -/
 def write (fs : Fs) (p : String) (n : Node) : Fs :=
   let fs := match parent? p with
     | some d => if d == "" then fs else fs.mkdirAll d
     | none => fs
-  ⟨fs.nodes.insert (norm p) n⟩
+  { fs with nodes := fs.nodes.insert (norm p) n }
 
 /-- Nodes strictly below a directory, by path. -/
 def below (fs : Fs) (dir : String) : List (String × Node) :=
   let pre := if norm dir == "/" then "/" else norm dir ++ "/"
   fs.nodes.toList.filter fun (q, _) => q.startsWith pre
 
+/-- Whether a path is a directory. -/
+def isDir (fs : Fs) (p : String) : Bool := fs.get? p == some .dir
+/-- Whether a path is a file. -/
+def isFile (fs : Fs) (p : String) : Bool := fs.exists_ p && !fs.isDir p
+
+/-- Names of the entries of a directory (`read_dir`). -/
+def children (fs : Fs) (dir : String) : List String :=
+  fs.nodes.keys.filterMap fun q => if parent? q == some (norm dir) then some (baseName q) else none
+
+/-- Remove a path and everything below it (`remove_file`, `remove_dir_all`). -/
+def remove (fs : Fs) (p : String) : Fs :=
+  { fs with nodes := fs.nodes.filter fun q _ => q != norm p && !q.startsWith (norm p ++ "/") }
+
+/-- Move a path and everything below it (`rename`). -/
+def move (fs : Fs) (src dst : String) : Fs :=
+  let s := norm src
+  let moved := fs.nodes.toList.filterMap fun (q, n) =>
+    if q == s then some (norm dst, n)
+    else if q.startsWith (s ++ "/") then some (norm dst ++ (q.drop s.length).toString, n)
+    else none
+  let fs := fs.remove src
+  { fs with nodes := moved.foldl (fun m (q, n) => m.insert q n) fs.nodes }
+
+/-- `create_dir_all`: a file at the path is `File exists`, a file above it `Not a directory`. -/
+def createDirAll (fs : Fs) (p : String) : Except String Fs :=
+  if fs.isFile p then .error fileExists
+  else if (ancestors p).any fs.isFile then .error notADirectory
+  else .ok (fs.mkdirAll p)
+
+/-- Open a file to write (`OpenOptions` with `create`): a directory there is `Is a directory`, a
+file above it `Not a directory`, a missing parent `No such file or directory`. -/
+def openFile (fs : Fs) (p : String) : Except String Unit :=
+  if fs.isDir p then .error isADirectory
+  else if (ancestors p).any fs.isFile then .error notADirectory
+  else if (parent? p).any fun d => d != "" && !fs.isDir d then .error notFound
+  else .ok ()
+
+/-- Text of a file (`read_to_string`): `none` when it is missing; a directory is `Is a
+directory`, a backup file is not UTF-8. -/
+def readText (fs : Fs) (p : String) : Except String (Option String) :=
+  match fs.get? p with
+  | none => .ok none
+  | some .dir => .error isADirectory
+  | some (.file t) => .ok (some t)
+  | some (.backup _ _) => .error notUtf8
+
+/-- Create a file if missing and keep an existing one (the lock file, a log). -/
+def touch (fs : Fs) (p : String) : Except String Fs := do
+  fs.openFile p
+  return if fs.exists_ p then fs else { fs with nodes := fs.nodes.insert (norm p) (.file "") }
+
+/-- Create or truncate a file and write `content` (`File::create`). -/
+def createFile (fs : Fs) (p content : String) : Except String Fs := do
+  fs.openFile p
+  return { fs with nodes := fs.nodes.insert (norm p) (.file content) }
+
 end Fs
+
+/-- A step on the file system: what it writes stays when it fails afterwards. -/
+abbrev FsM := ExceptT Error (StateM Fs)
+
+namespace FsM
+
+/-- A file operation as a step; its failure is an `io` error with the operating system's text. -/
+def io (f : Fs → Except String Fs) : FsM Unit := do
+  match f (← get) with
+  | .ok fs => set fs
+  | .error t => throw (.io t)
+
+/-- Text of a file as a step (`Fs.readText`). -/
+def readText (p : String) : FsM (Option String) := do
+  match (← get).readText p with
+  | .ok t => pure t
+  | .error t => throw (.io t)
+
+/-- A result as a step. -/
+def ofResult {α : Type} : Result α → FsM α
+  | .ok a => pure a
+  | .error e => throw e
+
+/-- The step's result, as a value. -/
+def attempt {α : Type} (x : FsM α) : FsM (Result α) :=
+  tryCatch (Except.ok <$> x) fun e => pure (.error e)
+
+/-- Run a step on a file system: its result and the file system after it. -/
+def exec {α : Type} (x : FsM α) (fs : Fs) : Result α × Fs :=
+  Id.run (StateT.run (ExceptT.run x) fs)
+
+end FsM
+
+/-! ## The wallet manifest -/
+
+/-- Name of a network in the manifest (serde's name of `BitcoinNetwork`). -/
+def networkName : BitcoinNetwork → String
+  | .mainnet => "Mainnet" | .testnet => "Testnet" | .testnet4 => "Testnet4"
+  | .signet => "Signet" | .regtest => "Regtest" | .signetCustom => "SignetCustom"
+
+/-- The settings a wallet was created with, kept in its directory so that `load` needs only
+the data directory and the fingerprint (`WalletManifest`); never the mnemonic. -/
+structure Manifest where
+  version : Nat := walletManifestVersion
+  bitcoinNetwork : BitcoinNetwork
+  maxAllocationsPerUtxo : Nat
+  supportedSchemas : List AssetSchema
+  allowRecklessSchemas : Bool := false
+  addressReuseVanilla : Bool := false
+  addressReuseColoredAuto : Bool := false
+  accountXpubVanilla : String
+  accountXpubColored : String
+  vanillaKeychain : Nat
+  masterFingerprint : String
+  witnessVersion : WitnessVersion
+  deriving DecidableEq, Repr, Inhabited
+
+namespace Manifest
+
+/-- `WalletManifest::new`. -/
+def ofSettings (data : WalletData) (keys : SinglesigKeys) : Manifest :=
+  { bitcoinNetwork := data.bitcoinNetwork
+    maxAllocationsPerUtxo := data.maxAllocationsPerUtxo
+    supportedSchemas := data.supportedSchemas
+    allowRecklessSchemas := data.allowRecklessSchemas
+    addressReuseVanilla := data.addressReuseVanilla
+    addressReuseColoredAuto := data.addressReuseColoredAuto
+    accountXpubVanilla := keys.accountXpubVanilla
+    accountXpubColored := keys.accountXpubColored
+    vanillaKeychain := keys.vanillaKeychain
+    masterFingerprint := keys.masterFingerprint
+    witnessVersion := keys.witnessVersion }
+
+/-- `into_parts`: the settings, with the data directory and the mnemonic given. -/
+def toSettings (m : Manifest) (dataDir : String) (mnemonic : Option String) :
+    WalletData × SinglesigKeys :=
+  let data : WalletData :=
+    { dataDir
+      bitcoinNetwork := m.bitcoinNetwork
+      maxAllocationsPerUtxo := m.maxAllocationsPerUtxo
+      supportedSchemas := m.supportedSchemas
+      allowRecklessSchemas := m.allowRecklessSchemas
+      addressReuseVanilla := m.addressReuseVanilla
+      addressReuseColoredAuto := m.addressReuseColoredAuto }
+  let keys : SinglesigKeys :=
+    { accountXpubVanilla := m.accountXpubVanilla
+      accountXpubColored := m.accountXpubColored
+      vanillaKeychain := m.vanillaKeychain
+      masterFingerprint := m.masterFingerprint
+      mnemonic
+      witnessVersion := m.witnessVersion }
+  (data, keys)
+
+/-- The file's text: one `key=value` line per field in rgb-lib's order, the model's form of
+the JSON object rgb-lib writes. -/
+def render (m : Manifest) : String :=
+  "\n".intercalate [s!"version={m.version}", s!"bitcoin_network={networkName m.bitcoinNetwork}",
+    "database_type=Sqlite", s!"max_allocations_per_utxo={m.maxAllocationsPerUtxo}",
+    s!"supported_schemas={",".intercalate (m.supportedSchemas.map (·.name))}",
+    s!"allow_reckless_schemas={m.allowRecklessSchemas}",
+    s!"address_reuse_vanilla={m.addressReuseVanilla}",
+    s!"address_reuse_colored_auto={m.addressReuseColoredAuto}",
+    s!"account_xpub_vanilla={m.accountXpubVanilla}",
+    s!"account_xpub_colored={m.accountXpubColored}", s!"vanilla_keychain={m.vanillaKeychain}",
+    s!"master_fingerprint={m.masterFingerprint}", s!"witness_version={m.witnessVersion.name}"]
+
+/-- serde_json's text for a file that is not a JSON object. -/
+def notObject : String := "expected value at line 1 column 1"
+
+/-- The fields of manifest text; `none` when a line is not `key=value`. -/
+def fields? (text : String) : Option (List (String × String)) :=
+  ((text.splitOn "\n").filter (· ≠ "")).mapM fun l =>
+    match l.splitOn "=" with
+    | k :: v :: rest => if k == "" then none else some (k, "=".intercalate (v :: rest))
+    | _ => none
+
+/-- A field as `parse` reads it; a missing or unreadable one is serde's error. -/
+def field {α : Type} (fs : List (String × String)) (k : String) (parse : String → Option α) :
+    Result α :=
+  match fs.lookup k with
+  | none => .error (.internal s!"missing field `{k}`")
+  | some v => match parse v with
+    | some a => .ok a
+    | none => .error (.internal s!"invalid value for field `{k}`")
+
+/-- A boolean field serde reads as `false` when missing (`#[serde(default)]`). -/
+def flag (fs : List (String × String)) (k : String) : Result Bool :=
+  if (fs.lookup k).isNone then .ok false else
+  field fs k fun v => if v == "true" then some true else if v == "false" then some false else none
+
+/-- A number of at most `max`. -/
+def number (max : Nat) (v : String) : Option Nat := v.toNat?.filter (· ≤ max)
+
+/-- `WalletManifest::read` of the file's text: the version alone first, so that an unsupported
+manifest reports it, then every field. -/
+def read (text : String) : Result Manifest := do
+  let some fs := fields? text | throw (.internal notObject)
+  let version ← field fs "version" (number Bound.u8)
+  if version != walletManifestVersion then
+    throw (.unsupportedWalletManifestVersion (toString version))
+  let networks : List BitcoinNetwork :=
+    [.mainnet, .testnet, .testnet4, .signet, .regtest, .signetCustom]
+  let bitcoinNetwork ← field fs "bitcoin_network" fun v => networks.find? (networkName · == v)
+  let _ ← field fs "database_type" fun v => if v == "Sqlite" then some () else none
+  let maxAllocationsPerUtxo ← field fs "max_allocations_per_utxo" (number Bound.u32)
+  let supportedSchemas ← field fs "supported_schemas" fun v =>
+    if v == "" then some [] else (v.splitOn ",").mapM fun n => AssetSchema.all.find? (·.name == n)
+  let allowRecklessSchemas ← flag fs "allow_reckless_schemas"
+  let addressReuseVanilla ← flag fs "address_reuse_vanilla"
+  let addressReuseColoredAuto ← flag fs "address_reuse_colored_auto"
+  let accountXpubVanilla ← field fs "account_xpub_vanilla" some
+  let accountXpubColored ← field fs "account_xpub_colored" some
+  let vanillaKeychain ← field fs "vanilla_keychain" (number Bound.u8)
+  let masterFingerprint ← field fs "master_fingerprint" some
+  let witnessVersion ← field fs "witness_version" fun v =>
+    [WitnessVersion.segwitV0, .taproot].find? (·.name == v)
+  return { version, bitcoinNetwork, maxAllocationsPerUtxo, supportedSchemas,
+           allowRecklessSchemas, addressReuseVanilla, addressReuseColoredAuto,
+           accountXpubVanilla, accountXpubColored, vanillaKeychain, masterFingerprint,
+           witnessVersion }
+
+/-- The fingerprint a manifest names, the only field a restore reads (`ManifestFingerprint`). -/
+def fingerprintOf (text : String) : Result String := do
+  let some fs := fields? text | throw (.internal notObject)
+  field fs "master_fingerprint" some
+
+/-- `check_settings_unchanged` against the manifest the wallet was created with: the network,
+then the settings fixed at creation, a root cause ahead of what it derives (a witness version
+also changes the xpubs). The texts are Rust's `Debug` of each value. -/
+def checkSettings (created requested : Manifest) : Result Unit := do
+  if created.bitcoinNetwork != requested.bitcoinNetwork then throw .bitcoinNetworkMismatch
+  let q (s : String) : String := "\"" ++ s ++ "\""
+  let fixed : List (String × String × String) :=
+    [("master_fingerprint", q created.masterFingerprint, q requested.masterFingerprint),
+     ("witness_version", created.witnessVersion.name, requested.witnessVersion.name),
+     ("vanilla_keychain", toString created.vanillaKeychain, toString requested.vanillaKeychain),
+     ("account_xpub_colored", q created.accountXpubColored, q requested.accountXpubColored),
+     ("account_xpub_vanilla", q created.accountXpubVanilla, q requested.accountXpubVanilla),
+     ("address_reuse_vanilla", toString created.addressReuseVanilla,
+       toString requested.addressReuseVanilla),
+     ("address_reuse_colored_auto", toString created.addressReuseColoredAuto,
+       toString requested.addressReuseColoredAuto)]
+  for (setting, expected, provided) in fixed do
+    if expected != provided then throw (.walletSettingMismatch setting expected provided)
+
+end Manifest
+
+/-! ## The directory lock -/
+
+/-- A fingerprint names one directory: a single normal path component, equal to itself. -/
+def isDirName (fp : String) : Bool := fp != "" && fp != "." && fp != ".." && !fp.contains '/'
+
+/-- `lock_wallet_dir_for_restore`: the wallet directory below the data directory, made when
+`create`, else required. Its lock file is created if missing and never removed; holding the
+lock (`Fs.locks`) is the caller's, which rgb-lib keeps for the wallet's lifetime. -/
+def lockForRestore (dataDir fingerprint : String) (create : Bool) : FsM String := do
+  if !isDirName fingerprint then throw .invalidFingerprint
+  if !(← get).exists_ dataDir then throw .inexistentDataDir
+  let dir := join (norm dataDir) fingerprint
+  if create then FsM.io (·.createDirAll dir)
+  else if !(← get).exists_ dir then
+    throw (.inexistentWalletManifest (join dir walletManifestFile))
+  FsM.io (·.touch (join dir walletLockFile))
+  if (← get).locks.contains dir then throw (.walletAlreadyOpen dir)
+  return dir
+
+/-- `lock_wallet_dir`: as `lockForRestore`, and a directory holding the marker of an interrupted
+restore is refused. -/
+def lockWalletDir (dataDir fingerprint : String) (create : Bool) : FsM String := do
+  let dir ← lockForRestore dataDir fingerprint create
+  if (← get).exists_ (join dir walletRestoreMarker) then throw (.walletRestoreIncomplete dir)
+  return dir
 
 /-! ## The `backup_info` row -/
 
@@ -324,73 +611,136 @@ def recordOperation (fs : Fs) (walletDir : String) (now : Nat) (opIdx : Option N
 /-! ## `backup` -/
 
 /-- Entries of a wallet directory archive (`zip_dir` keeping the directory's name): the
-directory first, then what is below it in path order. -/
+directory first, then what is below it in path order, without the log files, the top-level
+lock file and restore marker (ASCII case ignored) and the retired RGB store. -/
 def zipDir (fs : Fs) (walletDir : String) : List Entry :=
   let base := baseName walletDir
   let dirLen := (norm walletDir).length
   let rel (q : String) : String := base ++ String.ofList (q.toList.drop dirLen)
+  let runtime (q : String) : Bool := parent? q == some (norm walletDir) &&
+    [walletLockFile, walletRestoreMarker].contains (baseName q).toLower
   let entry : String × Node → Option Entry
     | (q, .dir) => some { name := rel q ++ "/" }
     | (q, .file c) =>
-      if baseName q == logFile then none else some { name := rel q, content := some c }
+      if baseName q == logFile || runtime q then none else some { name := rel q, content := some c }
     | (_, .backup _ _) => none
   let kept := (fs.below walletDir).filter fun (q, _) =>
     !(((rel q).splitOn "/").contains rgbRuntimeDeletingDir)
   if base == rgbRuntimeDeletingDir then [] else { name := base ++ "/" } :: kept.filterMap entry
 
-/-- `backup(backup_path, password)`. The backup time is set before the archive is made,
-so the archive holds it; on error it is reset. `salt` and `nonce` stand for the random
-alphanumeric characters rgb-lib draws. -/
-def backup (fs : Fs) (walletDir backupPath password : String) (now : Nat) (salt nonce : String) :
-    Result Fs := do
-  let fs := writeInfo fs walletDir (update (readInfo fs walletDir) true now)
+/-- `backup_raw`: the archive of the wallet directory, encrypted to `backupPath`. `salt` and
+`nonce` stand for the random alphanumeric characters rgb-lib draws. -/
+def backupRaw (fs : Fs) (walletDir backupPath password : String) (salt nonce : String)
+    (scryptParams : ScryptParams := {}) : Result Fs := do
   if fs.exists_ backupPath then throw (.fileAlreadyExists backupPath)
   let some dir := parent? backupPath | throw (.io "provided file path has no parent")
   let fs := if dir == "" then fs else fs.mkdirAll dir
-  let pub : PubData := { salt, nonce }
+  let pub : PubData := { scryptParams, salt, nonce }
   let key ← deriveKey password pub
   let some pfx := pub.noncePrefix? | throw (.internal shortNonce)
   let stream ← encrypt key pfx (zipBytes (zipDir fs walletDir))
   return fs.write backupPath (.backup (some stream) (some (.json pub)))
 
+/-- `backup(backup_path, password)` of a directory whose database file holds the
+`backup_info` row: the backup time is set before the archive is made, so the archive holds
+it; on error it is reset. -/
+def backup (fs : Fs) (walletDir backupPath password : String) (now : Nat) (salt nonce : String) :
+    Result Fs :=
+  backupRaw (writeInfo fs walletDir (update (readInfo fs walletDir) true now)) walletDir backupPath
+    password salt nonce
+
 /-! ## `restore_backup` -/
 
-/-- `restore_backup(backup_path, password, target_dir)`. The target directory and its
-`restore_<unix time>` log are made first and stay when a check fails; the wallet
-directory is named by the first entry of the decrypted archive. -/
+/-- `validate_restore_archive`: every entry is inside the directory `fp` names (after
+`enclosed_name`), none is a file named as that directory, none is its lock file or restore
+marker (ASCII case ignored), and a manifest at its top names `fp`. -/
+def validateArchive (zipPath fp : String) (entries : List Entry) : Result Unit := do
+  let invalid : Error := .invalidFilePath zipPath
+  if !isDirName fp then throw invalid
+  for e in entries do
+    let some path := enclosedName? e.name | throw invalid
+    let rel ← match path.splitOn "/" with
+      | root :: rel => if root == fp then pure rel else throw invalid
+      | [] => throw invalid
+    if rel.isEmpty && e.content.isSome then throw invalid
+    if rel.head?.any fun c => [walletLockFile, walletRestoreMarker].contains c.toLower then
+      throw invalid
+    if rel.length == 1 && rel.head?.any (·.toLower == walletManifestFile) then
+      if (← Manifest.fingerprintOf (e.content.getD "")) != fp then throw .fingerprintMismatch
+
+/-- `unzip` into `out`: names that climb out of it are skipped; a directory entry makes its
+directory, a file entry its missing parent and the file. -/
+def extract (out : String) (entries : List Entry) : FsM Unit := do
+  for e in entries do
+    let some rel := enclosedName? e.name | continue
+    let p := join out rel
+    match e.content with
+    | none => FsM.io (·.createDirAll p)
+    | some c =>
+      if let some d := parent? p then
+        if !(← get).exists_ d then FsM.io (·.createDirAll d)
+      FsM.io (·.createFile p c)
+
+/-- `cleanup_incomplete_restore`: everything but the lock file and the marker goes, then the
+marker. -/
+def cleanup (dir : String) : FsM Unit := modify fun fs =>
+  let keep (c : String) : Bool := c == walletLockFile || c == walletRestoreMarker
+  let fs := (fs.children dir).foldl (fun fs c => if keep c then fs else fs.remove (join dir c)) fs
+  fs.remove (join dir walletRestoreMarker)
+
+/-- `with_restore_dir`: the wallet directory, locked for the restore, holds nothing but its lock
+file once an interrupted restore is cleaned up. Under a marker, the archive is extracted into a
+staging directory inside it (`tempDir` for rgb-lib's random name) and the entries of its wallet
+directory are moved in; a failure removes all but the lock file. -/
+def withRestoreDir (targetDir fp : String) (entries : List Entry) : FsM Unit := do
+  let walletDir := join targetDir fp
+  modify fun fs =>
+    if fs.exists_ walletDir then fs else { fs with nodes := fs.nodes.insert (norm walletDir) .dir }
+  -- `lock_empty_restore_dir`
+  let dir ← lockForRestore targetDir fp false
+  if (← get).exists_ (join dir walletRestoreMarker) then cleanup dir
+  if ((← get).children dir).any (· != walletLockFile) then throw (.walletDirAlreadyExists dir)
+  FsM.io (·.createFile (join walletDir walletRestoreMarker) "")
+  let staging := join walletDir tempDir
+  let published ← FsM.attempt do
+    FsM.io (·.createDirAll staging)
+    extract staging entries
+    let staged := join staging fp
+    if !(← get).isDir staged then throw (.io notFound)
+    for c in (← get).children staged do
+      modify (·.move (join staged c) (join walletDir c))
+    modify (·.remove staging)
+  match published with
+  | .error e => cleanup walletDir; throw e
+  | .ok () => modify (·.remove (join walletDir walletRestoreMarker))
+
+/-- `restore_backup` as a step: the target directory and its `restore_<unix time>` log first,
+then the backup's checks; the wallet directory is named by the first entry of the decrypted
+archive, which is validated before anything is extracted. -/
+def restore (backupPath password targetDir : String) (nowSecs : Nat) : FsM Unit := do
+  let targetDir := norm targetDir
+  FsM.io (·.createDirAll targetDir)
+  FsM.io (·.touch (join targetDir s!"restore_{nowSecs}"))
+  let some dir := parent? backupPath | throw (.io "provided file path has no parent")
+  if dir != "" then FsM.io (·.createDirAll dir)
+  let some (.backup enc pubText) := (← get).get? backupPath | throw (.invalidFilePath backupPath)
+  let some pubText := pubText | throw (.io notFound)
+  let .json pub := pubText | throw (.internal notJson)
+  if pub.version != backupVersion then throw (.unsupportedBackupVersion (toString pub.version))
+  let key ← FsM.ofResult (deriveKey password pub)
+  let some pfx := pub.noncePrefix? | throw (.internal shortNonce)
+  let some stream := enc | throw (.io notFound)
+  let plain ← FsM.ofResult (decrypt key pfx stream)
+  let zipPath := join (join dir tempDir) zipFile
+  let some entries := unzipBytes? plain | throw (.invalidFilePath zipPath)
+  let fp := ((entries.head?.map (·.name)).getD "").replace "/" ""
+  FsM.ofResult (validateArchive zipPath fp entries)
+  withRestoreDir targetDir fp entries
+
+/-- `restore_backup(backup_path, password, target_dir)`: what it wrote stays when it fails. -/
 def restoreBackup (fs : Fs) (backupPath password targetDir : String) (nowSecs : Nat) :
     Fs × Result Unit :=
-  let fs := fs.mkdirAll targetDir
-  let fs := fs.write (join targetDir s!"restore_{nowSecs}") (.file "")
-  match parent? backupPath with
-  | none => (fs, .error (.io "provided file path has no parent"))
-  | some dir =>
-  let fs := if dir == "" then fs else fs.mkdirAll dir
-  let checked : Result (List Entry) := do
-    let some (.backup enc pubText) := fs.get? backupPath | throw (.invalidFilePath backupPath)
-    let some pubText := pubText | throw (.io notFound)
-    let .json pub := pubText | throw (.internal notJson)
-    if pub.version != backupVersion then throw (.unsupportedBackupVersion (toString pub.version))
-    let key ← deriveKey password pub
-    let some pfx := pub.noncePrefix? | throw (.internal shortNonce)
-    let some stream := enc | throw (.io notFound)
-    let plain ← decrypt key pfx stream
-    let some entries := unzipBytes? plain
-      | throw (.invalidFilePath (join (join dir tempDir) zipFile))
-    let name := ((entries.head?.map (·.name)).getD "").replace "/" ""
-    let walletDir := join targetDir name
-    if fs.exists_ walletDir then throw (.walletDirAlreadyExists walletDir)
-    return entries
-  match checked with
-  | .error e => (fs, .error e)
-  | .ok entries =>
-    let unzip (fs : Fs) (e : Entry) : Fs :=
-      match enclosedName? e.name with
-      | none => fs
-      | some rel =>
-        match e.content with
-        | none => fs.mkdirAll (join targetDir rel)
-        | some c => fs.write (join targetDir rel) (.file c)
-    (entries.foldl unzip fs, .ok ())
+  let (r, fs) := (restore backupPath password targetDir nowSecs).exec fs
+  (fs, r)
 
 end Rgb.Lib.Backup

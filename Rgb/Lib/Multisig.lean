@@ -767,7 +767,7 @@ def record (p : Party) (now : Nat) (idx : Option Nat := none) : Party :=
 def walletFs (p : Party) (walletDir : String) : Backup.Fs :=
   let ops := Backup.join walletDir "hub_ops"
   let fs := p.cache.foldl (fun fs id => fs.write (Backup.join ops id) (.file id))
-    ((Backup.Fs.mk {}).mkdirAll ops)
+    (({} : Backup.Fs).mkdirAll ops)
   match p.backupInfo with
   | some i => Backup.writeInfo fs walletDir i
   | none => fs

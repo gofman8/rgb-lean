@@ -69,7 +69,7 @@ sealed with (`Lib.ProxyCrypto`, `Lib.Backup`); secrecy is assumed, not modelled.
 | Standard types | `Stl.Types`, `Stl.Value` | ticker, name, details, precision, terms, token data, EVM and bridge types, with their bounds, strict-encoded sizes and the errors of building them from text; what the strict-types check of consensus accepts and what rgb-lib's StrictDecode reads (ASCII control characters too) |
 | Containers and stash | `Ops.State`, `Ops.Consignment`, `Ops.Psbt`, `Ops.Witness`, `Ops.Stock` | consignments, fascia; RGB data in a PSBT (transitions, consumer maps, opret host) and its commit; the stash: import, acceptance with merge-revealed copies, composition with retrieved SPV proofs, visibility, reorg (in)validation |
 | Invoices | `Invoice.Amount`, `Invoice.Invoice`, `Lib.InvoiceCodec` | amounts in fast32 text, coin amounts, allocations; the `rgb:` invoice URI with its parser (every error, in the library's order), printer and builder; rgb-lib's invoice layer: invoice data, the assignment each schema accepts, recipient ids, transport endpoints; the wallets' codec, the invoice a receive builds, the recipient a payer makes from an invoice |
-| Wallet | `Lib.*` | rgb-lib: constants, enums, all 167 errors, objects, database, wallet state, balances, UTXO slots, vanilla operations, issuance of the five schemas, receive (its invoice built as rgb-lib builds it; the type and amount a receiver accepts, by its receive amount policy), send, refresh, out-of-band exchange, fail and delete, inflate, burn, link (begin, end, all in one), BFA mints (begin, end, received mints waiting for their bridge locks), reject lists (checked by a receive, and by every operation on the inputs it spends, selected again without the rejected ones), the transfer status machine as a table; keys and mnemonics, backups and restore, multisig wallets coordinated through a hub (`Lib.Keys`, `Lib.Backup`, `Lib.Multisig`) |
+| Wallet | `Lib.*` | rgb-lib: constants, enums, all 170 errors, objects, database, wallet state, balances, UTXO slots, vanilla operations, issuance of the five schemas, receive (its invoice built as rgb-lib builds it; the type and amount a receiver accepts, by its receive amount policy), send, refresh, out-of-band exchange, fail and delete, inflate, burn, link (begin, end, all in one), BFA mints (begin, end, received mints waiting for their bridge locks), reject lists (checked by a receive, and by every operation on the inputs it spends, selected again without the rejected ones), the transfer status machine as a table; keys and mnemonics, backups and restore, multisig wallets coordinated through a hub (`Lib.Keys`, `Lib.Backup`, `Lib.Multisig`); the wallet lifecycle in the directories of a file system: the lock an open wallet holds, `new` on an existing directory, `load` and the manifest, closing, backups of a wallet restored and opened (`Lib.Lifecycle`) |
 | Proxies | `Lib.ProxyCrypto`, `Lib.Proxy`, `Lib.ProxyClient` | proxy protocol 1.0, a proxy server, the wallet through proxies |
 | EVM | `Lib.Evm` | the JSON-RPC reads rgb-lib makes (bridge lock records, circulating supply, reject-list contracts in pages), retries, ABI decoding, mint lock statuses, the lock check of a sent mint, claim resolvers, the EVM chain checks of `go_online` |
 | No-wallet API | `Lib.NoWallet` | `validate_consignment` and `validate_consignment_with_resolver` in rgb-lib's check order (expected asset, offchain witness, phase 1, claims, phase 2, reject lists), consignment and fascia inspection, `fill_spv_proofs` |
@@ -166,6 +166,11 @@ that the model does not check (see Model simplifications).
   refuses; mints to invoices asking for no amount; a checked mint whose inputs
   are spent elsewhere; mint rights moved by a send; a blind receive and a
   received payment refusing a second mint right on a UTXO.
+- `Lifecycle`: wallets created, closed and opened again: the directory lock against a second
+  instance, a load or a restore; the manifest `load` reads back and the settings `new` refuses
+  to change; manifests and directories `load` refuses; directories from before the manifest;
+  backups restored and loaded; restores into empty, locked, interrupted or occupied directories,
+  failed extractions and archives refused before extraction.
 - `ReceiveInvoice`: the wallets' codec; the invoice of every schema and requested
   assignment read back; endpoint order, encryption, rights, Liquid; payers making
   recipients from invoices, open invoices, mints, an expiry read as `i64`;
@@ -281,5 +286,13 @@ that the model does not check (see Model simplifications).
   addresses it takes from the hub; the hub URL check approximates the URL parser.
 - A multisig witness receive whose invoice pays a concealed seal returns an `internal` error
   where rgb-lib panics.
+- A wallet database file holds the index of a snapshot of the wallet the world keeps
+  (`World.databases`), standing for its bytes; an open wallet's snapshot is written when it makes
+  a backup and when it is closed, where rgb-lib commits each change. The manifest is text of
+  `key=value` lines in place of JSON, with serde's errors as model texts. Paths are canonical once
+  a trailing `/` is dropped (no symbolic links), a restore stages in `.tmp` where rgb-lib draws a
+  random name, and concurrent opens are shown one after the other. The files of `World.files`
+  stay apart from the file system: backups leave them out and a wallet's restored copy shares
+  them.
 
 [rgb-lib]: https://github.com/RGB-Tools/rgb-lib

@@ -195,7 +195,11 @@ inductive Error where
   | unsupportedSchema (schema : AssetSchema)
   | unsupportedTransportType
   | unsupportedWalletManifestVersion (version : String)
+  /-- Another open wallet instance holds the directory's lock. -/
+  | walletAlreadyOpen (path : String)
   | walletDirAlreadyExists (path : String)
+  /-- An interrupted restore left its marker in the directory; restore the backup again. -/
+  | walletRestoreIncomplete (path : String)
   | walletSettingMismatch (setting expected provided : String)
   /-- An all-in-one operation that needs signing on a watch-only wallet. -/
   | watchOnly

@@ -1,0 +1,178 @@
+import Rgb.Lib.ProxyClient
+
+/-!
+# The wallet's lifecycle
+
+`Wallet::new`, `Wallet::load`, dropping a wallet, `backup`, `backup_info` and `restore_backup`
+over the wallet directories of the world's file system (`wallet/singlesig.rs`, `core.rs`,
+`backup.rs`).
+
+A wallet directory is `<data dir>/<master fingerprint>`. An open wallet holds the directory's
+lock for its lifetime, so a second instance, a load or a restore into it is refused. The
+directory keeps the manifest of the settings the wallet was created with, the log, the `assets`
+and `media_files` directories and the database. The database file holds the index of a snapshot
+of the wallet in `World.databases`: its rows, stash, BDK indexes and the transfer directories its
+operations read back. A snapshot never changes, so a backup or a copy of the file keeps the
+state it was made with. rgb-lib commits every change at once; the model writes an open wallet's
+snapshot when the wallet makes a backup and when it is closed, as nothing else reads the
+database while the wallet holds the lock.
+-/
+
+namespace Rgb.Lib
+
+open Backup (Fs FsM Manifest join norm dbFile)
+
+/-- Text of a database file holding snapshot `k` of `World.databases`. -/
+def dbText (k : Nat) : String := s!"rgb_lib_db {k}"
+
+/-- sqlite's text for a database file that is not one. -/
+def notADatabase : String := "file is not a database"
+
+namespace Wallet
+
+/-- The wallet directory: the data directory, canonical, and the master fingerprint
+(`get_wallet_dir`). -/
+def walletDir (w : Wallet) : String := join (norm w.data.dataDir) w.fingerprint
+
+/-- What the database keeps of a wallet: all but the mnemonic and the online session. -/
+def stored (w : Wallet) : Wallet :=
+  { w with keys := { w.keys with mnemonic := none }, onlineId := none, evmChains := [],
+           proxyAuthKeys := [] }
+
+/-- `backup_info`: whether an operation came after the last backup. -/
+def backupInfo (w : Wallet) : Bool := Backup.required (some w.db.backupInfo)
+
+end Wallet
+
+namespace Lifecycle
+
+/-- A file system step as a wallet step. -/
+def onFs {α : Type} (x : FsM α) : Net α := do
+  let world ← get
+  let (r, fs) := x.exec world.fs
+  set { world with fs := fs }
+  Net.ofResult r
+
+/-- Commit a wallet's state to the database file of `dir`: a new snapshot, which the file names. -/
+def writeDb (dir : String) (w : Wallet) : Net Unit := modify fun world =>
+  { world with
+    databases := world.databases ++ [w.stored]
+    fs := world.fs.write (join dir dbFile) (.file (dbText world.databases.length)) }
+
+/-- The wallet the database file of `dir` holds; `none` when there is no file. -/
+def readDb (dir : String) : Net (Option Wallet) := do
+  let world ← get
+  let snapshot? : Option Wallet := match world.fs.get? (join dir dbFile) with
+    | some (.file t) => match t.splitOn " " with
+      | ["rgb_lib_db", k] => k.toNat?.bind (world.databases[·]?)
+      | _ => none
+    | _ => none
+  match world.fs.get? (join dir dbFile), snapshot? with
+  | none, _ => return none
+  | some _, some w => return some w
+  | some _, none => throw (.database notADatabase)
+
+/-- `setup_bdk` on a stored wallet: BDK's genesis check, then the public descriptors it stored,
+the colored (external) one first. -/
+def checkBdk (stored : Wallet) (data : WalletData) (keys : SinglesigKeys) : Result Unit := do
+  if stored.data.bitcoinNetwork != data.bitcoinNetwork then throw .bitcoinNetworkMismatch
+  let pub (k : SinglesigKeys) : Result WalletDescriptors :=
+    (SinglesigKeys.buildDescriptors { k with mnemonic := none } data.bitcoinNetwork).map (·.1)
+  let loaded ← pub stored.keys
+  let expected ← pub keys
+  let mismatch (keychain l e : String) : Error :=
+    .internal s!"Descriptor mismatch for {keychain} keychain: loaded {l}, expected {e}"
+  if loaded.colored != expected.colored then
+    throw (mismatch "External" loaded.colored expected.colored)
+  if loaded.vanilla != expected.vanilla then
+    throw (mismatch "Internal" loaded.vanilla expected.vanilla)
+
+/-- `new_locked`: the steps of `Wallet::new` after the directory lock, which a failure releases;
+the files written before it stay. The settings fixed at creation are checked before any reaches
+the database; a wallet without a manifest but with a database predates manifests and was created
+without address reuse. -/
+def newLocked (data : WalletData) (keys : SinglesigKeys) (dir : String) : Net Wallet := do
+  -- `setup_new_wallet`
+  if data.maxAllocationsPerUtxo == 0 then throw .noMaxAllocationsPerUtxo
+  onFs do
+    FsM.io (·.createDirAll (join dir assetsDir))
+    FsM.io (·.createDirAll (join dir mediaDir))
+    FsM.io (·.touch (join dir logFile))
+  let requested := Manifest.ofSettings data keys
+  let manifestPath := join dir walletManifestFile
+  match ← onFs (FsM.readText manifestPath) with
+  | some text => Net.ofResult ((Manifest.read text).bind (·.checkSettings requested))
+  | none =>
+    if (← get).fs.exists_ (join dir dbFile) then
+      if data.addressReuseVanilla then
+        throw (.walletSettingMismatch "address_reuse_vanilla" "false" "true")
+      if data.addressReuseColoredAuto then
+        throw (.walletSettingMismatch "address_reuse_colored_auto" "false" "true")
+  -- `setup_db`, `setup_bdk`
+  let base ← match ← readDb dir with
+    | some s => do Net.ofResult (checkBdk s data keys); pure s
+    | none => do
+      let w : Wallet := { data, keys }
+      writeDb dir w
+      pure w
+  -- `setup_rgb`
+  if data.supportedSchemas.isEmpty then throw .noSupportedSchemas
+  if data.bitcoinNetwork == .mainnet && !data.allowRecklessSchemas then
+    if let some s := data.supportedSchemas.find? (!·.allowedOnMainnet) then
+      throw (.cannotUseSchemaOnMainnet s)
+  let stock := data.supportedSchemas.foldl (fun st s => st.importSchema s.rules) base.stock
+  -- the manifest, then the lock for the wallet's lifetime
+  modify fun world => { world with fs := world.fs.write manifestPath (.file requested.render) }
+  modify fun world => { world with fs := { world.fs with locks := world.fs.locks ++ [dir] } }
+  return { base with data, keys, stock, onlineId := none, evmChains := [], proxyAuthKeys := [] }
+
+end Lifecycle
+
+namespace Wallet
+
+/-- `Wallet::new`: the key checks, a positive allocation cap, the directory lock (the directory
+is made), then the steps of `Lifecycle.newLocked`. -/
+def new (data : WalletData) (keys : SinglesigKeys) : Net Wallet := do
+  let _ ← Net.ofResult (keys.buildDescriptors data.bitcoinNetwork)
+  if data.maxAllocationsPerUtxo == 0 then throw .noMaxAllocationsPerUtxo
+  let dir ← Lifecycle.onFs (Backup.lockWalletDir data.dataDir keys.masterFingerprint true)
+  Lifecycle.newLocked data keys dir
+
+/-- `Wallet::load`: the directory lock (no directory is made), the manifest, which must name the
+fingerprint, then the wallet `new` opens with the manifest's settings, the data directory as
+given and the mnemonic given (watch-only without one). -/
+def load (dataDir fingerprint : String) (mnemonic : Option String) : Net Wallet := do
+  let dir ← Lifecycle.onFs (Backup.lockWalletDir dataDir fingerprint false)
+  let path := join dir walletManifestFile
+  let some text ← Lifecycle.onFs (FsM.readText path) | throw (.inexistentWalletManifest path)
+  let m ← Net.ofResult (Manifest.read text)
+  if m.masterFingerprint != fingerprint then throw .fingerprintMismatch
+  let (data, keys) := m.toSettings dataDir mnemonic
+  let _ ← Net.ofResult (keys.buildDescriptors data.bitcoinNetwork)
+  Lifecycle.newLocked data keys dir
+
+/-- Drop the wallet: its state goes to its database file and the directory lock is released. -/
+def close (w : Wallet) (world : World) : World :=
+  let world := ((Lifecycle.writeDb w.walletDir w).exec world).2
+  { world with fs := { world.fs with locks := world.fs.locks.erase w.walletDir } }
+
+/-- `backup(backup_path, password)`: the backup time is committed, then the wallet directory is
+archived and encrypted; on error the previous `backup_info` row is put back. `salt` and `nonce`
+stand for rgb-lib's random characters, `scryptParams` for those of `backup_customize`. -/
+def backup (w : Wallet) (backupPath password salt nonce : String)
+    (scryptParams : Backup.ScryptParams := {}) : Net Wallet := do
+  let info := Backup.update (some w.db.backupInfo) true (← Net.now)
+  let w' := { w with db := { w.db with backupInfo := info } }
+  Lifecycle.writeDb w.walletDir w'
+  match Backup.backupRaw (← get).fs w.walletDir backupPath password salt nonce scryptParams with
+  | .ok fs => modify fun world => { world with fs := fs }; return w'
+  | .error e => Lifecycle.writeDb w.walletDir w; throw e
+
+end Wallet
+
+/-- `restore_backup(backup_path, password, target_dir)` on the world's file system; the log is
+named by the world's clock. -/
+def restoreBackup (backupPath password targetDir : String) : Net Unit := do
+  Lifecycle.onFs (Backup.restore backupPath password targetDir (← Net.now))
+
+end Rgb.Lib
