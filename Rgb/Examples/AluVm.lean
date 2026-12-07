@@ -47,6 +47,7 @@ def div (sg wr : Bool) (b : RegA) (s d : Nat) : Instr := .arithOp (.divA ⟨sg, 
 #guard ok [.put .a8 0 1, .putOp (.clrA .a8 0)] &&
   (regs [.put .a8 0 1, .putOp (.clrA .a8 0)]).a8 0 == none
 #guard (regs [putR .r256 3 (2 ^ 200)]).getR .r256 3 == some (2 ^ 200)
+#guard !ok [.putOp (.putR .r160 0 none)] && ok [.putOp (.putIfR .r160 0 (some 1))]
 
 /-! ## Move -/
 
@@ -55,6 +56,8 @@ def div (sg wr : Bool) (b : RegA) (s d : Nat) : Instr := .arithOp (.divA ⟨sg, 
   (regs [.put .a8 0 7, .moveOp (.movA .a8 0 1)]).a8 0 == none
 #guard (regs [.put .a8 0 7, .moveOp (.movA .a8 0 0)]).a8 0 == none
 #guard (regs [.put .a8 0 7, .moveOp (.dupA .a8 0 1)]).a8 0 == some 7
+#guard let r := regs [putR .r160 0 7, .moveOp (.dupR .r160 0 1), .moveOp (.movR .r160 0 2)]
+  r.getR .r160 0 == none && r.getR .r160 1 == some 7 && r.getR .r160 2 == some 7
 #guard let r := regs [.put .a8 0 1, .put .a8 1 2, .moveOp (.swpA .a8 0 1)]
   r.a8 0 == some 2 && r.a8 1 == some 1
 -- `cpy` into a narrower register keeps the low bytes and fails; from an empty one it passes
@@ -93,7 +96,9 @@ def div (sg wr : Bool) (b : RegA) (s d : Nat) : Instr := .arithOp (.divA ⟨sg, 
 #guard ok [.put .a8 0 3, .put .a8 1 3, .eqn .a8 0 1] &&
   !ok [.put .a8 0 3, .put .a8 1 4, .eqn .a8 0 1]
 -- byte registers compare as numbers; above 1024 bits the comparison panics
-#guard ok [putR .r256 0 (2 ^ 200), putR .r256 1 5, .cmpOp (.gtR .r256 0 1)]
+#guard ok [putR .r256 0 (2 ^ 200), putR .r256 1 5, .cmpOp (.gtR .r256 0 1)] &&
+  !ok [putR .r256 0 (2 ^ 200), putR .r256 1 5, .cmpOp (.ltR .r256 0 1)]
+#guard ok [.cmpOp (.ifnR .r512 0)] && !ok [putR .r512 0 0, .cmpOp (.ifnR .r512 0)]
 #guard panics [putR .r2048 0 (2 ^ 1500), putR .r2048 1 1, .cmpOp (.gtR .r2048 0 1)]
 -- `ifz` needs a set zero; `ifn` an empty register
 #guard !ok [.ifz .a8 0] && ok [.put .a8 0 0, .ifz .a8 0] && ok [.cmpOp (.ifnA .a8 0)]
@@ -197,6 +202,13 @@ def shifted (v s : Nat) (op : Instr) : Option Nat := (regs [.put .a8 0 v, .put .
 #guard (regs [putR .r128 0 (2 ^ 127 + 1), .put .a8 0 1, .bitOp (.scl .a8 0 (.r .r128) 0)]).getR
   .r128 0 == some 3
 #guard (regs [putR .r128 0 1, .bitOp (.revR .r128 0)]).getR .r128 0 == some (2 ^ 127)
+#guard let c := [putR .r128 0 3, .put .a8 0 1, .bitOp (.shrR .a8 0 .r128 0)]
+  ok c && (regs c).getR .r128 0 == some 1
+#guard (regs [putR .r128 0 1, .put .a8 0 1, .bitOp (.scr .a8 0 (.r .r128) 0)]).getR .r128 0 ==
+  some (2 ^ 127)
+-- an empty byte register stays empty and leaves `st0`
+#guard ok [.bitOp (.shrR .a8 0 .r128 0)] &&
+  (regs [.bitOp (.shrR .a8 0 .r128 0)]).getR .r128 0 == none
 
 /-! ## Byte strings -/
 
@@ -269,6 +281,15 @@ def con (n : Nat) : Option Nat × Option Nat :=
 def helper (code : List Instr) : Lib := ⟨"alu:helper", code⟩
 def helperSite : LibSite := ⟨"alu:helper", 0⟩
 
+-- AluVM's `core_regs.rs` tests: calls push return sites that `ret` pops in turn; a full stack
+-- takes no call
+#guard let site (n : Nat) : LibSite := ⟨"alu:test", n⟩
+  match (({} : CoreRegs).call (site 3)).bind (·.call (site 7)) with
+  | some r => r.cp0 == 2 && (r.ret?.map (·.1)) == some (site 7) &&
+    ((r.ret?.bind (·.2.ret?)).map (·.1)) == some (site 3) &&
+    ((r.ret?.bind (·.2.ret?)).bind (·.2.ret?)).isNone
+  | none => false
+#guard (({ cp0 := 65535 } : CoreRegs).call ⟨"alu:test", 3⟩).isNone
 -- AluVM's `vm.rs` tests: a routine and a call return after themselves, also by running off the
 -- end of their code; a call into an absent library fails
 #guard !ok [.routine 4, .fail, .ret] && ok [.routine 4, .ret, .ret]

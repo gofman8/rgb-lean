@@ -46,8 +46,10 @@ transaction hash the same 64 bytes when the node's children are the transaction'
 halves, so that node has the transaction's id (`Bitcoin.Merkle`); the model does not
 size transactions and takes any it splits as 64 bytes long.
 
-The proxy layer uses a 32-byte stand-in for SHA-256 that the model assumes free of
-collisions (`Lib.ProxyCrypto`): a key is a seed, its public key the hash of it, a
+AluVM's digest instructions write stand-in bytes built on the model's digest of the
+string (`Consensus.Alu`), which the model assumes free of collisions. The proxy layer
+uses a 32-byte stand-in for SHA-256 that the model assumes free of collisions
+(`Lib.ProxyCrypto`): a key is a seed, its public key the hash of it, a
 signature its public key and the hash of the message. BIP32 keys are 64-bit
 fingerprints of their seed and path (`Lib.Keys`), and hub file ids 32 bits of a
 digest of the file (`Lib.Multisig`), where the hub takes the whole SHA-256. An
@@ -297,9 +299,9 @@ that the model does not check (see Model simplifications).
   `u16` cofactor and a `u32` position; an SPV proof path of at most 32 hashes, a block
   height of at least 1 and a `u32` position.
 - The VM has no float registers or instructions. An entry or a jump into the middle of
-  an instruction fails, where AluVM decodes from that byte. Digest instructions write
-  stand-in bytes built on the model's digests. A routine that makes AluVM panic fails
-  with its error code, where rgb-lib's process aborts.
+  an instruction fails, where AluVM decodes from that byte. A routine that makes AluVM
+  panic fails with its error code, where rgb-lib's process aborts. Library ids are
+  symbolic: call targets are ordered by their text, where AluVM orders them by hash.
 - An issuance whose name or reject list URL holds an ASCII control character returns an
   `internal` error where rgb-lib's contract builder panics.
 - PSBT keys are typed, so `InvalidContractId` never arises; bytes another tool wrote never
