@@ -37,6 +37,9 @@ structure PsbtInput where
   tapKeySig : Option TxSig := none
   /-- Taproot script-path signatures (`tap_script_sigs`). -/
   tapScriptSigs : List TxSig := []
+  /-- The origins of the keys of a script-path leaf (`tap_key_origins` with leaf hashes): a
+  multisig input's cosigner keys. -/
+  leafOrigins : List KeyOrigin := []
   /-- `final_script_witness`. -/
   finalWitness : Option TxSig := none
   deriving DecidableEq, Repr, Inhabited
@@ -46,6 +49,26 @@ structure Psbt where
   tx : Tx
   inputs : List PsbtInput
   deriving DecidableEq, Repr, Inhabited
+
+/-- `Input::combine`: the fields `a` lacks taken from `b` (a witness UTXO taken this way drops the
+non-witness one), the signatures and key origins of both. -/
+def PsbtInput.combine (a b : PsbtInput) : PsbtInput :=
+  let nonWitness := a.nonWitnessUtxo <|> b.nonWitnessUtxo
+  let (witnessUtxo, nonWitnessUtxo) := match a.witnessUtxo, b.witnessUtxo with
+    | none, some u => (some u, none)
+    | u, _ => (u, nonWitness)
+  { witnessUtxo, nonWitnessUtxo, sighashType := a.sighashType <|> b.sighashType
+    origin := a.origin <|> b.origin, partialSigs := (a.partialSigs ++ b.partialSigs).eraseDups
+    tapKeySig := a.tapKeySig <|> b.tapKeySig
+    tapScriptSigs := (a.tapScriptSigs ++ b.tapScriptSigs).eraseDups
+    leafOrigins := (a.leafOrigins ++ b.leafOrigins).eraseDups
+    finalWitness := a.finalWitness <|> b.finalWitness }
+
+/-- `Psbt::combine`: PSBTs of the same unsigned transaction, each input combined; another
+transaction is refused (`UnexpectedUnsignedTx`). -/
+def Psbt.combine? (a b : Psbt) : Option Psbt :=
+  if a.tx != b.tx then none
+  else some { a with inputs := (a.inputs.zip b.inputs).map fun (x, y) => x.combine y }
 
 /-- The id of the PSBT's unsigned transaction. -/
 def Psbt.txid (p : Psbt) : Txid := p.tx.txid

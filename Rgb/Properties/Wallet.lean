@@ -433,4 +433,26 @@ theorem Tx.txid_withWitness (tx : Tx) (ws : List (Option TxSig)) :
 theorem Wallet.finalizeInputs_noInputs (w : Wallet) (tx : Tx) :
     (w.finalizeInputs { tx, inputs := [] }).2 = true := rfl
 
+/-! ## The hooks of a multisig wallet -/
+
+/-- A singlesig wallet accepts a transfer without asking a hub. -/
+theorem Wallet.hubAcceptStatus_singlesig (w : Wallet) (bi : Nat) (world : World)
+    (h : w.isMultisig = false) : (w.hubAcceptStatus bi).exec world = (.ok (some true), world) := by
+  simp [Wallet.hubAcceptStatus, h]; rfl
+
+/-- A singlesig wallet finds no failure registered on a hub. -/
+theorem Wallet.hubFailStatus_singlesig (w : Wallet) (bi : Nat) (world : World)
+    (h : w.isMultisig = false) : (w.hubFailStatus bi).exec world = (.ok false, world) := by
+  simp [Wallet.hubFailStatus, h]; rfl
+
+/-- A singlesig wallet registers no failure on a hub. -/
+theorem Wallet.setHubFailStatus_singlesig (w : Wallet) (bi : Nat) (world : World)
+    (h : w.isMultisig = false) : (w.setHubFailStatus bi).exec world = (.ok (), world) := by
+  simp [Wallet.setHubFailStatus, h]; rfl
+
+/-- The scripts `get_new_addresses` reveals include the one at the index the hub handed out. -/
+theorem Wallet.hubRevealNext_gt (next first count : Nat) (h : 0 < count) :
+    first < Wallet.hubRevealNext next first count := by
+  unfold Wallet.hubRevealNext; split <;> omega
+
 end Rgb.Lib

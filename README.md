@@ -301,11 +301,17 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
   recipients from invoices, open invoices, mints, an expiry read as `i64`;
   recipient ids and scripts.
 - `Multisig`: key derivation and mnemonics, account keys of each side; backup encryption, `backup_info` and
-  restore; a 2-of-3 multisig group with a watch-only user through the hub: an
-  issuance every wallet processes in order, a send that needs two ACKs, operations
-  discarded by NACKs, the order rules, addresses, transfer decisions, the receive
-  data cosigners import, a send failed before a cosigner processes it, a restored
-  wallet; a threshold of 1.
+  restore; a 2-of-3 multisig group of wallets with a watch-only user through the hub: going
+  online (the URL, the hub, the version, the token) and the calls of a wallet never online,
+  vanilla addresses the hub hands out, UTXOs created with two ACKs signed by the cosigners'
+  signers and executed by every wallet, an NIA issuance every wallet imports in order, a send to a
+  proxy recipient that needs two ACKs (its review, the ACK checks, the execution by each wallet,
+  the hub's accept decision, the settlement), operations discarded by NACKs, the order rules, a
+  legacy operation, a witness receive every wallet imports and its cosigner fails, the receive data
+  cosigners import, a send failed before a cosigner processes it, an approved operation the
+  descriptors cannot finalize, an IFA inflation and burn, a restored wallet resuming at its
+  backup's sync point, a hub threshold the descriptors do not share, `inspect_psbt`,
+  `finalize_psbt`, `export_contract` and the media directory of a multisig wallet.
 - `Contracts`: contract import and export through files (the import's path, size and
   loading checks in rgb-lib's order, an export never overwriting its file), out-of-band
   consignment files (one out of the bounds of its types does not load), fee estimation through the session's indexer, from Esplora, Electrum or
@@ -404,7 +410,10 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
 - `list_assets` depends on its filter only through the schemas asked for, an empty filter asking
   for all; the metadata of an unknown asset is refused; a known media digest keeps its row; saving
   an asset takes one database-wide row index;
-- a scope cuts the full transfer listing; the listing fails only for an unknown asset or batch.
+- a scope cuts the full transfer listing; the listing fails only for an unknown asset or batch;
+- a singlesig wallet answers the hub hooks without a hub: it accepts a transfer and finds and
+  registers no failure; the scripts `get_new_addresses` reveals include the index the hub handed
+  out.
 
 ## Model simplifications
 
@@ -435,8 +444,7 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
 - `list_transactions` lists one block's transactions in BDK's canonical order, where BDK's
   sort leaves them in no set order; a funding transaction without inputs pays no fee.
 - `inspect_psbt` gives symbolic address and script texts (an external script other than P2PKH
-  and P2SH is its own text) and the model's size of the transaction; the multisig wallet's forms of
-  `inspect_psbt` and `inspect_fascia` are not modelled.
+  and P2SH is its own text) and the model's size of the transaction.
 - The bounds marked checked on ingestion in "Bounds at a glance" hold as RGB decodes or
   builds no value outside them; validation does not check them, so a witness bundle with no
   transition validates, and so does a transition without inputs, without which validation
@@ -470,8 +478,7 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
   and URLs are matched as given. `fill_spv_proofs` reports a server that does not answer with
   that text, where rgb-lib's resolver client words it. A Bitcoin Core session
   syncs script by script as the others do, where rgb-lib applies every block since its last
-  checkpoint and the mempool. A multisig wallet has no `sync` call and goes online without an
-  indexer config. An
+  checkpoint and the mempool. An
   output belongs to the wallet by the current window of revealed scripts and lookahead, where BDK
   indexes it when its transaction enters the graph. Funding transactions (without inputs) are
   coinbases for BDK's canonical view only: their outputs are mature at once. A step that fails
@@ -486,10 +493,12 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
   64 KiB; any format of the many more `file-format` knows reads as text or binary. rgb-lib saves a token's attachments in no fixed order; the model saves them in id order,
   which only matters when two attachments share a digest with different media types.
 - Whether a wallet accepts received mints (a multisig wallet does not) is a field of the wallet.
-- A multisig sync applies the failures cosigners registered on the hub to the transfers waiting
-  for their counterparty; the rest of a refresh needs the counterparty, whose readiness is an
-  input of `refreshTransfer`. The `_begin` of a multisig `_init` is given, with the colored
-  addresses it takes from the hub; the hub URL check approximates the URL parser.
+- The hub URL check approximates the URL parser. A multisig signature names the cosigner key that
+  made it, and BDK's finalizer counts the distinct cosigner keys of an input's index against the
+  keychain's threshold. The operation data a multisig send, inflation or burn posts is the
+  initiator's `PendingOp`; the `hub_ops` cache is the list of the file ids a wallet downloaded. An
+  issued contract allocation on an output a sync does not find gives `internal` where rgb-lib
+  panics.
 - A multisig witness receive whose invoice pays a concealed seal returns an `internal` error
   where rgb-lib panics.
 - A wallet database file holds the index of a snapshot of the wallet the world keeps
@@ -499,8 +508,7 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
   a trailing `/` is dropped (no symbolic links), a restore stages in `.tmp` where rgb-lib draws a
   random name, and concurrent opens are shown one after the other. The files of `World.files`
   stay apart from the file system: backups leave them out and a wallet's restored copy shares
-  them. The hub calls of a multisig wallet run on a `Multisig.Party`, apart from the `Wallet`
-  `MultisigWallet::new` opens.
+  them.
   A migration changes the snapshot as its SQL changes the tables: a table it creates is empty and
   a column it adds takes its default; the record lists the migrations in the order they were
   applied. A legacy BDK store is text: the magic bytes, then one changeset entry per line with

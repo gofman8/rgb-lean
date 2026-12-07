@@ -332,7 +332,8 @@ session with a new handle: the proxy keys, the indexer connected (`IndexerNet.co
 chains; a failure keeps the old session. Unless skipped, the consistency check follows: a colored
 then a vanilla full scan through the session's indexer, after which every unspent existing TXO
 must be one of BDK's unspent outputs or an input of an outgoing transfer waiting for its
-counterparty, and every `media` row's file must be in the media directory. A failed check keeps the
+counterparty (not for a multisig wallet, which skips both), and every `media` row's file must be
+in the media directory. A failed check keeps the
 session and BDK's view, the database changes of its syncs roll back. -/
 def goOnline (w : Wallet) (world : World) (skipConsistencyCheck : Bool := false)
     (evmChains : List (Nat × Evm.EvmChain) := []) (proxyAuthKeys : List (String × String) := [])
@@ -355,7 +356,8 @@ def goOnline (w : Wallet) (world : World) (skipConsistencyCheck : Bool := false)
   let w := { w with onlineId := some o.id, indexer := some s, evmChains := chains
                     proxyAuthKeys := keys, vanillaSyncLookback, failedWitnessReceiveGraceSecs }
   if skipConsistencyCheck then (w, o, .ok ()) else
-  let scanned := do
+  -- a multisig wallet runs no UTXO check (`wallet_specific_consistency_checks`)
+  let scanned := if w.isMultisig then .ok w else do
     let c ← w.syncBdkAndDbTxos world ⟨.colored, .fullScan⟩ false
     c.syncBdkAndDbTxos world ⟨.vanilla vanillaSyncLookback, .fullScan⟩ false
   match scanned with
@@ -366,7 +368,7 @@ def goOnline (w : Wallet) (world : World) (skipConsistencyCheck : Bool := false)
     !b.incoming && b.status == .waitingCounterparty).filterMap (·.txid)
   let spentByOwn := (synced.canonicalTxs.filter (waiting.contains ·.1.txid)).flatMap
     fun (tx, _) => tx.inputs.map (·.prevout)
-  let diff := synced.db.txos.filter fun t =>
+  let diff := if w.isMultisig then [] else synced.db.txos.filter fun t =>
     !t.spent && t.exists_ && !utxos.contains t.outpoint && !spentByOwn.contains t.outpoint
   if !diff.isEmpty then (w.keepBdk synced, o,
     .error (.inconsistency s!"spent bitcoins with another wallet: {diff.map (·.outpoint)}"))

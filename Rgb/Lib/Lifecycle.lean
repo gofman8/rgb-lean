@@ -33,7 +33,7 @@ namespace Wallet
 
 /-- What the database keeps of a wallet: all but the mnemonic and the online session. -/
 def stored (w : Wallet) : Wallet :=
-  { w with keys := w.keys.withoutMnemonic, onlineId := none, evmChains := [],
+  { w with keys := w.keys.withoutMnemonic, onlineId := none, hub := none, evmChains := [],
            proxyAuthKeys := [] }
 
 /-- `backup_info`: whether an operation came after the last backup. -/
@@ -187,7 +187,8 @@ def newLocked (data : WalletData) (keys : WalletKeys) (dir : String) : Net Walle
   if let some requested := requested? then
     modify fun world => { world with fs := world.fs.write manifestPath (.file requested.render) }
   modify fun world => { world with fs := { world.fs with locks := world.fs.locks ++ [dir] } }
-  return { base with data, keys, stock, onlineId := none, evmChains := [], proxyAuthKeys := []
+  return { base with data, keys, stock, onlineId := none, hub := none, evmChains := []
+                     proxyAuthKeys := []
                      acceptsReceivedMints := keys.multisig?.isNone }
 
 end Lifecycle

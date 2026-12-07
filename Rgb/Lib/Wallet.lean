@@ -62,6 +62,8 @@ structure WalletFiles where
   /-- The consignments each operation wrote, by txid, then asset (`consignment_out` in the
   operation's directory). -/
   sent : List (Txid × List (String × Consignment)) := []
+  /-- Ids of the hub files a multisig wallet's `hub_ops` cache holds. -/
+  hubOps : List String := []
   deriving Repr, Inhabited
 
 /-- The consignments the operation of `txid` wrote, by asset. -/
@@ -340,6 +342,11 @@ def BitcoinNetwork.ofStr (s : String) : Result BitcoinNetwork :=
   | "signetcustom" => .ok .signetCustom
   | _ => .error (.invalidBitcoinNetwork s)
 
+/-- The taproot script, or key, of index `i` of a keychain named `keychain` under `seed`: a
+fingerprint, or a multisig wallet's directory name. -/
+def taprootScript (seed keychain : String) (i : Nat) : Script :=
+  .p2tr (Digest.of "address" [encode seed, encode keychain, encode i])
+
 namespace Wallet
 
 def fingerprint (w : Wallet) : String := w.keys.masterFingerprint
@@ -402,7 +409,7 @@ def receivedAt (w : Wallet) (files : WalletFiles) (path : String) : Bool :=
 
 def script (w : Wallet) (keychain : String) (i : Nat) : Script :=
   match w.keys.witnessVersion with
-  | .taproot => .p2tr (Digest.of "address" [encode w.fingerprint, encode keychain, encode i])
+  | .taproot => taprootScript w.fingerprint keychain i
   | .segwitV0 => .p2wpkh s!"{w.fingerprint}/{keychain}/{i}"
 
 /-- The name of a vanilla keychain: `vanilla` for the default one, `vanilla/k` for keychain `k`. -/

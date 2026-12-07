@@ -59,7 +59,7 @@ structure PendingOp where
   extra : List (String × Outpoint × Assignment × Option Outpoint) := []
   /-- The bitcoin change output: its vout and sats (`btc_change`). -/
   btcChange : Option (Nat × Nat) := none
-  deriving Repr, Inhabited
+  deriving DecidableEq, Repr, Inhabited
 
 /-- The kind of the operation's main transition. -/
 def PendingOp.kind (op : PendingOp) : TypeOfTransition := op.main.kind
@@ -67,5 +67,9 @@ def PendingOp.kind (op : PendingOp) : TypeOfTransition := op.main.kind
 /-- The entropy of the operation's MPC commitment (`InfoBatchTransfer.entropy`). -/
 def PendingOp.entropy (op : PendingOp) : UInt64 :=
   (op.fascia.bind (·.sealWitness.mpcBlock.entropy)).getD 0
+
+/-- Whether the operation has transfers, all with main transition `t` (`is_operation`). -/
+def PendingOp.isOperation (op : PendingOp) (t : TypeOfTransition) : Bool :=
+  !op.recipients.isEmpty && op.kind == t
 
 end Rgb.Lib

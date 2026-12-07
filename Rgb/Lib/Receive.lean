@@ -25,6 +25,35 @@ the wallets' codec (`Rgb.Lib.InvoiceCodec`), so `Invoice.new` reads it back; rec
 
 namespace Rgb.Lib
 
+/-- What a receive creates before it is stored (`ReceiveDataInternal`). -/
+structure ReceiveDataInternal where
+  assetId : Option String
+  /-- The requested assignment, narrowed by the schema (`detected_assignment`). -/
+  assignment : Assignment
+  policy : ReceiveAmountPolicy
+  invoice : String
+  recipientId : String
+  /-- The proxy URLs of the invoice's endpoints. -/
+  endpoints : List String
+  createdAt : Nat
+  expiration : Nat
+  /-- A blind receive's seal. -/
+  blindSeal : Option GraphSeal
+  recipientType : RecipientTypeFull
+  /-- A witness receive's script. -/
+  script : Option Script
+  operationSecretKey : String
+  recipientPubkey : String
+  encryption : Encryption
+  retentionDeadline : Option Nat
+  quota : Nat
+  invoiceDeadline : Option Nat
+  receiveDir : Option String
+  address : Option String
+  /-- Transfers of earlier witness receives on the address that start sharing their data. -/
+  earlierToShare : List Nat
+  deriving Repr, Inhabited
+
 namespace Wallet
 
 /-- Narrow the requested assignment for the asset's schema (rgb-lib's receive rule). -/
@@ -92,42 +121,14 @@ def reserveOnProxies (w : Wallet) (urls : List String) (invoiceId : String) (exp
   set { world with proxies := world.proxies.map fun (u, s) => (u, keep u s) }
   Net.ofResult deadline
 
-/-- What a receive creates before it is stored (`ReceiveDataInternal`). -/
-structure ReceiveDataInternal where
-  assetId : Option String
-  /-- The requested assignment, narrowed by the schema (`detected_assignment`). -/
-  assignment : Assignment
-  policy : ReceiveAmountPolicy
-  invoice : String
-  recipientId : String
-  /-- The proxy URLs of the invoice's endpoints. -/
-  endpoints : List String
-  createdAt : Nat
-  expiration : Nat
-  /-- A blind receive's seal. -/
-  blindSeal : Option GraphSeal
-  recipientType : RecipientTypeFull
-  /-- A witness receive's script. -/
-  script : Option Script
-  operationSecretKey : String
-  recipientPubkey : String
-  encryption : Encryption
-  retentionDeadline : Option Nat
-  quota : Nat
-  invoiceDeadline : Option Nat
-  receiveDir : Option String
-  address : Option String
-  /-- Transfers of earlier witness receives on the address that start sharing their data. -/
-  earlierToShare : List Nat
-  deriving Repr, Inhabited
-
 /-- `create_receive_data` (`blind_receive` when `witness = false`, else `witness_receive`), checks
-in rgb-lib's order; a multisig wallet's new address comes from its hub. With transport endpoints the invoice is reserved on its proxies first: a
-blind receive keeps their retention deadline, and a reusable invoice (`quota > 1`) gets an
-invoice row live until that deadline plus the clock skew margin. A witness receive may reuse an
-address the wallet revealed, unless an earlier witness receive on it used the out-of-band
-exchange. The transfer keeps the receive amount policy, which needs a non-zero amount unless it is
-`whatever`. A receive failing after a proxy took the reservation leaves it there. -/
+in rgb-lib's order; a multisig wallet's new address comes from its hub. With transport endpoints
+the invoice is reserved on its proxies first: a blind receive keeps their retention deadline, and
+a reusable invoice (`quota > 1`) gets an invoice row live until that deadline plus the clock skew
+margin. A witness receive may reuse an address the wallet revealed, unless an earlier witness
+receive on it used the out-of-band exchange. The transfer keeps the receive amount policy, which
+needs a non-zero amount unless it is `whatever`. A receive failing after a proxy took the
+reservation leaves it there. -/
 def createReceiveData (w : Wallet) (witness : Bool) (assetId : Option String)
     (assignment : Assignment) (expiration : Nat) (endpoints : List String := [])
     (quota : Nat := 1) (online : Option Online := none) (address : Option String := none)

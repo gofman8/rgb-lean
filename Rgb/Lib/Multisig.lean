@@ -1,37 +1,35 @@
-import Rgb.Lib.Wallet
-import Rgb.Lib.ProxyCrypto
-import Rgb.Invoice.Invoice
-import Rgb.Lib.InvoiceCodec
+import Rgb.Lib.Contracts
+import Rgb.Lib.Operations
 
 /-!
 # rgb-lib multisig wallets
 
-How the cosigners of a multisig group (`Lib.MultisigKeys`) coordinate through the multisig hub (`wallet/multisig.rs`, `api/multisig_hub.rs`).
+A multisig wallet (`MultisigWallet`, `wallet/multisig.rs`) is a wallet with the keys of a group
+(`Lib.MultisigKeys`) that coordinates through a hub (`Lib.Hub`): its stash, database rows,
+balances and listings are a wallet's, and the operations every wallet shares run with the hooks
+of `Lib.HubClient`. Every cosigner runs its own wallet with the same keys and derives the same
+scripts.
 
-Every cosigner runs its own wallet with the same keys. A cosigner initiates an
-operation by posting it to the hub with its unsigned PSBT; the cosigners answer with
-an ACK (the PSBT signed) or a NACK. The hub approves the operation when the ACKs
-reach the threshold and discards it when they can no longer reach it. Each wallet
-processes the hub's operations one at a time, in index order (`sync_with_hub`): an
-approved operation is executed (its PSBTs combined, finalized and broadcast), a
-discarded one skipped, and either is then marked processed on the hub. Issuances and
-receives are approved when they are posted. A watch-only user reads the hub and
-follows the cosigners' decisions but cannot change anything.
+A cosigner initiates an operation with a dry-run `_begin` and posts it to the hub with its
+unsigned PSBT (`*_init`); the cosigners answer with an ACK (the PSBT signed by their own
+singlesig signer) or a NACK. The hub approves the operation when the ACKs reach the threshold and
+discards it when they can no longer reach it. Each wallet processes the hub's operations one at a
+time, in index order (`sync_with_hub`): an approved operation is executed (its signed PSBTs
+combined, finalized with the wallet's descriptors, and ended as a singlesig `_end` ends it), a
+discarded one skipped, and either is then marked processed on the hub. Issuances and receives
+are approved when they are posted: the other wallets import the contract or the receive. A
+watch-only user reads the hub and follows the cosigners' decisions but changes nothing.
 
-The hub server is not part of rgb-lib, so its rules are UNCERTAIN from rgb-lib's
-side: the model takes them from the rgb-multisig-hub server source, and the rgb-lib
-tests agree with them. Each hub rule says so. Wallet calls run in `WalletM`: they
-change the wallet and the hub, and changes made before an error stay (a hub call
-that succeeded is not undone).
+Calls run in `WalletM`, on the wallet and the world: what a call does to the hub, the proxies, the
+chain and the files stays when it fails afterwards, while the wallet keeps the changes of the
+database transactions (`txn`) that committed.
 -/
 
 namespace Rgb.Lib
 
-open Bip32
-
 namespace Multisig
 
-/-! ## The wallet side -/
+/-! ## Results -/
 
 /-- Voting status of an operation, as the wallet reports it (`MultisigVotingStatus`). -/
 structure MultisigVotingStatus where
@@ -58,7 +56,7 @@ structure OperationDetails where
 is to review (pending, not answered yet), pending (answered), completed (approved and
 executed) or discarded; issuances and receives are completed. -/
 inductive Operation where
-  | toReview (t : OperationType) (psbt : String) (details : Option OperationDetails)
+  | toReview (t : OperationType) (psbt : Psbt) (details : Option OperationDetails)
     (status : MultisigVotingStatus)
   | pending (t : OperationType) (details : Option OperationDetails) (status : MultisigVotingStatus)
   | completed (t : OperationType) (txid : String) (details : Option OperationDetails)
@@ -77,128 +75,54 @@ structure OperationInfo where
   operation : Operation
   deriving DecidableEq, Repr, Inhabited
 
-/-- An answer to an operation (`RespondToOperation`): an ACK with the signed PSBT, or a NACK. -/
+/-- An answer to an operation (`RespondToOperation`): an ACK with the signed PSBT (parsed, or the
+text of its parse error), or a NACK. -/
 inductive RespondToOperation where
-  | ack (psbt : String)
+  | ack (psbt : Except String Psbt)
   | nack
-  deriving DecidableEq, Repr, Inhabited
 
-/-- What an `_init` returns (`InitOperationResult`): the unsigned PSBT and the index. -/
+/-- What an `_init` returns (`InitOperationResult`): the unsigned PSBT and the operation index. -/
 structure InitOperationResult where
-  psbt : String
+  psbt : Psbt
   operationIdx : Nat
   deriving DecidableEq, Repr, Inhabited
 
-/-- A batch transfer of a wallet, as far as the hub coordination reads it. Cosigners
-process operations in the same order, so a transfer has the same index in every
-wallet of the group. -/
-structure LocalTransfer where
-  idx : Nat
-  /-- Transaction of an outgoing transfer. -/
-  txid : Option String := none
-  incoming : Bool
-  status : TransferStatus
-  deriving DecidableEq, Repr, Inhabited
+/-! ## Calls -/
 
-/-- A multisig wallet: one cosigner's wallet, or a watch-only one. -/
-structure Party where
-  /-- Hub token: the cosigner's colored account xpub; `none` for a watch-only user. -/
-  token : Option String
-  /-- Role learned at `go_online`; `none` while offline. -/
-  role : Option UserRole := none
-  /-- The wallet's Bitcoin network. -/
-  network : BitcoinNetwork := .regtest
-  /-- The `backup_info` row: backup times and the last processed operation. -/
-  backupInfo : Option DbBackupInfo := none
-  /-- Derivation index of the colored and the vanilla keychain (`none`: no address). -/
-  coloredIndex : Option Nat := none
-  vanillaIndex : Option Nat := none
-  /-- Ids of the files cached in `hub_ops`. -/
-  cache : List String := []
-  /-- Operations executed here, with their transaction. -/
-  executed : List (Nat × String) := []
-  /-- Imported assets. -/
-  assets : List String := []
-  transfers : List LocalTransfer := []
-  deriving DecidableEq, Repr, Inhabited
+/-- A multisig wallet call: the wallet and the world. -/
+abbrev WalletM := ExceptT Error (StateM (Wallet × World))
 
-namespace Party
+/-- The wallet. -/
+def wallet : WalletM Wallet := return (← get).1
 
-/-- The hub user of the wallet's token. -/
-def user (p : Party) : HubUser :=
-  match p.token with
-  | some x => .cosigner x
-  | none => .watchOnly
-
-/-- `get_local_last_processed_operation_idx`: the stored sync point, 0 at first. -/
-def lastProcessed (p : Party) : Nat := (p.backupInfo.bind (·.lastProcessedOperationIdx)).getD 0
-
-/-- A backup is required (`backup_info`). -/
-def backupRequired (p : Party) : Bool := Backup.required p.backupInfo
-
-/-- Index of the next batch transfer. -/
-def nextTransferIdx (p : Party) : Nat := p.transfers.length + 1
-
-/-- Store a batch transfer. -/
-def addTransfer (p : Party) (t : LocalTransfer) : Party :=
-  { p with transfers := p.transfers ++ [t] }
-
-/-- Set the status of a batch transfer. -/
-def setStatus (p : Party) (idx : Nat) (s : TransferStatus) : Party :=
-  { p with transfers := p.transfers.map fun t =>
-      if t.idx == idx then { t with status := s } else t }
-
-/-- Status of a batch transfer. -/
-def status? (p : Party) (idx : Nat) : Option TransferStatus :=
-  (p.transfers.find? (·.idx == idx)).map (·.status)
-
-/-- Record a state change in `backup_info`, with the index of a processed operation. -/
-def record (p : Party) (now : Nat) (idx : Option Nat := none) : Party :=
-  { p with backupInfo := some (Backup.update p.backupInfo false now idx) }
-
-/-- The wallet directory as the backup model sees it: the database row and the
-`hub_ops` cache. -/
-def walletFs (p : Party) (walletDir : String) : Backup.Fs :=
-  let ops := Backup.join walletDir hubOpsDir
-  let fs := p.cache.foldl (fun fs id => fs.write (Backup.join ops id) (.file id))
-    (({} : Backup.Fs).mkdirAll ops)
-  match p.backupInfo with
-  | some i => Backup.writeInfo fs walletDir i
-  | none => fs
-
-end Party
-
-/-- A wallet call: it changes the wallet and the hub; changes made before an error stay. -/
-abbrev WalletM := EStateM Error (Party × Hub)
-
-/-- The wallet's state. -/
-def party : WalletM Party := return (← get).1
-/-- Change the wallet's state. -/
-def modifyParty (f : Party → Party) : WalletM Unit := modify fun (p, h) => (f p, h)
-/-- A result as a wallet call. -/
-def liftR (r : Result α) : WalletM α :=
+/-- A result as a call. -/
+def ofResult {α : Type} (r : Result α) : WalletM α :=
   match r with
   | .ok a => pure a
   | .error e => throw e
 
-/-- Call the hub as the wallet's user; hub errors map to rgb-lib errors (`map_hub_error`). -/
-def hub (f : Hub → HubUser → Except HubError (α × Hub)) : WalletM α := do
-  let (p, h) ← get
-  match f h p.user with
-  | .ok (a, h') => set (p, h'); pure a
-  | .error e => throw e.toError
+/-- A step on the world; the wallet stays. -/
+def net {α : Type} (x : Net α) : WalletM α := do
+  let (w, world) ← get
+  let (r, world) := x.exec world
+  set (w, world)
+  ofResult r
 
-/-- Read from the hub. -/
-def hubRead (f : Hub → HubUser → Except HubError α) : WalletM α :=
-  hub fun h u => (f h u).map (·, h)
+/-- A database transaction: the wallet's changes are kept when the body succeeds, the world's in
+any case. -/
+def txn {α : Type} (body : Wallet → Net (Wallet × α)) : WalletM α := do
+  let (w, world) ← get
+  let (r, world) := (body w).exec world
+  match r with
+  | .ok (w', a) => set (w', world); return a
+  | .error e => set (w, world); throw e
 
-/-- `check_online`: the wallet went online (`offline`). -/
-def checkOnline : WalletM Unit := do
-  if (← party).role.isNone then throw .offline
+/-- `check_online`. -/
+def checkOnline (o : Online) : WalletM Unit := do ofResult ((← wallet).checkOnline o)
 
-/-- `check_is_cosigner`: watch-only users fail with `multisigUserNotCosigner`. -/
+/-- `check_is_cosigner`: a watch-only user fails with `multisigUserNotCosigner`. -/
 def checkIsCosigner : WalletM Unit := do
-  if (← party).role != some .cosigner then throw .multisigUserNotCosigner
+  if !(← wallet).isCosigner then throw .multisigUserNotCosigner
 
 /-- `multisigUnexpectedData`: hub data the wallet cannot use. -/
 def unexpected (d : String) : Error := .multisigUnexpectedData d
@@ -245,237 +169,270 @@ def validHubUrl (url : String) : Bool := Id.run do
       port.foldl (fun n d => min 65536 (n * 10 + (d.toNat - 48))) 0 ≤ 65535
   | _ => return false
 
-/-- `go_online` (multisig part): the hub URL (`validHubUrl`), the token and the hub's
-`major.minor` rgb-lib version are checked (`multisigHubService`); the wallet takes its token's
-role. -/
-def goOnline (hubUrl : String) (localVersion : String := "0.3") : WalletM Unit := do
-  if !validHubUrl hubUrl then
+/-- `go_online`: the hub URL (`validHubUrl`), the hub's info as `user` (the token) and its
+`major.minor` rgb-lib version (`multisigHubService`), then the shared `go_online`, which runs no
+UTXO check for a multisig wallet; the wallet keeps the hub and the role it gave. -/
+def goOnline (url : String) (user : HubUser) (localVersion : String := "0.3")
+    (skipConsistencyCheck : Bool := false) (indexer : IndexerConfig := defaultIndexer) :
+    WalletM Online := do
+  if !validHubUrl url then
     throw (.multisigHubService "URL must be valid and start with http:// or https://")
-  let info ← hubRead fun h u => h.info u
+  let info ← net (hubAt url "info" user fun h u => (h.info u).map (·, h))
   if localVersion != info.rgbLibVersion then
     throw (.multisigHubService ("rgb-lib version mismatch: " ++
       s!"local version is {localVersion} but hub requires {info.rgbLibVersion}"))
-  modifyParty fun p => { p with role := some info.userRole }
+  let (w, world) ← get
+  let (w, o, r) := w.goOnline world skipConsistencyCheck (indexer := indexer)
+  set (w, world)
+  ofResult r
+  set ({ w with hub := some ⟨url, user, info.userRole⟩ }, world)
+  return o
 
 /-- `hub_info`: online (watch-only included), then the hub's info. -/
-def hubInfo : WalletM HubInfo := do
-  checkOnline
-  hubRead fun h u => h.info u
+def hubInfo (o : Online) : WalletM HubInfo := do
+  checkOnline o
+  net ((← wallet).hubRead "info" fun h u => h.info u)
 
-/-- Derivation index after revealing `k` more addresses. -/
-def reveal (di : Option Nat) (k : Nat) : Option Nat :=
-  if k == 0 then di
-  else some (match di with
-    | none => k - 1
-    | some d => d + k)
-
-/-- Address `i` of a keychain of the group's descriptors (symbolic). -/
-def addressAt (kind : KeychainKind) (i : Nat) : String :=
-  (if kind == .internal then "vanilla/" else "colored/") ++ toString i
-
-/-- `get_new_addresses`: the hub reserves `count` indices and returns the first; the
-wallet reveals addresses up to index `first + count` (up to `first + count - 1` when it
-had revealed none) and returns index `first`. -/
-def newAddressIdx (kind : KeychainKind) (count : Nat) : WalletM Nat := do
-  let first ← hub fun h u => h.bumpAddressIndices u count (kind == .internal)
-  modifyParty fun p =>
-    if kind == .internal then
-      { p with vanillaIndex := reveal p.vanillaIndex (first + count - p.vanillaIndex.getD 0) }
-    else { p with coloredIndex := reveal p.coloredIndex (first + count - p.coloredIndex.getD 0) }
-  return first
-
-/-- `get_new_addresses`, the address of index `first`. -/
-def newAddresses (kind : KeychainKind) (count : Nat) : WalletM String :=
-  addressAt kind <$> newAddressIdx kind count
-
-/-- Address part of `sync_wallet`: each keychain reveals addresses up to the hub's
-current index. -/
-def syncAddresses : WalletM Unit := do
-  let (int, ext) ← hubRead fun h u => h.currentAddressIndices u
-  let up (di hi : Option Nat) : Option Nat :=
-    match hi, di with
-    | some i, some d => some (max d i)
-    | some i, none => some i
-    | none, d => d
-  modifyParty fun p =>
-    { p with vanillaIndex := up p.vanillaIndex int, coloredIndex := up p.coloredIndex ext }
-
-/-- `get_address`: online, cosigner, a new vanilla address; a backup becomes required. -/
-def getAddress (now : Nat) : WalletM String := do
-  checkOnline
+/-- `get_address`: online, cosigner, a vanilla address the hub hands out; a backup becomes
+required. -/
+def getAddress (o : Online) : WalletM String := do
+  checkOnline o
   checkIsCosigner
-  let a ← newAddresses .internal 1
-  modifyParty (·.record now)
-  return a
+  txn fun w => do
+    let (s, w) ← w.hubNewAddress .internal
+    return (w.updateBackupInfo (← Net.now), w.addressOf s)
 
-/-! ### Transfer decisions across cosigners -/
-
-/-- `set_hub_accept_status`, before accepting or broadcasting a transfer: a cosigner
-registers its acceptance, and fails (`some false`) when a failure came first. A
-watch-only wallet follows the registered decision and waits (`none`) without one. -/
-def hubAcceptStatus (batchIdx now : Nat) : WalletM (Option Bool) := do
-  let (p, h) ← get
-  if p.role == some .cosigner then
-    match h.setTransferStatus p.user batchIdx true now with
-    | .ok (_, h') => set (p, h'); return some true
-    | .error e =>
-      if e.toError == .multisigTransferStatusMismatch then return some false else throw e.toError
-  else
-    let s ← hubRead fun h u => h.getTransferStatus u batchIdx
-    return s.map (·.accepted)
-
-/-- `get_hub_fail_status`: whether a failure of the transfer is registered. -/
-def hubFailStatus (batchIdx : Nat) : WalletM Bool := do
-  let s ← hubRead fun h u => h.getTransferStatus u batchIdx
-  return s.any (!·.accepted)
-
-/-- `fail_batch_transfer`: a cosigner first registers the failure, which an acceptance
-registered before refuses; a watch-only wallet registers nothing. -/
-def failBatchTransfer (batchIdx now : Nat) : WalletM Unit := do
-  if (← party).role == some .cosigner then
-    let _ ← hub fun h u => h.setTransferStatus u batchIdx false now
-  modifyParty (·.setStatus batchIdx .failed)
-
-/-- The hub part of refreshing a transfer waiting for its counterparty: a registered
-failure fails it; once the counterparty is `ready` (it ACKed, or its consignment came)
-the hub decision moves it on, fails it, or keeps it waiting. Returns the new status. -/
-def refreshTransfer (batchIdx : Nat) (ready : Bool) (now : Nat) : WalletM TransferStatus := do
-  let some t := (← party).transfers.find? (·.idx == batchIdx)
-    | throw (.batchTransferNotFound batchIdx)
-  if t.status != .waitingCounterparty then return t.status
-  if (← hubFailStatus batchIdx) then
-    failBatchTransfer batchIdx now
-    return .failed
-  if !ready then return t.status
-  match ← hubAcceptStatus batchIdx now with
-  | some true =>
-    modifyParty (·.setStatus batchIdx .waitingConfirmations)
-    return .waitingConfirmations
-  | some false =>
-    failBatchTransfer batchIdx now
-    return .failed
-  | none => return t.status
-
-/-- The hub part of the refresh a sync runs (`refresh_impl`): every transfer waiting for its
-counterparty whose failure is registered fails (`get_hub_fail_status`); an error on one
-transfer stops neither the others nor the sync. The rest needs the counterparty and is
-`refreshTransfer`. -/
-def refreshHubFailures (now : Nat) : WalletM Unit := do
-  for t in (← party).transfers do
-    if t.status == .waitingCounterparty then
-      try
-        if ← hubFailStatus t.idx then failBatchTransfer t.idx now
-      catch _ => pure ()
-
-/-- `fail_transfers` for one batch transfer (cosigners only). -/
-def failTransfers (batchIdx now : Nat) : WalletM Unit := do
-  checkOnline
-  checkIsCosigner
-  let some t := (← party).transfers.find? (·.idx == batchIdx)
-    | throw (.batchTransferNotFound batchIdx)
-  if !t.status.isFallible then throw .cannotFailBatchTransfer
-  failBatchTransfer batchIdx now
-  modifyParty (·.record now)
-
-/-! ### Invoices -/
-
-/-- `pay2vout?` of `invoiceCodec`: `wvout:` and the hex of a 33-byte payload. -/
-def readVout (s : String) : Except String Rgb.Invoice.Pay2Vout :=
-  if !s.startsWith "wvout:" then
-    .error s!"invalid human-readable prefix in {s} (wvout is expected)."
-  else match (Hex.toBytes? (s.drop 6).toString).filter (·.length == 33) with
-    | some b => (Rgb.Invoice.Pay2Vout.ofPayload (·.length == 32) b).mapError (·.message)
-    | none => .error s!"invalid length of identifier {s}."
-
-/-- The codec of the group's invoices: a concealed seal is `utxob:` and the hex of its digest, a
-witness output `wvout:` and the hex of its payload; contract and schema ids are not read; any 32
-bytes are an x-only key. -/
-def invoiceCodec : Rgb.Invoice.IdCodec where
-  contractId? _ := none
-  showContractId c := "rgb:" ++ digestHex c.d
-  schemaId? _ := none
-  showSchemaId sid := digestHex sid.d
-  showSchemaIdFull sid := "rgb:sch:" ++ digestHex sid.d
-  secretSeal? s := if s.startsWith "utxob:" then (digestOfHex? (s.drop 6).toString).map (⟨·⟩)
-    else none
-  showSecretSeal ss := "utxob:" ++ digestHex ss.d
-  pay2vout? := readVout
-  showPay2Vout p := "wvout:" ++ Hex.ofBytes p.toPayload
-  xOnlyValid b := b.length == 32
-
-/-- The witness output paying colored address `i` (symbolic: its taproot key holds `i`). -/
-def coloredVout (i : Nat) : Rgb.Invoice.Pay2Vout := ⟨.tr ⟨Bytes.le i 32⟩⟩
-
-/-- The address of a witness output (`script_address`, symbolic): `colored/i` for a taproot key
-holding `i`, else the hex of its payload. -/
-def voutAddress (p : Rgb.Invoice.Pay2Vout) : String :=
-  match p.payload with
-  | .tr k => addressAt .external (Bytes.leValue k.bytes)
-  | _ => Hex.ofBytes p.toPayload
-
-/-- The concealed seal of a blind receive's UTXO (symbolic). -/
-def blindedUtxo (utxo : String) : SecretSeal := ⟨Digest.of Tag.secretSeal [utxo]⟩
-
-/-- A receive's invoice (`create_receive_data`): the beneficiary, the transports, the expiration
-and the operation key's public key; the model's receives name no asset and ask for no state. -/
-def receiveInvoice (b : Rgb.Invoice.XChainNet Rgb.Invoice.Beneficiary) (endpoints : List String)
-    (expiration : Nat) (pk : String) : String :=
-  let transports := endpoints.filterMap fun e => (Rgb.Invoice.RgbTransport.parse e).toOption
-  let bl := ((Rgb.Invoice.RgbInvoiceBuilder.new b).addTransportsRaw transports).setExpiryTimestamp
-    expiration
-  (bl.setPublicKey ((Hex.toBytes? pk).getD [])).finish.display invoiceCodec
-
-/-! ### Processing operations -/
-
-/-- Hub text of marking an operation a second time. -/
+/-- The hub's text for an operation a cosigner marked already. -/
 def alreadyMarked : String :=
   "Cannot mark operation as processed: already marked this operation as processed"
 
-/-- Hub part of `mark_operation_as_processed`: a cosigner marks the operation; one it
-marked already is fine (other instances of the wallet, restored backups). Watch-only
-wallets skip it. The caller then stores the index as the sync point. -/
-def markOnHub (idx : Nat) : WalletM Unit := do
-  let (p, h) ← get
-  if p.role == some .cosigner then
-    match h.markProcessed p.user idx with
-    | .ok h' => set (p, h')
-    | .error e =>
-      if e.toError != .multisigCannotMarkOperationProcessed alreadyMarked then throw e.toError
+/-- `mark_operation_as_processed`: a cosigner marks the operation on the hub, one it marked already
+being fine (other instances of the wallet, restored backups); the backup info then takes the
+operation as the wallet's sync point. -/
+def markProcessed (w : Wallet) (idx : Nat) : Net Wallet := do
+  if w.isCosigner then
+    match ← Net.attempt (w.hubCall "markoperationprocessed" fun h u =>
+        (h.markProcessed u idx).map ((), ·)) with
+    | .ok () => pure ()
+    | .error e => if e != .multisigCannotMarkOperationProcessed alreadyMarked then throw e
+  let now ← Net.now
+  let info := { w.db.backupInfo with lastOperationTimestamp := now
+                                     lastProcessedOperationIdx := some idx }
+  return { w with db := { w.db with backupInfo := info } }
+
+/-- The last operation the wallet processed (`get_local_last_processed_operation_idx`). -/
+def lastProcessed (w : Wallet) : Nat := w.db.backupInfo.lastProcessedOperationIdx.getD 0
+
+/-! ### Issuance -/
+
+/-- The bytes of the media files of a contract in the wallet's media directory, one per
+attachment. -/
+def contractMedia (w : Wallet) (world : World) (schema : AssetSchema) (g : Genesis) :
+    List String :=
+  (extractAttachments schema g).filterMap fun a =>
+    match world.fs.get? (Backup.join w.mediaDir (Hex.ofBytes a.digest)) with
+    | some (.file t) => some t
+    | _ => none
+
+/-- `upload_and_process_issuance` once the contract is issued and saved: the contract posted as
+an issuance with its media (no seed), then the operation marked processed. The model saves the
+asset before the post, which no other step reads. -/
+def postIssuance (w : Wallet) (assetId : String) : Net Wallet := do
+  let c ← Net.ofResult (w.contractConsignment assetId)
+  let world ← get
+  let media := match AssetSchema.ofSchemaId? c.schemaId with
+    | some schema => contractMedia w world schema c.genesis
+    | none => []
+  let idx ← w.hubCall "postoperation" fun h u => h.postOperation u .issuance
+    ((.consignment, .contract c) :: media.map ((.media, .media ·))) none
+  markProcessed w idx
+
+/-- An issuance: online, cosigner, the singlesig issuance (its checks, UTXOs and save), then
+`postIssuance`, all in one database transaction. -/
+def issue {α : Type} (o : Online) (run : Wallet → Net (Wallet × α)) (assetId : α → String) :
+    WalletM α := do
+  checkOnline o
+  checkIsCosigner
+  txn fun w => do
+    let (w, a) ← run w
+    return (← postIssuance w (assetId a), a)
+
+/-- `issue_asset_nia`. -/
+def issueAssetNia (o : Online) (ticker name : String) (precision : Nat) (amounts : List Nat) :
+    WalletM AssetNIA :=
+  issue o (fun w => do Net.ofResult (w.issueAssetNia (← Net.now) ticker name precision amounts))
+    (·.assetId)
+
+/-- `issue_asset_cfa`, the media file posted with the contract. -/
+def issueAssetCfa (o : Online) (name : String) (details : Option String) (precision : Nat)
+    (amounts : List Nat) (filePath : Option String := none) : WalletM AssetCFA :=
+  issue o (fun w => do Net.ofFs (w.issueAssetCfa (← Net.now) name details precision amounts
+    filePath)) (·.assetId)
+
+/-- `issue_asset_uda`, the token's media and attachments posted with the contract. -/
+def issueAssetUda (o : Online) (ticker name : String) (details : Option String)
+    (precision : Nat) (mediaFilePath : Option String := none)
+    (attachmentsFilePaths : List String := []) : WalletM AssetUDA :=
+  issue o (fun w => do Net.ofFs (w.issueAssetUda (← Net.now) ticker name details precision
+    mediaFilePath attachmentsFilePaths)) (·.assetId)
+
+/-- `issue_asset_ifa`: no link right, linked from no contract. -/
+def issueAssetIfa (o : Online) (ticker name : String) (precision : Nat)
+    (amounts inflationAmounts : List Nat) (rejectListUrl : Option String := none) :
+    WalletM AssetIFA :=
+  issue o (fun w => do Net.ofResult (w.issueAssetIfa (← Net.now) ticker name precision amounts
+    inflationAmounts rejectListUrl)) (·.assetId)
+
+/-! ### Receives -/
+
+/-- The hex seed of an operation key. -/
+def seedHex (seed : String) : String := Hex.ofBytes (Bytes.ofString seed)
+
+/-- `receive_impl` (`blind_receive`, `witness_receive`): online, cosigner, transport endpoints
+(no out-of-band exchange), then in one database transaction the receive data created (one
+transfer per invoice, no address reused), posted with its seed, stored, the backup info and the
+operation marked processed. -/
+def receive (o : Online) (witness : Bool) (assetId : Option String) (a : Assignment)
+    (policy : ReceiveAmountPolicy) (expiration : Nat) (endpoints : List String)
+    (minConfirmations : Nat := 1) (encryption : Option Encryption := none) :
+    WalletM ReceiveData := do
+  checkOnline o
+  checkIsCosigner
+  if endpoints.isEmpty then throw .unsupportedTransportType
+  txn fun w => do
+    let (w, d) ← w.createReceiveData witness assetId a expiration endpoints 1 (some o) none
+      encryption policy
+    let m : ReceiveMetadata :=
+      { invoice := d.invoice, minConfirmations, expirationTimestamp := d.expiration
+        secretSeal := d.blindSeal, seed := some (seedHex d.operationSecretKey)
+        retentionDeadline := d.retentionDeadline, receiveAmountPolicy := policy }
+    let t : OperationType := if witness then .witnessReceive else .blindReceive
+    let idx ← w.hubCall "postoperation" fun h u =>
+      h.postOperation u t [(.operationData, .receive m)] (some (seedHex d.operationSecretKey))
+    let (w, bi) := w.storeReceiveTransfer d minConfirmations
+    let w ← markProcessed (w.updateBackupInfo (← Net.now)) idx
+    return (w, ⟨d.invoice, d.recipientId, d.expiration, bi, d.recipientPubkey, d.address⟩)
+
+/-- `blind_receive`. -/
+def blindReceive (o : Online) (assetId : Option String) (a : Assignment)
+    (policy : ReceiveAmountPolicy) (expiration : Nat) (endpoints : List String)
+    (minConfirmations : Nat := 1) (encryption : Option Encryption := none) : WalletM ReceiveData :=
+  receive o false assetId a policy expiration endpoints minConfirmations encryption
+
+/-- `witness_receive`. -/
+def witnessReceive (o : Online) (assetId : Option String) (a : Assignment)
+    (policy : ReceiveAmountPolicy) (expiration : Nat) (endpoints : List String)
+    (minConfirmations : Nat := 1) (encryption : Option Encryption := none) : WalletM ReceiveData :=
+  receive o true assetId a policy expiration endpoints minConfirmations encryption
+
+/-! ### Initiating operations -/
+
+/-- `post_operation`: an RGB operation's fascia and data (the operation its begin prepared), then
+always the PSBT; a send carries its operation seed. -/
+def postOperation (w : Wallet) (t : OperationType) (p : Psbt) (op : Option PendingOp) :
+    Net InitOperationResult := do
+  let seed := if t.requiresSeed then op.bind (·.operationSecretKey) else none
+  let files : List (FileType × FileContent) := match op with
+    | some op => [(.fascia, .fascia (op.fascia.getD default)), (.operationData, .batchTransfer op)]
+    | none => []
+  let idx ← w.hubCall "postoperation" fun h u =>
+    h.postOperation u t (files ++ [(.operationPsbt, .psbt p)]) seed
+  return ⟨p, idx⟩
+
+/-- An `_init`: online, cosigner, then in one database transaction the dry-run begin (the
+addresses it takes from the hub stay taken) and the post. -/
+def init (o : Online) (t : OperationType)
+    (begin_ : Wallet → Net (Wallet × Psbt × Option PendingOp)) : WalletM InitOperationResult := do
+  checkOnline o
+  checkIsCosigner
+  txn fun w => do
+    let (w, p, op) ← begin_ w
+    return (w, ← postOperation w t p op)
+
+/-- `create_utxos_init`. -/
+def createUtxosInit (o : Online) (upTo : Bool) (num : Option Nat := none)
+    (size : Option Nat := none) (feeRate : Nat := 1) (skipSync : Bool := false) :
+    WalletM InitOperationResult :=
+  init o .createUtxos fun w => do
+    let (w, p) ← w.createUtxosBeginImpl upTo num size feeRate (dryRun := true) skipSync
+    return (w, p, none)
+
+/-- `send_btc_init`. -/
+def sendBtcInit (o : Online) (address : String) (amount : Nat) (feeRate : Nat := 1)
+    (skipSync : Bool := false) : WalletM InitOperationResult :=
+  init o .sendBtc fun w => do
+    let (w, tx) ← Net.ofResult (w.sendBtcBeginImpl (← get) address amount feeRate true skipSync)
+    return (w, w.psbtOf tx, none)
+
+/-- `send_init`: the sender endpoint is required. -/
+def sendInit (o : Online) (recipientMap : List (String × List Recipient)) (donation : Bool)
+    (feeRate minConfirmations expiration : Nat) (senderEndpoint : String) :
+    WalletM InitOperationResult :=
+  init o .sendRgb fun w => do
+    let (w, op) ← w.sendBeginImpl recipientMap donation feeRate minConfirmations expiration
+      (some senderEndpoint) (dryRun := true)
+    return (w, w.psbtOf op.tx, some op)
+
+/-- `inflate_init`. -/
+def inflateInit (o : Online) (assetId : String) (amounts : List Nat) (feeRate : Nat := 1)
+    (minConfirmations : Nat := 1) : WalletM InitOperationResult :=
+  init o .inflation fun w => do
+    let (w, op) ← w.inflateBeginImpl assetId amounts feeRate minConfirmations true
+    return (w, w.psbtOf op.tx, some op)
+
+/-- `burn_init`. -/
+def burnInit (o : Online) (assetId : String) (amount : Nat) (reason : Option String := none)
+    (feeRate : Nat := 1) (minConfirmations : Nat := 1) : WalletM InitOperationResult :=
+  init o .burn fun w => do
+    let (w, op) ← w.burnBeginImpl assetId amount reason feeRate minConfirmations true
+    return (w, w.psbtOf op.tx, some op)
+
+/-! ### Processing operations -/
+
+/-- The path of a hub file in the wallet's `hub_ops` cache. -/
+def hubOpsPath (w : Wallet) (id : String) : String :=
+  Backup.join (Backup.join w.walletDir hubOpsDir) id
 
 /-- Cache files in `hub_ops`, downloading those missing (`get_or_download_files`). -/
-def cacheFiles (files : List FileMetadata) : WalletM Unit :=
-  modifyParty fun p => { p with cache := (p.cache ++ files.map (·.fileId)).eraseDups }
+def cacheFiles (w : Wallet) (files : List FileMetadata) : Net Unit :=
+  modify fun world =>
+    let f := world.filesOf w.walletDir
+    world.setFiles w.walletDir { f with hubOps := (f.hubOps ++ files.map (·.fileId)).eraseDups }
+
+/-- Empty the `hub_ops` cache. -/
+def clearHubOps (w : Wallet) : Net Unit :=
+  modify fun world => world.setFiles w.walletDir { world.filesOf w.walletDir with hubOps := [] }
 
 /-- The first file of a type. -/
 def findFile (files : List FileMetadata) (t : FileType) : Option FileMetadata :=
   files.find? (·.fileType == t)
 
-/-- Path of a cached hub file. -/
-def cachePath (id : String) : String := "hub_ops/" ++ id
-
 /-- Operation data of a send, inflation or burn (`InfoBatchTransfer::extract_from_files`). -/
-def batchData (files : List FileMetadata) : Result BatchTransferData :=
+def batchData (files : List FileMetadata) : Result PendingOp :=
   match findFile files .operationData with
   | none => .error (unexpected "operation data not found")
   | some f =>
     match f.content with
-    | .batchTransfer d => .ok d
+    | .batchTransfer op => .ok op
     | _ => .error (unexpected "invalid operation data")
 
 /-- Details of an operation (`extract_details`), read before anything else. -/
-def extractDetails (t : OperationType) (files : List FileMetadata) :
+def extractDetails (w : Wallet) (t : OperationType) (files : List FileMetadata) :
     Result (Option OperationDetails) := do
   let rgb (tt : TypeOfTransition) (what kind : String) (single : Bool) :
       Result (Option OperationDetails) := do
     let some fascia := findFile files .fascia | throw (unexpected "cannot find fascia")
-    let d ← batchData files
-    if !d.isOperation tt then throw (unexpected s!"operation data is not of {what}")
-    let n := d.transitions.length
+    let op ← batchData files
+    if !op.isOperation tt then throw (unexpected s!"operation data is not of {what}")
+    let n := op.recipients.length
     if single && n != 1 then
       throw (unexpected s!"expected 1 transfer for {kind}, got {n} transfers")
-    return some { fasciaPath := cachePath fascia.fileId, minConfirmations := d.minConfirmations
-                  entropy := d.entropy, isDonation := t == .sendRgb && d.donation
-                  burnReason := if t == .burn then d.burnReason else none }
+    let burnReason := match op.main with
+      | .burn _ (some r) => some (Hex.ofBytes r)
+      | _ => none
+    return some { fasciaPath := hubOpsPath w fascia.fileId, minConfirmations := op.minConfirmations
+                  entropy := op.entropy.toNat, isDonation := t == .sendRgb && op.donation
+                  burnReason := if t == .burn then burnReason else none }
   match t with
   | .sendRgb => rgb .transfer "a send" "send" false
   | .inflation => rgb .inflate "an inflation" "inflation" true
@@ -505,9 +462,11 @@ def combinePsbts (files : List FileMetadata) : Result Psbt := do
   | (some c, true) => return c
   | _ => throw (unexpected "insufficient PSBTs supplied")
 
-/-- `finalize_psbt_impl`: signatures of `threshold` distinct keys are needed. -/
-def finalize (p : Psbt) (threshold : Nat) : Result Unit :=
-  if p.signers.eraseDups.length ≥ threshold then .ok () else .error .cannotFinalizePsbt
+/-- `finalize_psbt_impl`: BDK's finalizer with the wallet's descriptors finalizes every input. -/
+def finalizeCombined (w : Wallet) (p : Psbt) : Result Psbt := do
+  let (p, ok) := w.finalizeInputs p
+  if !ok then throw .cannotFinalizePsbt
+  return p
 
 /-- `build_voting_status`: the hub must give a threshold. -/
 def votingStatus (op : OperationResponse) (my : Option Bool) : Result MultisigVotingStatus :=
@@ -516,78 +475,125 @@ def votingStatus (op : OperationResponse) (my : Option Bool) : Result MultisigVo
   | some t =>
     .ok { ackedBy := op.ackedBy, nackedBy := op.nackedBy, threshold := t, myResponse := my }
 
-/-- Execute an approved operation locally (`*_end_impl`); an RGB operation saves an
-outgoing transfer. A transfer saved already stays (`cannotEndTransfer` counts as done). -/
-def Party.execute (p : Party) (t : OperationType) (idx : Nat) (txid : String)
-    (d : Option OperationDetails) : Party :=
-  let p := { p with executed := p.executed ++ [(idx, txid)] }
-  if !t.isRgb || p.transfers.any (·.txid == some txid) then p
-  else
-    let status : TransferStatus :=
-      if t == .sendRgb && !(d.any (·.isDonation)) then .waitingCounterparty
-      else .waitingConfirmations
-    p.addTransfer { idx := p.nextTransferIdx, txid := some txid, incoming := false, status }
+/-- `reconstruct_rgb_transfer_directory`: the operation's directory from its data and fascia. -/
+def reconstruct (w : Wallet) (files : List FileMetadata) (txid : Txid) : Result Wallet := do
+  let op ← batchData files
+  let some f := findFile files .fascia | throw (unexpected "fascia not found")
+  let .fascia fascia := f.content | throw (unexpected "invalid fascia")
+  let op := { op with fascia := some fascia }
+  return { w with pending := (w.pending.filter (·.txid != txid)) ++ [op] }
 
-/-- Process an operation that needs votes (`handle_operation`): an approved one is
-executed and marked processed, a discarded one marked processed. -/
-def handleOperation (op : OperationResponse) (now : Nat) : WalletM Operation := do
-  let files := op.files
-  let details ← liftR (extractDetails op.opType files)
+/-- `finalize_and_execute`: the `_end` of the operation with the finalized PSBT; a send, an
+inflation or a burn that cannot end any more (`cannotEndTransfer`) was executed before. Gives the
+txid. -/
+def execute (w : Wallet) (t : OperationType) (p : Psbt) : Net (Wallet × String) := do
+  let ended (r : Net (Wallet × OperationResult)) : Net (Wallet × String) := do
+    match ← Net.attempt r with
+    | .ok (w', res) => return (w', toString res.txid)
+    | .error (.cannotEndTransfer txid) => return (w, txid)
+    | .error e => throw e
+  match t with
+  | .createUtxos | .sendBtc =>
+    let type : WalletTransactionType := if t == .createUtxos then .createUtxos else .sendBtc
+    let (w, world, _) ← Net.ofResult (w.vanillaEndImpl (← get) p type)
+    set world
+    return (w, toString p.txid)
+  | .sendRgb => ended (w.sendEndStep p)
+  | .inflation => ended (w.operationEndStep p .inflate)
+  | .burn => ended (w.operationEndStep p .burn)
+  | _ => throw (.internal "only operations with a PSBT are executed")
+
+/-- `handle_operation`: the details first; a pending operation is to review (with its PSBT) or
+pending; an approved one has its ACK PSBTs combined and finalized, its directory reconstructed,
+and is executed and marked processed in one database transaction; a discarded one is marked. -/
+def handleOperation (op : OperationResponse) (files : List FileMetadata) : WalletM Operation := do
+  let details ← ofResult (extractDetails (← wallet) op.opType files)
   match op.status, op.myResponse with
   | .pending, none =>
-    let psbt ← liftR (operationPsbt files)
-    return .toReview op.opType psbt.render details (← liftR (votingStatus op none))
-  | .pending, some b => return .pending op.opType details (← liftR (votingStatus op (some b)))
+    let p ← ofResult (operationPsbt files)
+    return .toReview op.opType p details (← ofResult (votingStatus op none))
+  | .pending, my => return .pending op.opType details (← ofResult (votingStatus op my))
   | .approved, _ =>
-    let combined ← liftR (combinePsbts files)
-    liftR (finalize combined (op.threshold.getD 0))
-    if op.opType.isRgb then
-      let _ ← liftR (batchData files)
-      let some f := findFile files .fascia | throw (unexpected "fascia not found")
-      let .fascia _ := f.content | throw (unexpected "invalid fascia")
-    markOnHub op.idx
-    modifyParty fun p => (p.execute op.opType op.idx combined.txid details).record now (some op.idx)
-    return .completed op.opType combined.txid details (← liftR (votingStatus op op.myResponse))
-  | .discarded, b =>
-    markOnHub op.idx
-    modifyParty (·.record now (some op.idx))
-    return .discarded op.opType details (← liftR (votingStatus op b))
+    let p ← ofResult (combinePsbts files)
+    let p ← ofResult (finalizeCombined (← wallet) p)
+    let txid ← txn fun w => do
+      let w ← if op.opType.isRgb then Net.ofResult (reconstruct w files p.txid) else pure w
+      let (w, txid) ← execute w op.opType p
+      return (← markProcessed (w.updateBackupInfo (← Net.now)) op.idx, txid)
+    return .completed op.opType txid details (← ofResult (votingStatus op op.myResponse))
+  | .discarded, my =>
+    txn fun w => do return (← markProcessed w op.idx, ())
+    return .discarded op.opType details (← ofResult (votingStatus op my))
 
-/-- Import an issuance (`accept_issuance_consignment`): the contract and one media file
-per attachment. The model text `invalid contract` stands for the load error. -/
-def acceptIssuance (files : List FileMetadata) : Result String := do
+/-- `accept_issuance_consignment`: the posted contract (`internal` for one that does not load, as
+`ValidContract::load_file` fails), its schema, the stash import, its media (as many as the
+contract's attachments, each one's digest among theirs, saved to the media directory), then each
+contract allocation's TXO, after a colored sync registering spent outputs for one not known (a
+TXO still not known is `internal`, where rgb-lib panics), and the save (`finalizeIssuance`). -/
+def acceptIssuance (w : Wallet) (files : List FileMetadata) : Net (Wallet × String) := do
   let some f := findFile files .consignment | throw (unexpected "issuance consignment not found")
-  let .contract assetId atts := f.content | throw (.internal "invalid contract")
-  let media := files.filter (·.fileType == .media)
-  if media.length != atts.length then
-    throw (unexpected s!"expected {atts.length} media files, got {media.length}")
-  for m in media do
-    match m.content with
-    | .media d => if !atts.contains d then throw (unexpected "media digest mismatch")
-    | _ => throw (unexpected "media digest mismatch")
-  return assetId
+  let .contract c := f.content | throw (.internal "invalid contract")
+  let some schema := AssetSchema.ofSchemaId? c.schemaId
+    | throw (.unknownRgbSchema (toString c.schemaId))
+  let stock ← Net.ofResult ((w.stock.consumeGenesis c.genesis).mapError fun e =>
+    .internal (reprStr e))
+  let medias := files.filter (·.fileType == .media)
+  let attachments := extractAttachments schema c.genesis
+  if medias.length != attachments.length then
+    throw (unexpected s!"expected {attachments.length} media files, got {medias.length}")
+  let digests := attachments.map (Hex.ofBytes ·.digest)
+  for m in medias do
+    let bytes := match m.content with
+      | .media b => b
+      | other => reprStr other
+    let d := ProxyCrypto.sha256Hex bytes
+    if !digests.contains d then throw (unexpected "media digest mismatch")
+    let path := Backup.join w.mediaDir d
+    modify fun world =>
+      if world.fs.exists_ path then world
+      else { world with fs := world.fs.write path (.file bytes) }
+  let now ← Net.now
+  let data := w.assetDataOf schema c.genesis now
+  let mut w := { w with stock }
+  let mut allocs : List (DbTxo × Assignment) := []
+  for (o, op, st) in stock.allocations c.contractId do
+    if (w.db.txo? o).isNone then
+      w ← Net.ofResult (w.syncWallet (← get) ⟨.colored, .fastSync⟩ true)
+    let some t := w.db.txo? o | throw (.internal "should exist")
+    allocs := allocs ++ [(t, Wallet.assignmentOf op st)]
+  let (saved, _) ← Net.ofResult (w.finalizeIssuance now c.genesis allocs data)
+  return (saved.updateBackupInfo now, toString c.contractId)
 
-/-- Import a receive as batch transfer `batchIdx` (`import_receive_data`). A witness receive
-whose invoice pays a concealed seal gives `internal`, where rgb-lib panics. -/
-def importReceive (witness : Bool) (files : List FileMetadata) (batchIdx : Nat) :
-    Result ReceiveData := do
+/-- `import_receive_data`: the receive metadata, its invoice read (`Invoice::new`) and its
+endpoints (`convert_transport_endpoints`); a blind receive's seal, a witness receive's script (a
+concealed seal paid is `internal`, where rgb-lib panics); the seed (hex); then the transfer stored
+as the initiator stored it. -/
+def importReceive (w : Wallet) (witness : Bool) (files : List FileMetadata) :
+    Net (Wallet × ReceiveData) := do
   let some f := findFile files .operationData | throw (unexpected "receive data not found")
   let .receive m := f.content | throw (unexpected "invalid receive data")
-  let d := (← Invoice.new invoiceCodec m.invoice).invoiceData
-  let _ ← d.transportEndpoints.mapM TransportEndpoint.new
-  let address ← if witness then do
-      let b ← (Rgb.Invoice.XChainNet.parseBeneficiary invoiceCodec d.recipientId).mapError
-        fun _ => Error.invalidRecipientId
-      match b.inner with
-      | .witnessVout p _ => pure (some (voutAddress p))
-      | .blindedSeal _ => throw (.internal "witness receive invoice pays a concealed seal")
-    else do
-      if m.secretSeal.isNone then throw (unexpected "secret seal not found")
-      pure none
-  if (m.seed.bind Hex.toBytes?).isNone then throw (unexpected "invalid operation seed")
-  return { invoice := m.invoice, recipientId := d.recipientId
-           expirationTimestamp := m.expirationTimestamp, batchTransferIdx := batchIdx
-           publicKey := ((d.publicKey.bind Hex.toBytes?).map Hex.ofBytes).getD "", address }
+  let inv ← Net.ofResult (Invoice.new walletCodec m.invoice)
+  let d := inv.invoiceData
+  let endpoints ← Net.ofResult (Wallet.proxyUrls d.transportEndpoints)
+  let (blindSeal, recipientType, script) ← if !witness then do
+      let some g := m.secretSeal | throw (unexpected "secret seal not found")
+      pure (some g, RecipientTypeFull.blind (g.outpoint?.getD default), none)
+    else
+      match scriptOfRecipientId d.recipientId with
+      | some s => pure (none, RecipientTypeFull.witness none, some s)
+      | none => throw (.internal "witness receive invoice pays a concealed seal")
+  let address := script.map w.addressOf
+  let seed? := (m.seed.bind Hex.toBytes?).bind fun b => String.fromUTF8? (ByteArray.mk b.toArray)
+  let some seed := seed? | throw (unexpected "invalid operation seed")
+  let rd : ReceiveDataInternal :=
+    { assetId := d.assetId, assignment := d.assignment, policy := m.receiveAmountPolicy
+      invoice := m.invoice, recipientId := d.recipientId, endpoints, createdAt := ← Net.now
+      expiration := m.expirationTimestamp, blindSeal, recipientType, script
+      operationSecretKey := seed, recipientPubkey := d.publicKey.getD ""
+      encryption := d.encryption, retentionDeadline := m.retentionDeadline, quota := 1
+      invoiceDeadline := none, receiveDir := none, address, earlierToShare := [] }
+  let (w, bi) := w.storeReceiveTransfer rd m.minConfirmations
+  return (w, ⟨m.invoice, d.recipientId, m.expirationTimestamp, bi, rd.recipientPubkey, address⟩)
 
 /-- Whether an operation is legacy (`is_legacy_operation`): a send or receive whose
 operation data lacks its operation key. A missing data file is left to the handlers. -/
@@ -599,200 +605,154 @@ def isLegacy (op : OperationResponse) : Result Bool :=
     | none => .error (unexpected "invalid operation data")
   | _, _ => .ok false
 
-/-- `process_operation`. A legacy operation is never marked processed, so every sync stops
-at it. -/
-def processOperation (op : OperationResponse) (now : Nat) : WalletM Operation := do
-  cacheFiles op.files
-  if (← liftR (isLegacy op)) then throw (.multisigLegacyOperation op.idx)
+/-- `process_operation`: its files cached; a legacy operation stops here, never marked; an
+issuance or a receive (approved when posted) is imported and marked in one database
+transaction; the others are handled (`handleOperation`). -/
+def processOperation (op : OperationResponse) : WalletM Operation := do
+  net (cacheFiles (← wallet) op.files)
+  if ← ofResult (isLegacy op) then throw (.multisigLegacyOperation op.idx)
   match op.opType with
   | .issuance =>
     if op.status != .approved then throw (unexpected "unexpected issuance status")
-    let assetId ← liftR (acceptIssuance op.files)
-    markOnHub op.idx
-    modifyParty fun p =>
-      ({ p with assets := p.assets ++ [assetId] }.addTransfer
-        { idx := p.nextTransferIdx, incoming := true, status := .settled }).record now (some op.idx)
-    return .issuanceCompleted assetId
+    let id ← txn fun w => do
+      let (w, id) ← acceptIssuance w op.files
+      return (← markProcessed w op.idx, id)
+    return .issuanceCompleted id
   | .blindReceive | .witnessReceive =>
     if op.status != .approved then throw (unexpected "unexpected receive status")
     let witness := op.opType == .witnessReceive
-    let batchIdx := (← party).nextTransferIdx
-    let d ← liftR (importReceive witness op.files batchIdx)
-    markOnHub op.idx
-    modifyParty fun p => (p.addTransfer { idx := batchIdx, incoming := true
-                                          status := .waitingCounterparty }).record now (some op.idx)
+    let d ← txn fun w => do
+      let (w, d) ← importReceive w witness op.files
+      return (← markProcessed w op.idx, d)
     return if witness then .witnessReceiveCompleted d else .blindReceiveCompleted d
-  | _ => handleOperation op now
+  | _ => handleOperation op op.files
 
-/-- `sync_with_hub` (watch-only included): refresh the transfers (`refreshHubFailures`), then
-process operation `last + 1`, `last` being the sync point, and refresh again after an approved
-send, inflation, burn or receive. A pending operation stays next and is returned again by every
-sync; an approved or discarded one moves the sync point and empties the `hub_ops` cache. -/
-def syncWithHub (now : Nat) : WalletM (Option OperationInfo) := do
-  checkOnline
-  syncAddresses
-  refreshHubFailures now
-  let next := (← party).lastProcessed + 1
-  let some op ← hubRead fun h u => h.getOperation u next | return none
-  let operation ← processOperation op now
-  if op.status == .approved &&
-      [.sendRgb, .inflation, .burn, .blindReceive, .witnessReceive].contains op.opType then
-    refreshHubFailures now
-  if op.status != .pending then modifyParty fun p => { p with cache := [] }
-  modifyParty (·.record now)
-  return some { operationIdx := op.idx, initiatorXpub := op.initiator, operation }
+/-- A refresh of every waiting transfer as `sync_with_hub` runs it (`refresh_impl` without a
+sync). -/
+def refreshAll (w : Wallet) : Net Wallet := do
+  let (w, _) ← w.refreshStep none [] true
+  return w
 
-/-- `respond_to_operation`. Signatures are counted, not verified. The operation the hub
-returns is processed here, so an answer that approves or discards it executes or skips
-it, without emptying the cache; the hub keeps the answer when that processing fails. -/
-def respondToOperation (idx : Nat) (r : RespondToOperation) (now : Nat) :
+/-- `sync_with_hub`: online; one database transaction with a colored and a vanilla full sync
+(revealing the hub's indices) and two refreshes; then the next operation after the wallet's sync
+point, if any, processed. An approved send, inflation, burn or receive is refreshed once more in
+its own transaction, a send or a receive twice (the second refresh's error ignored); an approved
+or discarded operation empties the `hub_ops` cache; a backup becomes required. -/
+def syncWithHub (o : Online) : WalletM (Option OperationInfo) := do
+  checkOnline o
+  let next ← txn fun w => do
+    let w ← Net.ofResult (w.syncWallet (← get) ⟨.colored, .fullSync⟩)
+    let w ← Net.ofResult (w.syncWallet (← get) ⟨.vanilla w.vanillaSyncLookback, .fullSync⟩)
+    let w ← refreshAll (← refreshAll w)
+    return (w, lastProcessed w + 1)
+  let some op ← net ((← wallet).hubRead "getoperationbyidx" fun h u => h.getOperation u next)
+    | return none
+  let operation ← processOperation op
+  let refreshed : List OperationType :=
+    [.sendRgb, .inflation, .burn, .witnessReceive, .blindReceive]
+  if op.status == .approved && refreshed.contains op.opType then
+    txn fun w => do return (← refreshAll w, ())
+    if !(op.opType == .inflation || op.opType == .burn) then
+      try txn fun w => do return (← refreshAll w, ()) catch _ => pure ()
+  if op.status == .approved || op.status == .discarded then net (clearHubOps (← wallet))
+  txn fun w => do return (w.updateBackupInfo (← Net.now), ())
+  return some ⟨op.idx, op.initiator, operation⟩
+
+/-- `respond_to_operation`: online, cosigner; the operation must exist, be pending and have no
+answer of the wallet's; an ACK's PSBT must parse, carry a signature (`psbt_signature_count`) and
+be of the operation's PSBT, its transaction; then the answer, the operation as the hub then gives
+it processed, and a backup required. -/
+def respondToOperation (o : Online) (idx : Nat) (r : RespondToOperation) :
     WalletM OperationInfo := do
-  checkOnline
+  checkOnline o
   checkIsCosigner
-  let some op ← hubRead fun h u => h.getOperation u idx | throw (.multisigOperationNotFound idx)
+  let w ← wallet
+  let some op ← net (w.hubRead "getoperationbyidx" fun h u => h.getOperation u idx)
+    | throw (.multisigOperationNotFound idx)
   if op.status != .pending then throw (.multisigCannotRespondToOperation "not pending")
   if op.myResponse.isSome then throw (.multisigCannotRespondToOperation "already responded")
-  let psbt? ← match r with
+  let psbt ← match r with
     | .nack => pure none
-    | .ack text => do
-      let some p := Psbt.parse? text | throw (.invalidPsbt psbtParseError)
-      if p.signers.length > Bound.u16 then throw .tooManySignaturesInPsbt
-      if p.signers.isEmpty then throw (.invalidPsbt "PSBT has no signatures")
+    | .ack text =>
+      let p ← ofResult (readPsbt text)
+      if (← ofResult (Wallet.psbtSignatureCount p)) == 0 then
+        throw (.invalidPsbt "PSBT has no signatures")
       let some f := findFile op.files .operationPsbt
         | throw (unexpected "operation should have a PSBT")
-      cacheFiles [f]
-      let .psbt q := f.content | throw (unexpected "invalid PSBT")
-      if q.txid != p.txid then throw (.invalidPsbt "PSBT unrelated to operation")
+      net (cacheFiles w [f])
+      let .psbt opPsbt := f.content | throw (unexpected "invalid PSBT")
+      if opPsbt.txid != p.txid then throw (.invalidPsbt "PSBT unrelated to operation")
       pure (some p)
-  let resp ← hub fun h u => h.respond u idx (r matches .ack _) psbt?
-  let operation ← processOperation resp now
-  modifyParty (·.record now)
-  return { operationIdx := resp.idx, initiatorXpub := resp.initiator, operation }
+  let resp ← net (w.hubCall "respondtooperation" fun h u => h.respond u idx psbt.isSome psbt)
+  let operation ← processOperation resp
+  txn fun w => do return (w.updateBackupInfo (← Net.now), ())
+  return ⟨resp.idx, resp.initiator, operation⟩
 
-/-! ### Initiating operations -/
+/-! ### The shared calls -/
 
-/-- What a `_begin` dry run built: the unsigned PSBT, the operation data of an RGB operation,
-and the colored addresses it took from the hub (`get_output_address`): one per UTXO a
-create-UTXOs tries, one per inflation output, one change address per PSBT an RGB operation
-tries (again on each retry). -/
-structure BeginData where
-  psbt : Psbt
-  data : Option BatchTransferData := none
-  coloredAddresses : Nat := 0
-  deriving DecidableEq, Repr, Inhabited
+/-- `refresh`. -/
+def refresh (o : Online) (assetId : Option String := none) (filter : List RefreshFilter := [])
+    (skipSync : Bool := false) : WalletM (List (Nat × RefreshedTransfer)) := do
+  let (w, world) ← get
+  let (w, world, out) ← ofResult (w.refresh world o assetId filter skipSync)
+  set (w, world)
+  return out
 
-/-- Common part of the `_init` calls. The `_begin` is a dry run (its checks are the singlesig
-ones, not modelled here) that saves nothing but takes its colored addresses from the hub, one
-call each; they stay taken when the hub then refuses the operation: a pending one, or one this
-cosigner has not processed, gives `multisigOperationInProgress`. -/
-def initOperation (t : OperationType) (b : BeginData) : WalletM InitOperationResult := do
-  checkOnline
+/-- `fail_transfers`: online, cosigner, then the shared `fail_transfers`. -/
+def failTransfers (o : Online) (batchIdx : Option Nat := none) (noAssetOnly : Bool := false)
+    (skipSync : Bool := false) : WalletM Bool := do
+  checkOnline o
   checkIsCosigner
-  for _ in List.range b.coloredAddresses do
-    discard <| newAddressIdx .external 1
-  let rgbFiles : List (FileType × FileContent) :=
-    match t.isRgb, b.data with
-    | true, some d => [(.fascia, .fascia b.psbt.txid), (.operationData, .batchTransfer d)]
-    | _, _ => []
-  let seed := if t.requiresSeed then b.data.bind (·.operationSecretKey) else none
-  let idx ← hub fun h u => h.postOperation u t (rgbFiles ++ [(.operationPsbt, .psbt b.psbt)]) seed
-  return { psbt := b.psbt.render, operationIdx := idx }
+  let (w, world) ← get
+  let (w, world, r) := w.failTransfers world o batchIdx noAssetOnly skipSync
+  set (w, world)
+  ofResult r
 
-/-- `create_utxos_init`: its `_begin` takes a colored address per UTXO it tries to create. -/
-def createUtxosInit (psbt : Psbt) (utxos : Nat) : WalletM InitOperationResult :=
-  initOperation .createUtxos { psbt, coloredAddresses := utxos }
-/-- `send_btc_init`: its change address is BDK's, not the hub's. -/
-def sendBtcInit (psbt : Psbt) : WalletM InitOperationResult :=
-  initOperation .sendBtc { psbt }
-/-- `send_init`; its `_begin` refuses a recipient without transport endpoints
-(`unsupportedTransportType`). -/
-def sendInit (b : BeginData) : WalletM InitOperationResult := initOperation .sendRgb b
-/-- `inflate_init`. -/
-def inflateInit (b : BeginData) : WalletM InitOperationResult := initOperation .inflation b
-/-- `burn_init`. -/
-def burnInit (b : BeginData) : WalletM InitOperationResult := initOperation .burn b
+/-- `delete_transfers`. -/
+def deleteTransfers (batchIdx : Option Nat := none) (noAssetOnly : Bool := false) :
+    WalletM Bool := do
+  let (w, world) ← get
+  let (w, changed) ← ofResult (w.deleteTransfers world.now batchIdx noAssetOnly)
+  set (w, world)
+  return changed
 
-/-- `issue_asset_*`: the contract (made with the singlesig checks) is posted with its
-media; the hub approves it at once, and the wallet imports it and marks it processed. -/
-def issueAsset (assetId : String) (media : List String := []) (now : Nat) : WalletM String := do
-  checkOnline
-  checkIsCosigner
-  let files := (.consignment, .contract assetId media) :: media.map fun d => (.media, .media d)
-  let idx ← hub fun h u => h.postOperation u .issuance files none
-  markOnHub idx
-  modifyParty fun p =>
-    ({ p with assets := p.assets ++ [assetId] }.addTransfer
-      { idx := p.nextTransferIdx, incoming := true, status := .settled }).record now (some idx)
-  return assetId
+/-- `sync`: the shared sync, which does not ask the hub. -/
+def sync (o : Online) (opts : SyncOptions := ⟨.colored, .fullSync⟩) : WalletM Unit := do
+  let (w, world) ← get
+  set (← ofResult (w.sync world o opts), world)
 
-/-- A receive request: what `blind_receive` and `witness_receive` take (the model's receives
-name no asset and ask for no state), and the random operation seed. -/
-structure ReceiveRequest where
-  expirationTimestamp : Nat
-  transportEndpoints : List String
-  minConfirmations : Nat := 1
-  /-- Operation seed, hex (random in rgb-lib). -/
-  seed : String
-  /-- UTXO a blind receive blinds (rgb-lib picks a free one). -/
-  utxo : String := ""
-  receiveAmountPolicy : ReceiveAmountPolicy := .whatever
-  deriving DecidableEq, Repr, Inhabited
+/-- `get_btc_balance`: the colored, then the vanilla keychain synced (`sync_wallet`) unless
+skipped. -/
+def getBtcBalance (o : Option Online) (skipSync : Bool := false) : WalletM BtcBalance := do
+  let (w, world) ← get
+  let (w, b) ← ofResult (w.getBtcBalance world o skipSync)
+  set (w, world)
+  return b
 
-/-- `blind_receive` and `witness_receive`: no out-of-band exchange; a receive amount policy
-other than `whatever` needs an amount, which the model's receives do not ask for; a witness
-receive takes its colored address from the hub, then the endpoints are read
-(`TransportEndpoint::new`; the other endpoint checks of a receive are not modelled here). The
-invoice pays the address or the concealed seal of the UTXO on the wallet's network; its data,
-with the policy, is posted and approved at once. -/
-def receive (witness : Bool) (r : ReceiveRequest) (now : Nat) : WalletM ReceiveData := do
-  checkOnline
-  checkIsCosigner
-  if r.transportEndpoints.isEmpty then throw .unsupportedTransportType
-  if r.receiveAmountPolicy != .whatever then throw .noReceiveAmount
-  let (inner, address) ← if witness then do
-      let i ← newAddressIdx .external 1
-      pure (Rgb.Invoice.Beneficiary.witnessVout (coloredVout i) none, some (addressAt .external i))
-    else pure (.blindedSeal (blindedUtxo r.utxo), none)
-  let _ ← liftR (r.transportEndpoints.mapM TransportEndpoint.new)
-  let beneficiary : Rgb.Invoice.XChainNet Rgb.Invoice.Beneficiary :=
-    ⟨(← party).network.chainNet, inner⟩
-  let pk := (ProxyCrypto.SecretKey.mk r.seed).pk
-  let invoice := receiveInvoice beneficiary r.transportEndpoints r.expirationTimestamp pk
-  let m : ReceiveMetadata :=
-    { invoice, minConfirmations := r.minConfirmations
-      expirationTimestamp := r.expirationTimestamp
-      secretSeal := if witness then none else some r.utxo, seed := some r.seed
-      receiveAmountPolicy := r.receiveAmountPolicy }
-  let t : OperationType := if witness then .witnessReceive else .blindReceive
-  let idx ← hub fun h u => h.postOperation u t [(.operationData, .receive m)] (some r.seed)
-  markOnHub idx
-  let batchIdx := (← party).nextTransferIdx
-  modifyParty fun p =>
-    (p.addTransfer { idx := batchIdx, incoming := true, status := .waitingCounterparty }).record
-      now (some idx)
-  return { invoice, recipientId := Rgb.Invoice.XChainNet.showBeneficiary invoiceCodec beneficiary
-           expirationTimestamp := r.expirationTimestamp, batchTransferIdx := batchIdx
-           publicKey := pk, address }
+/-- `list_unspents`. -/
+def listUnspents (o : Option Online) (settledOnly : Bool := false) (skipSync : Bool := false) :
+    WalletM (List Unspent) := do
+  let (w, world) ← get
+  let (w, l) ← ofResult (w.listUnspentsWithSync world o settledOnly skipSync)
+  set (w, world)
+  return l
 
-/-! ## A group -/
+/-! ## A group of wallets -/
 
-/-- A hub and the wallets that use it, with a clock for backup times. -/
+/-- Wallets of one group, each with its own data directory, in a world with their hub. -/
 structure Group where
-  hub : Hub
-  parties : List Party
-  now : Nat := 1
-  deriving Repr, Inhabited
+  world : World
+  parties : List Wallet
+  deriving Inhabited
 
-/-- Party `i`. -/
-def Group.party (g : Group) (i : Nat) : Party := g.parties[i]?.getD default
+/-- Wallet `i`. -/
+def Group.party (g : Group) (i : Nat) : Wallet := g.parties[i]?.getD default
 
-/-- Run a wallet call as party `i`; the clock moves on. Changes made before an error stay. -/
-def Group.call (g : Group) (i : Nat) (f : Nat → WalletM α) : Group × Result α :=
-  let next (p : Party) (h : Hub) : Group :=
-    { hub := h, parties := g.parties.set i p, now := g.now + 1 }
-  match (f g.now).run (g.party i, g.hub) with
-  | .ok a (p, h) => (next p h, .ok a)
-  | .error e (p, h) => (next p h, .error e)
+/-- Run a call as wallet `i` with its session's handle; the clock moves on by a second. -/
+def Group.call {α : Type} (g : Group) (i : Nat) (f : Online → WalletM α) : Group × Result α :=
+  let w := g.party i
+  let (r, (w', world)) := Id.run ((f ⟨w.onlineId.getD 0⟩).run.run (w, g.world))
+  ({ world := world.setTime (world.now + 1), parties := g.parties.set i w' }, r)
 
 end Multisig
 

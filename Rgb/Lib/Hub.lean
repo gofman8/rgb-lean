@@ -1,4 +1,5 @@
 import Rgb.Lib.MultisigKeys
+import Rgb.Lib.TransferData
 
 /-!
 # The multisig hub
@@ -91,71 +92,31 @@ def FileType.fieldName : FileType → String
   | .operationData => "file_operation_data"
   | .fascia => "file_fascia"
 
-/-- A PSBT (symbolic): the txid of its unsigned transaction and the keys that signed. -/
-structure Psbt where
-  txid : String
-  signers : List String := []
-  deriving DecidableEq, Repr, Inhabited
-
-namespace Psbt
-
-/-- PSBT text: `psbt:<txid>`, then `:<key>` per signature. -/
-def render (p : Psbt) : String := ":".intercalate ("psbt" :: p.txid :: p.signers)
-
-/-- Parse PSBT text (`Psbt::from_str`). The model's texts hold `:`, which base64 lacks: any
-other text is refused as text that is not base64 (`psbtParseError`). -/
-def parse? (s : String) : Option Psbt :=
-  match s.splitOn ":" with
-  | "psbt" :: txid :: signers => if txid.isEmpty then none else some { txid, signers }
-  | _ => none
-
-/-- Add the signature of a key. -/
-def sign (p : Psbt) (key : String) : Psbt := { p with signers := p.signers ++ [key] }
-
-/-- `Psbt::combine`: PSBTs of one transaction, with their signatures merged. -/
-def combine? (a b : Psbt) : Option Psbt :=
-  if a.txid == b.txid then some { a with signers := (a.signers ++ b.signers).eraseDups } else none
-
-end Psbt
-
-/-- Operation data of a send, inflation or burn (`InfoBatchTransfer`): what the checks
-read. -/
-structure BatchTransferData where
-  /-- Main transition of each asset transfer. -/
-  transitions : List TypeOfTransition
-  minConfirmations : Nat := 1
-  entropy : Nat := 0
-  donation : Bool := false
-  burnReason : Option String := none
-  /-- Operation seed of a send; legacy operation data lacks it. -/
-  operationSecretKey : Option String := none
-  deriving DecidableEq, Repr, Inhabited
-
-/-- Every transfer has main transition `t`, and there is one (`is_operation`). -/
-def BatchTransferData.isOperation (d : BatchTransferData) (t : TypeOfTransition) : Bool :=
-  !d.transitions.isEmpty && d.transitions.all (· == t)
-
-/-- Operation data of a receive (`ReceiveMetadata`); its recipient id and key are the invoice's. -/
+/-- Operation data of a receive (`ReceiveMetadata`): what the other cosigners store; its
+recipient id and key are the invoice's. -/
 structure ReceiveMetadata where
   invoice : String
   minConfirmations : Nat := 1
   expirationTimestamp : Nat
-  /-- The blinded UTXO of a blind receive. -/
-  secretSeal : Option String := none
+  /-- The seal of a blind receive. -/
+  secretSeal : Option GraphSeal := none
   /-- Operation seed (hex); legacy operation data lacks it. -/
   seed : Option String
+  retentionDeadline : Option Nat := none
   receiveAmountPolicy : ReceiveAmountPolicy := .whatever
   deriving DecidableEq, Repr, Inhabited
 
-/-- Content of a hub file (symbolic). -/
+/-- Content of a hub file. -/
 inductive FileContent where
   | psbt (p : Psbt)
-  | batchTransfer (d : BatchTransferData)
+  /-- The data of a send, inflation or burn (`InfoBatchTransfer`): the initiator's operation. -/
+  | batchTransfer (op : PendingOp)
   | receive (m : ReceiveMetadata)
-  | fascia (txid : String)
-  /-- An issued contract with the digests of its attachments. -/
-  | contract (assetId : String) (attachments : List String)
-  | media (digest : String)
+  | fascia (f : Fascia)
+  /-- An issued contract. -/
+  | contract (c : Consignment)
+  /-- A media file's bytes. -/
+  | media (bytes : String)
   /-- Bytes that are none of the above. -/
   | invalid
   deriving DecidableEq, Repr, Inhabited
@@ -167,7 +128,7 @@ def FileContent.fileId (c : FileContent) : String := (Digest.of "sha256" [reprSt
 JSON. -/
 def FileContent.hasKey? (c : FileContent) (key : String) : Option Bool :=
   match c with
-  | .batchTransfer d => some (key == "operation_secret_key" && d.operationSecretKey.isSome)
+  | .batchTransfer op => some (key == "operation_secret_key" && op.operationSecretKey.isSome)
   | .receive m => some (key == "seed" && m.seed.isSome)
   | _ => none
 
