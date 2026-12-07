@@ -141,6 +141,27 @@ def withOpret : Psbt := alice5.psbtOf (mkTx [o600] [⟨500, bobScript⟩, ⟨0, 
 #guard (colorPsbt alice5 withOpret info).map (fun (p, _, b) =>
     (p.inputs == withOpret.inputs, p.tx.outputs.map (·.script.isOpReturn), b)) ==
   .ok (true, [false, true], [(cid, [bobSeal])])
+-- RGB data the PSBT carries: dropped with a PSBT made again, else the coloring starts from it
+/-- RGB data of `p`: MPC entropy `e` on output `i`, then the transitions `ts`. -/
+def carrying (p : Psbt) (i : Nat) (e : UInt64) (ts : List Transition := []) : RgbPsbt :=
+  match ((({ tx := p.tx } : RgbPsbt).setMpcEntropy i e).toOption.map (·.1)).bind fun r =>
+      ((r.pushTransitions ts).toOption.map (·.1)) with
+  | some r => r
+  | none => { tx := p.tx }
+def coloredOpret : Result Fascia := (colorPsbt alice5 withOpret info).map (·.2.1)
+#guard (colorPsbt alice5 psbt0 info (rgbData := some (carrying psbt0 0 5))).map (·.2.1)
+  == .ok fascia
+-- an entropy on the host other than the static blinding; the same one
+#guard (colorPsbt alice5 withOpret info (rgbData := some (carrying withOpret 1 5))).map (·.2.1) ==
+  .error (.internal s!"RGB PSBT error: {reprStr MpcPsbtError.invalidKeyValue}")
+#guard (colorPsbt alice5 withOpret info (rgbData := some (carrying withOpret 1 777))).map (·.2.1)
+  == coloredOpret
+-- the transition the coloring makes, carried already; one spending its input otherwise
+#guard (colorPsbt alice5 withOpret info
+    (rgbData := some (carrying withOpret 1 777 (transitionsOf fascia)))).map (·.2.1) == coloredOpret
+#guard (colorPsbt alice5 withOpret (info (m := [(0, 500)]))
+    (rgbData := some (carrying withOpret 1 777 (transitionsOf fascia)))).map (·.2.1) ==
+  .error (.internal s!"RGB PSBT error: {reprStr RgbPsbtError.doubleSpend}")
 
 /-! ## Consuming, and the consignment for Bob -/
 
@@ -396,6 +417,18 @@ def both : Result (Psbt × Fascia × AssetBeneficiariesMap) :=
 #guard both.map (fun (_, f, b) => (f.bundles.keys, b.map (·.1))) ==
   .ok ([cid, rjCid].mergeSort (compare · · != .gt), [cid, rjCid].mergeSort (compare · · != .gt))
 #guard both.map (fun (p, _, _) => p.tx.outputs.map (·.script.isOpReturn)) == .ok [true, false]
+-- one of them colored on a PSBT carrying the other's transition: the same commitment
+def opretFirst : Psbt :=
+  aliceRl.psbtOf (mkTx [o600, o30Utxo] [⟨0, .opReturn none⟩, ⟨500, bobScript⟩])
+def rjTransitions : List Transition :=
+  (both.toOption.map fun (_, f, _) => ((f.bundles.find? rjCid).map fun b =>
+    b.knownTransitions.map (·.transition)).getD []).getD []
+#guard (colorPsbt aliceRl opretFirst
+    { assetInfoMap := OrdMap.ofList [(cid, ⟨OrdMap.ofList [(0, 600)], some 7⟩)]
+      staticBlinding := some 7 }
+    (rgbData := some (carrying opretFirst 0 7 rjTransitions))).map
+    (fun (_, f, b) => (f, b.map (·.1)))
+  == both.map fun (_, f, _) => (f, [cid])
 /-- What Bob receives. -/
 def received : Opout :=
   ⟨((rjCons.bundles.headD default).bundle.knownTransitions.headD default).opid, Schemas.osAsset, 0⟩

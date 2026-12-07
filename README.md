@@ -357,7 +357,9 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
   before them.
 - `RustOnly`: a PSBT Alice built colored (its taproot output puts the `OP_RETURN` first and shifts
   the vouts; a UDA on P2WPKH outputs with a nonce; an `OP_RETURN` already there; two contracts in
-  one commitment), every refusal
+  one commitment; RGB data the PSBT carries: dropped with a PSBT made again, its MPC entropy and
+  transitions kept, merged or conflicting, another contract's transition committed too), every
+  refusal
   in rgb-lib's order; consumed, and its consignment accepted off-chain by Bob (a vout paying
   nothing, the offline, txid, file, schema and validation refusals, the reject list on what he
   receives) and saved as an asset (a known one breaking the unique index); the fascia of a
@@ -518,7 +520,8 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
 - The Rust-only API takes a txid as text of 8 hex digits, found by its text in the consignment or
   the indexer's chain; its coloring maps are iterated in key order, where rgb-lib iterates hash
   maps in no set order, and its random draws (the MPC entropy and the seal blindings without a
-  static blinding) come from an `entropy` argument. A PSBT it colors carries no RGB data, and
+  static blinding) come from an `entropy` argument. The RGB data of a PSBT it colors (its
+  proprietary keys, which the model's `Psbt` does not keep) is an argument of `colorPsbt`, and
   the parse-back check of a stripped PSBT never fails; `load_fascia` reads no size bound.
 - Transfer files are outside the file system: an operation's directory is its `PendingOp`, but
   for the consignments it writes, which are in `World.files` with a receive's; `list_transfers`

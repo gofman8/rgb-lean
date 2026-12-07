@@ -121,20 +121,24 @@ visible allocations of the contract on the inputs and assigns each vout its amou
 the vouts shifted by one when an output is taproot, with `InvalidColoringInfo` in rgb-lib's order;
 then the first `OP_RETURN` hosts the opret commitment, with the static blinding as MPC entropy.
 Returns the committed PSBT, its RGB data stripped, the fascia and each contract's seals. Without
-static blindings, `entropy` is the MPC entropy and the k-th seal's blinding `entropy + 1 + k`. -/
-def colorPsbt (w : Wallet) (psbt : Psbt) (info : ColoringInfo) (entropy : UInt64 := 0) :
-    Result (Psbt × Fascia × AssetBeneficiariesMap) := do
+static blindings, `entropy` is the MPC entropy and the k-th seal's blinding `entropy + 1 + k`.
+`rgbData` is the RGB data the PSBT carries (proprietary keys, which `Psbt` does not keep): a PSBT
+made again drops it; else the coloring starts from it, its transitions committed too. -/
+def colorPsbt (w : Wallet) (psbt : Psbt) (info : ColoringInfo) (entropy : UInt64 := 0)
+    (rgbData : Option RgbPsbt := none) : Result (Psbt × Fascia × AssetBeneficiariesMap) := do
   let tx ← match psbt.extractTx with
     | .ok tx => pure tx
     | .error .missingInputValue => pure (psbt.tx.withWitness (psbt.inputs.map (·.finalWitness)))
     | .error _ => extractSigned psbt
   let opreturnFirst := tx.outputs.any (·.script.isTaproot)
   let mut psbt := psbt
+  let mut carried := rgbData
   if !tx.outputs.any (·.script.isOpReturn) then
     let opret : TxOut := ⟨0, .opReturn none⟩
     let outputs := if opreturnFirst then opret :: tx.outputs else tx.outputs ++ [opret]
     if !tx.witness.isEmpty then throw (.internal unsignedTxHasWitnesses)
     psbt := { tx := { tx with outputs }, inputs := tx.inputs.map fun _ => {} }
+    carried := none
   let prevouts := psbt.tx.inputs.map (·.prevout)
   let mut transitions : List Transition := []
   let mut beneficiaries : AssetBeneficiariesMap := []
@@ -184,7 +188,10 @@ def colorPsbt (w : Wallet) (psbt : Psbt) (info : ColoringInfo) (entropy : UInt64
     beneficiaries := beneficiaries ++ [(cid, seals)]
   let rgbPsbtError {α : Type} (e : α) [Repr α] : Error := .internal s!"RGB PSBT error: {reprStr e}"
   let host := (psbt.tx.outputs.findIdx? (·.script.isOpReturn)).getD 0
-  let mut rp : RgbPsbt := ({ tx := psbt.tx } : RgbPsbt).updateOutput host (·.setOpretHost.1)
+  let base : RgbPsbt := match carried with
+    | some r => { r with tx := psbt.tx }
+    | none => { tx := psbt.tx }
+  let mut rp : RgbPsbt := base.updateOutput host (·.setOpretHost.1)
   if let some e := info.staticBlinding then
     match rp.setMpcEntropy host e with
     | .ok (q, _) => rp := q
