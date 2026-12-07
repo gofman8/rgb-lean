@@ -375,7 +375,7 @@ def broadcastReceivedTx (w : Wallet) (tr : DbTransfer) (blob : Blob) (hash sende
   let some tx := p.tx? | throw (.internal "invalid signed transaction")
   w.modifyFiles fun f =>
     { f with releasedTxs := (f.releasedTxs.filter (·.1 != tr.idx)) ++ [(tr.idx, tx)] }
-  broadcastTx tx
+  broadcastTx w tx
   return w
 
 /-- `ack_consignment`: ACK a valid consignment. Through a proxy, unless it is a donation or a
@@ -398,7 +398,7 @@ def ackConsignment (w : Wallet) (b : DbBatchTransfer) (tr : DbTransfer) (mode : 
   match mode with
   | .outOfBand =>
     if let some tx := donation then
-      broadcastTx tx
+      broadcastTx w tx
       return (acked.setStatus b.idx .waitingConfirmations now, some .waitingConfirmations)
     return (acked.setStatus b.idx .waitingBroadcast now, some .waitingBroadcast)
   | .proxy d =>
@@ -407,7 +407,7 @@ def ackConsignment (w : Wallet) (b : DbBatchTransfer) (tr : DbTransfer) (mode : 
     match ← Net.attempt (ack recipient) with
     | .error .operationNotFound =>
       let some tx := donation | throw .operationNotFound
-      broadcastTx tx
+      broadcastTx w tx
       return (acked.setStatus b.idx .waitingConfirmations now, some .waitingConfirmations)
     | .error (.proxyCannotChange _) => return (w.failBatch now b.idx, some .failed)
     | .error e => throw e
@@ -423,7 +423,7 @@ def ackConsignment (w : Wallet) (b : DbBatchTransfer) (tr : DbTransfer) (mode : 
         return (w2.setStatus b.idx .waitingConfirmations now, some .waitingConfirmations)
       | _, _, _ =>
         if let some tx := donation then
-          broadcastTx tx
+          broadcastTx w tx
           return (w.setStatus b.idx .waitingConfirmations now, some .waitingConfirmations)
         return (w.setStatus b.idx .waitingBroadcast now, some .waitingBroadcast)
 
@@ -864,7 +864,7 @@ def waitConfirmations (w : Wallet) (b : DbBatchTransfer) (skipSync : Bool := fal
     if conf.isNone && b.broadcastDeadline.any (now ≤ ·) then
       if let some (_, tr) := w.db.incomingTransfer? b.idx then
         if let some tx := (← w.files).releasedTxs.lookup tr.idx then
-          discard (Net.attempt (broadcastTx tx))
+          discard (Net.attempt (broadcastTx w tx))
   let world ← get
   match conf with
   | none => return (w, none)
@@ -879,7 +879,7 @@ def waitConfirmations (w : Wallet) (b : DbBatchTransfer) (skipSync : Bool := fal
       -- waiting
       if let some (_, tr) := w.db.incomingTransfer? b.idx then
         if let some (.witness (some v)) := tr.recipientType then
-          let w1 := if skipSync then w else w.fastSyncColored world
+          let w1 ← if skipSync then pure w else Net.ofResult (w.fastSyncColored world)
           let settle (t : DbTxo) : DbTxo :=
             if t.outpoint == ⟨txid, v⟩ then { t with pendingWitness := false } else t
           w := { w1 with db := { w1.db with txos := w1.db.txos.map settle } }
@@ -1337,7 +1337,9 @@ def failTransfers (w : Wallet) (world : World) (o : Online) (batchIdx : Option N
   match w.checkOnline o with
   | .error e => (w, world, .error e)
   | .ok () =>
-    let synced := if skipSync then w else w.fastSyncColored world
+    match if skipSync then .ok w else w.fastSyncColored world with
+    | .error e => (w, world, .error e)
+    | .ok synced =>
     match (synced.failTransfersStep batchIdx noAssetOnly).exec world with
     | (.ok (w', changed, cannotFail), world') =>
       -- saved: the releases queued by the transfers refreshed run

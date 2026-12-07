@@ -125,16 +125,22 @@ theorem indexTx_db (w : Wallet) (tx : Tx) : (w.indexTx tx).db = w.db := by
   | some p => exact revealTo_db w p.1 p.2
 
 /-- A vanilla sync changes BDK's view and the revealed scripts, never the database. -/
-theorem syncBdkAndDbTxos_vanilla_db (w : Wallet) (world : World) (l : Nat) (s : SyncStrategy)
-    (i : Bool) : (w.syncBdkAndDbTxos world ⟨.vanilla l, s⟩ i).db = w.db := by
-  have hu : ∀ (v : Wallet) txs ev la, (v.applyUpdate world txs ev la).db = v.db := by
-    intro v txs ev la
+theorem syncBdkAndDbTxos_vanilla_db (w w' : Wallet) (world : World) (l : Nat) (s : SyncStrategy)
+    (i : Bool) (h : w.syncBdkAndDbTxos world ⟨.vanilla l, s⟩ i = .ok w') : w'.db = w.db := by
+  have hu : ∀ (v : Wallet) c now txs ev la, (v.applyUpdate c now txs ev la).db = v.db := by
+    intro v c now txs ev la
     unfold Wallet.applyUpdate
     rw [foldl_keeps_db _ (fun w tx => indexTx_db w tx)]
     cases la with
     | none => rfl
     | some p => exact revealTo_db v p.1 p.2
-  cases s <;> simp only [Wallet.syncBdkAndDbTxos, Wallet.syncBdk, Wallet.requestSpks, hu]
+  unfold Wallet.syncBdkAndDbTxos at h
+  cases hv : w.indexerView world with
+  | error e => simp [hv, bind, Except.bind] at h
+  | ok ix =>
+    simp only [hv, bind, Except.bind, pure, Except.pure, Except.ok.injEq] at h
+    subst h
+    cases s <;> simp only [Wallet.syncBdk, Wallet.requestSpks, hu]
 
 /-- With no pending witness script and no TXO flagged, reconciling changes nothing and watches
 nothing. -/
@@ -143,8 +149,9 @@ theorem reconcilePendingWitness_noop (w : Wallet) (now : Nat) (hs : w.db.pending
   simp [Wallet.reconcilePendingWitness, hs, ht]
 
 /-- A vanilla fast sync keeps the database. -/
-theorem fastSyncVanilla_db (w : Wallet) (world : World) : (w.fastSyncVanilla world).db = w.db :=
-  syncBdkAndDbTxos_vanilla_db w world _ _ _
+theorem fastSyncVanilla_db (w w' : Wallet) (world : World) (h : w.fastSyncVanilla world = .ok w') :
+    w'.db = w.db :=
+  syncBdkAndDbTxos_vanilla_db w w' world _ _ _ h
 
 /-- With no vanilla script revealed, a vanilla fast sync queries no script of its own. -/
 theorem fastSyncVanillaSpks_unrevealed (w : Wallet) (l : Nat) (h : w.vanillaNext = 0) :
@@ -178,19 +185,25 @@ theorem Db.reserveVanilla_taken (db : Db) (tx : Tx) (ty : WalletTransactionType)
 nothing. -/
 theorem drainToBeginImpl_dryRun (w w' : Wallet) (world : World) (s : Script) (r : Nat) (tx : Tx)
     (h : w.drainToBeginImpl world s r true = .ok (w', tx)) :
-    w' = (w.fastSyncColored world).fastSyncVanilla world := by
+    (w.fastSyncColored world).bind (·.fastSyncVanilla world) = .ok w' := by
   unfold Wallet.drainToBeginImpl at h
-  generalize (w.fastSyncColored world).fastSyncVanilla world = ws at h ⊢
   cases hc : checkFeeRate r with
   | error e => simp [hc, bind, Except.bind] at h
   | ok u =>
-    simp only [hc, bind, Except.bind, pure, Except.pure] at h
-    split at h
-    · simp [throw, throwThe, MonadExceptOf.throw] at h
-    · split at h
-      · simp [throw, throwThe, MonadExceptOf.throw] at h
-      · simp at h
-        exact h.1.symm
+    cases hs : w.fastSyncColored world with
+    | error e => simp [hc, hs, bind, Except.bind] at h
+    | ok c =>
+      cases hv : c.fastSyncVanilla world with
+      | error e => simp [hc, hs, hv, bind, Except.bind] at h
+      | ok v =>
+        simp only [hc, hs, hv, bind, Except.bind, pure, Except.pure] at h
+        simp only [Except.bind, hv]
+        split at h
+        · simp [throw, throwThe, MonadExceptOf.throw] at h
+        · split at h
+          · simp [throw, throwThe, MonadExceptOf.throw] at h
+          · simp at h
+            rw [h.1]
 
 theorem vanillaAddress_db (w : Wallet) : w.vanillaAddress.2.db = w.db := by
   unfold Wallet.vanillaAddress; split <;> rfl
@@ -200,17 +213,55 @@ vanilla fast sync changing BDK's view only. -/
 theorem sendBtcBeginImpl_dryRun_db (w w' : Wallet) (world : World) (s : Script) (a r : Nat)
     (tx : Tx) (h : w.sendBtcBeginImpl world s a r true = .ok (w', tx)) : w'.db = w.db := by
   unfold Wallet.sendBtcBeginImpl at h
-  rw [← fastSyncVanilla_db w world]
-  generalize w.fastSyncVanilla world = ws at h ⊢
   cases hc : checkFeeRate r with
   | error e => simp [hc, bind, Except.bind] at h
   | ok u =>
-    simp only [hc, bind, Except.bind, pure, Except.pure] at h
-    split at h
-    · simp [throw, throwThe, MonadExceptOf.throw] at h
-    · split at h
-      · simp at h
-      · simp at h
-        rw [← h.1]
-        split <;> simp [vanillaAddress_db]
+    cases hv : w.fastSyncVanilla world with
+    | error e => simp [hc, hv, bind, Except.bind] at h
+    | ok v =>
+      rw [← fastSyncVanilla_db w v world hv]
+      simp only [hc, hv, bind, Except.bind, pure, Except.pure, Bool.false_eq_true, ↓reduceIte] at h
+      split at h
+      · simp [throw, throwThe, MonadExceptOf.throw] at h
+      · split at h
+        · simp at h
+        · simp at h
+          rw [← h.1]
+          split <;> simp [vanillaAddress_db]
+/-! ## Indexers -/
+
+/-- A new session's handle is never the current one's. -/
+theorem freshOnlineId_ne (id now : Nat) : Wallet.freshOnlineId (some id) now ≠ id := by
+  simp [Wallet.freshOnlineId]; omega
+
+/-- A server of another chain's genesis serves another network. -/
+theorem checkChainNet_wrong (s : IndexerServer) (c : ChainNet)
+    (h : s.network.chainHashName ≠ c.chainHashName) :
+    s.checkChainNet c = .error wrongChainNetText := by
+  simp [IndexerServer.checkChainNet, h]; rfl
+
+/-- With credentials the URL is a Bitcoin Core node's, or no indexer at all. -/
+theorem checkIndexerUrl_auth (net : IndexerNet) (url : String) (a : BitcoindAuth)
+    (n : BitcoinNetwork) (p : IndexerProtocol) (h : net.checkIndexerUrl url (some a) n = .ok p) :
+    p = .bitcoind := by
+  simp only [IndexerNet.checkIndexerUrl] at h
+  cases hc : net.connect (.bitcoind url a) n.chainNet with
+  | ok _ => simp [hc, IndexerConfig.protocol, pure, Except.pure] at h; exact h.symm
+  | error e =>
+    simp only [hc] at h
+    split at h <;> simp_all [throw, throwThe, MonadExceptOf.throw, Option.isNone,
+      IndexerConfig.protocol, pure, Except.pure]
+
+/-- Online with the same indexer, going online keeps the handle, whatever else happens. -/
+theorem goOnline_same_indexer (w : Wallet) (world : World) (skip : Bool)
+    (evm : List (Nat × Evm.EvmChain)) (keys : List (String × String)) (l g : Nat)
+    (cfg : IndexerConfig) (i : Nat) (s : IndexerSession) (hi : w.onlineId = some i)
+    (hs : w.indexer = some s) (hc : s.config = cfg) :
+    (w.goOnline world skip evm keys l g cfg).2.1 = ⟨i⟩ := by
+  unfold Wallet.goOnline
+  simp only [hi, hs, hc, Option.map, Option.isSome, Option.getD, beq_self_eq_true, Bool.and_self,
+    ↓reduceIte]
+  repeat' split
+  all_goals rfl
+
 end Rgb.Lib

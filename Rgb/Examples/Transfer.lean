@@ -271,7 +271,7 @@ def confDone : Wallet × World × List (Nat × RefreshedTransfer) :=
 /-- The refusal of the first receive's consignment, after a colored fast sync showed BDK the
 donation. -/
 def confRefused : Result (Wallet × Option TransferStatus) :=
-  let w := confGot.1.fastSyncColored confGot.2.1
+  let w := (confGot.1.fastSyncColored confGot.2.1).toOption.get!
   let b := (w.db.batch? conf1.2.batchTransferIdx).getD default
   let tr := ((w.db.incomingTransfer? b.idx).map (·.2)).getD default
   ((w.refuseConsignment b tr .outOfBand).exec confGot.2.1).1

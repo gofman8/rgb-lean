@@ -170,9 +170,9 @@ def broadcastDeadline (expiresAt : Option String) (grace : Nat) (invoiceExpirati
 
 end ProxyClient
 
-/-- `broadcast_tx` on the world's chain (`broadcastOn`). -/
-def broadcastTx (tx : Tx) : Net Unit := do
-  let c ← Net.ofResult (broadcastOn (← get).chain tx)
+/-- `broadcast_tx` through the wallet's indexer (`Wallet.broadcastOn`). -/
+def broadcastTx (w : Wallet) (tx : Tx) : Net Unit := do
+  let c ← Net.ofResult (w.broadcastOn (← get) tx)
   modify fun w => { w with chain := c }
 
 end Rgb.Lib

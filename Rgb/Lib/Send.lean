@@ -934,7 +934,7 @@ def broadcastOp (w : Wallet) (bi : Nat) : Net Wallet := do
   let some b := w.db.batch? bi | throw (.batchTransferNotFound bi)
   let some t := b.txid | throw (.internal "missing txid")
   let some op := w.pending.find? (·.txid == t) | throw (.unknownTransfer (toString t))
-  broadcastTx op.tx
+  broadcastTx w op.tx
   let stock ← match op.fascia with
     | some f =>
       Net.ofResult ((w.stock.consumeFascia f .tentative).mapError fun e => .internal (reprStr e))

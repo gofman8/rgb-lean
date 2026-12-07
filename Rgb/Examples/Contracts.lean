@@ -111,9 +111,12 @@ def estimates : FeeEstimates := .esplora [(1, 20), (6, 10), (144, 2)]
 -- the target is checked first, whatever the indexer
 #guard Wallet.feeEstimation (.bitcoind none) 0 == .error .invalidEstimationBlocks
 -- it needs the wallet's session first
-#guard alice5.getFeeEstimation aliceO estimates 3 == .ok 16
-#guard bob0.getFeeEstimation aliceO estimates 0 == .error .offline
-#guard alice5.getFeeEstimation ⟨0⟩ estimates 3 == .error .cannotChangeOnline
+/-- Alice's Electrum server estimating 0.00016 BTC/kB within 3 blocks. -/
+def wEst : World :=
+  world2.withIndexer defaultIndexerUrl ⟨.electrum true [(3, 0.00016)], .bitcoinRegtest, false⟩
+#guard alice5.getFeeEstimation wEst aliceO 3 == .ok 16
+#guard bob0.getFeeEstimation wEst aliceO 0 == .error .offline
+#guard alice5.getFeeEstimation wEst ⟨0⟩ 3 == .error .cannotChangeOnline
 
 -- importing a contract makes a backup required
 #guard (bob1.importContract { exportedTo.1 with now := world2.now + 9 } exportPath).map

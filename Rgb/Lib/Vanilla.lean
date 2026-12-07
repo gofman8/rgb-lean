@@ -30,18 +30,9 @@ def dustLimit : Script → Nat
   | .opReturn _ => 0
   | _ => 294
 
-/-- Map a chain refusal to the wallet error (`FailedBroadcast`). -/
-def broadcastError (e : BroadcastError) : Error := .failedBroadcast (reprStr e)
-
-/-- `broadcast_tx` through the indexer's node: a fee rate it refuses gives `minFeeNotMet` or
-`maxFeeExceeded`, as rgb-lib reads a bitcoind or electrum indexer's refusals; another refusal
-counts as a broadcast when the chain knows the transaction. -/
-def broadcastOn (c : Chain) (tx : Tx) : Result Chain :=
-  match c.sendRaw tx with
-  | .ok c' => .ok c'
-  | .error (.minFeeNotMet ..) => .error (.minFeeNotMet (toString tx.txid))
-  | .error (.maxFeeExceeded ..) => .error (.maxFeeExceeded (toString tx.txid))
-  | .error e => if (c.findTx? tx.txid).isSome then .ok c else .error (broadcastError e)
+/-- `broadcast_tx` through the session's indexer (`IndexerView.broadcast`). -/
+def Wallet.broadcastOn (w : Wallet) (world : World) (tx : Tx) : Result Chain := do
+  (← w.indexerView world).broadcast world.chain tx
 
 /-- `reserve_vanilla_txos`: the transaction's row, then a reservation per input; the unique index
 on reserved outpoints refuses an input reserved already. -/
@@ -174,7 +165,7 @@ def createUtxosBegin (w : Wallet) (world : World) (o : Online) (upTo : Bool)
     (dryRun : Bool := false) (skipSync : Bool := false) : Result (Wallet × Tx) := do
   w.checkOnline o
   checkFeeRate feeRate
-  let w := if skipSync then w else w.fastSyncVanilla world
+  let w ← if skipSync then pure w else w.fastSyncVanilla world
   let mut n := num.getD utxoNum
   if upTo then
     let free := (w.availableAllocations w.db.reservedColored (now := some world.now)).length
@@ -229,7 +220,7 @@ def vanillaEnd (w : Wallet) (world : World) (o : Online) (tx : Tx)
   let colored := tx.outputs.zipIdx.filter fun (o, _) => w.isColored o.script
   for (o, i) in colored do
     db := (db.setTxo (tx.outpoint i) o.value.toNat (exists_ := false)).2
-  let chain ← broadcastOn world.chain tx
+  let chain ← w.broadcastOn world tx
   let w := { w with db }.afterBroadcast tx world.now
   let made := w.localUnspents.filter fun u => u.outpoint.txid == txid && u.keychain == .external
   return (w.updateBackupInfo world.now, { world with chain }, made.length)
@@ -271,7 +262,7 @@ reuse. Unless a dry run, the inputs are reserved. -/
 def sendBtcBeginImpl (w : Wallet) (world : World) (script : Script) (amount feeRate : Nat)
     (dryRun : Bool) (skipSync : Bool := false) : Result (Wallet × Tx) := do
   checkFeeRate feeRate
-  let w := if skipSync then w else w.fastSyncVanilla world
+  let w ← if skipSync then pure w else w.fastSyncVanilla world
   let unspendable := w.db.txos.map (·.outpoint)
   let cands := w.selectableVanilla.filter (!unspendable.contains ·.1)
   let (chg, wChg) := w.vanillaAddress
@@ -315,7 +306,7 @@ one reserved already. -/
 def drainToBeginImpl (w : Wallet) (world : World) (script : Script) (feeRate : Nat)
     (dryRun : Bool) : Result (Wallet × Tx) := do
   checkFeeRate feeRate
-  let w := (w.fastSyncColored world).fastSyncVanilla world
+  let w ← (← w.fastSyncColored world).fastSyncVanilla world
   let inputs := (w.localUnspents.filter (·.mature)).map fun u => (u.outpoint, u.txout.value.toNat)
   let total := (inputs.map (·.2)).sum
   let feeNoOutput := feeRate * Tx.vsizeOf inputs.length 0

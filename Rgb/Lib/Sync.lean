@@ -151,43 +151,44 @@ def nonCanonicalSpks (w : Wallet) (kc : KeychainKind) (now : Nat) : List Script 
   return ((alive.flatMap (·.tx.outputs)).filterMap fun o =>
     if (w.ownerOf o.script).any (·.1 == kc) then some o.script else none).eraseDups
 
-/-- Apply an indexer's answer (`apply_update`): reveal up to a full scan's last active index, then
-the transactions enter BDK's view and are indexed. -/
-def applyUpdate (w : Wallet) (world : World) (txs : List Tx) (evicted : List Txid := [])
+/-- Apply the answer of an indexer reporting chain `c` at `now` (`apply_update`): reveal up to a
+full scan's last active index, then the transactions enter BDK's view and are indexed. -/
+def applyUpdate (w : Wallet) (c : Chain) (now : Nat) (txs : List Tx) (evicted : List Txid := [])
     (lastActive : Option (KeychainKind × Nat) := none) : Wallet :=
   let w := match lastActive with
     | some (kc, i) => w.revealTo kc i
     | none => w
-  let w := { w with bdk := w.bdk.applyFetched world.chain world.now txs evicted }
+  let w := { w with bdk := w.bdk.applyFetched c now txs evicted }
   txs.foldl indexTx w
 
 /-- A sync request for `spks`, expecting the transactions of `expected` for their scripts: the
 history of each script, and the expected transactions missing from it, evicted. -/
-def requestSpks (w : Wallet) (world : World) (spks : List Script)
+def requestSpks (w : Wallet) (c : Chain) (now : Nat) (spks : List Script)
     (expected : List (Script × Txid)) : Wallet :=
-  let hist := spks.map fun s => (s, world.chain.historyOf s)
+  let hist := spks.map fun s => (s, c.historyOf s)
   let evicted := hist.flatMap fun (s, h) => (expected.filter (·.1 == s)).filterMap fun (_, t) =>
     if h.any (·.txid == t) then none else some t
-  w.applyUpdate world (hist.flatMap (·.2)).eraseDups evicted.eraseDups
+  w.applyUpdate c now (hist.flatMap (·.2)).eraseDups evicted.eraseDups
 
-/-- `sync_bdk_via_requests`: the request of `opts` answered by the world's chain, applied to BDK's
-view; `watched` are the pending witness scripts a colored fast sync queries. -/
-def syncBdk (w : Wallet) (world : World) (opts : SyncOptions)
+/-- `sync_bdk_via_requests`: the request of `opts` answered by an indexer reporting chain `c` at
+`now`, applied to BDK's view; `watched` are the pending witness scripts a colored fast sync
+queries. -/
+def syncBdk (w : Wallet) (c : Chain) (now : Nat) (opts : SyncOptions)
     (watched : List (Script × WatchedScript)) : Wallet :=
   let kc := opts.keychain.kind
   match opts.strategy with
   | .fullScan =>
-    let (txs, last) := world.chain.fullScan (w.spk kc)
-    w.applyUpdate world txs (lastActive := last.map (kc, ·))
+    let (txs, last) := c.fullScan (w.spk kc)
+    w.applyUpdate c now txs (lastActive := last.map (kc, ·))
   | .fullSync =>
-    w.requestSpks world ((List.range (w.revealed kc)).map (w.spk kc)) (w.incomingUnconfirmed kc)
+    w.requestSpks c now ((List.range (w.revealed kc)).map (w.spk kc)) (w.incomingUnconfirmed kc)
   | .fastSync =>
     let base := match opts.keychain with
       | .colored => watched.map (·.1) ++ w.unconfirmedColoredSpks
       | .vanilla l => w.fastSyncVanillaSpks l
     let expected := w.incomingUnconfirmed kc
-    let spks := base ++ expected.map (·.1) ++ w.nonCanonicalSpks kc world.now
-    w.requestSpks world spks.eraseDups expected
+    let spks := base ++ expected.map (·.1) ++ w.nonCanonicalSpks kc now
+    w.requestSpks c now spks.eraseDups expected
 
 /-! ## Database TXOs -/
 
@@ -242,29 +243,31 @@ def updateDbColoredTxosFromBdk (w : Wallet) (includeSpent : Bool)
 
 /-! ## Syncs -/
 
-/-- `sync_bdk_and_db_txos`: a colored sync reconciles the pending witness scripts first; after BDK's
-view is synced it drops the TXOs of replaced transactions and registers the new ones. -/
+/-- `sync_bdk_and_db_txos` through the session's indexer, failing when it does not answer: a
+colored sync reconciles the pending witness scripts first; after BDK's view is synced it drops the
+TXOs of replaced transactions and registers the new ones. -/
 def syncBdkAndDbTxos (w : Wallet) (world : World) (opts : SyncOptions) (includeSpent : Bool) :
-    Wallet :=
+    Result Wallet := do
+  let c := (← w.indexerView world).chain
   match opts.keychain with
   | .colored =>
     let (w, watched) := w.reconcilePendingWitness world.now
-    let (w, watched) := (w.syncBdk world opts watched).dropReplacedTxos watched
-    w.updateDbColoredTxosFromBdk includeSpent watched
-  | .vanilla _ => w.syncBdk world opts []
+    let (w, watched) := (w.syncBdk c world.now opts watched).dropReplacedTxos watched
+    return w.updateDbColoredTxosFromBdk includeSpent watched
+  | .vanilla _ => return w.syncBdk c world.now opts []
 
 /-- A colored fast sync. -/
-def fastSyncColored (w : Wallet) (world : World) : Wallet :=
+def fastSyncColored (w : Wallet) (world : World) : Result Wallet :=
   w.syncBdkAndDbTxos world ⟨.colored, .fastSync⟩ false
 
 /-- A vanilla fast sync with the session's lookback. -/
-def fastSyncVanilla (w : Wallet) (world : World) : Wallet :=
+def fastSyncVanilla (w : Wallet) (world : World) : Result Wallet :=
   w.syncBdkAndDbTxos world ⟨.vanilla w.vanillaSyncLookback, .fastSync⟩ false
 
 /-- `sync`: the wallet must be online with `o`. -/
 def sync (w : Wallet) (world : World) (o : Online) (opts : SyncOptions) : Result Wallet := do
   w.checkOnline o
-  return w.syncBdkAndDbTxos world opts false
+  w.syncBdkAndDbTxos world opts false
 
 /-- `sync_if_requested`: unless skipped, the wallet must be online with `online`, then a fast sync
 of the keychain. -/
@@ -273,9 +276,9 @@ def syncIfRequested (w : Wallet) (world : World) (online : Option Online) (skipS
   if skipSync then return w
   let some o := online | throw .onlineNeeded
   w.checkOnline o
-  return match kc with
-    | .external => w.fastSyncColored world
-    | .internal => w.fastSyncVanilla world
+  match kc with
+  | .external => w.fastSyncColored world
+  | .internal => w.fastSyncVanilla world
 
 /-- `get_btc_balance`: the colored, then the vanilla keychain synced unless skipped. -/
 def getBtcBalance (w : Wallet) (world : World) (online : Option Online) (skipSync : Bool) :
@@ -312,27 +315,47 @@ def afterBroadcast (w : Wallet) (tx : Tx) (now : Nat) : Wallet :=
 
 /-! ## Going online -/
 
-/-- `go_online`: proxy keys, EVM chains, the session (one indexer: an existing id stays) with its
-sync options, then, unless skipped, the consistency check: a colored then a vanilla full scan,
-after which every unspent existing TXO must be one of BDK's unspent outputs or an input of an
-outgoing transfer waiting for its counterparty. A failed check keeps the session and BDK's view,
-the database changes of its syncs roll back. -/
+/-- The handle of a new session at `now`: a fresh one, never the current session's. -/
+def freshOnlineId (current : Option Nat) (now : Nat) : Nat :=
+  match current with
+  | some id => max now (id + 1)
+  | none => now
+
+/-- `go_online`: online with the same indexer config, the handle stays: the proxy keys and the EVM
+chains are checked, then the options replace the session's. Offline or with another indexer, a
+session with a new handle: the proxy keys, the indexer connected (`IndexerNet.connect`), the EVM
+chains; a failure keeps the old session. Unless skipped, the consistency check follows: a colored
+then a vanilla full scan through the session's indexer, after which every unspent existing TXO
+must be one of BDK's unspent outputs or an input of an outgoing transfer waiting for its
+counterparty. A failed check keeps the session and BDK's view, the database changes of its syncs
+roll back. -/
 def goOnline (w : Wallet) (world : World) (skipConsistencyCheck : Bool := false)
     (evmChains : List (Nat × Evm.EvmChain) := []) (proxyAuthKeys : List (String × String) := [])
-    (vanillaSyncLookback : Nat := 20) (failedWitnessReceiveGraceSecs : Nat := 604800) :
-    Wallet × Online × Result Unit :=
-  match parseProxyAuthKeys proxyAuthKeys with
-  | .error e => (w, ⟨w.onlineId.getD 0⟩, .error e)
-  | .ok keys =>
-  match Evm.checkEvmChains world.evmNet (w.data.supportedSchemas.contains .bfa) evmChains with
-  | .error e => (w, ⟨w.onlineId.getD 0⟩, .error e)
-  | .ok chains =>
-  let o : Online := ⟨w.onlineId.getD world.now⟩
-  let w := { w with onlineId := some o.id, evmChains := chains, proxyAuthKeys := keys
-                    vanillaSyncLookback, failedWitnessReceiveGraceSecs }
+    (vanillaSyncLookback : Nat := 20) (failedWitnessReceiveGraceSecs : Nat := 604800)
+    (indexer : IndexerConfig := defaultIndexer) : Wallet × Online × Result Unit :=
+  let current : Online := ⟨w.onlineId.getD 0⟩
+  let same := w.onlineId.isSome && w.indexer.map (·.config) == some indexer
+  let session : Result (IndexerSession × List (String × ProxyCrypto.SecretKey) ×
+      List (Nat × Evm.EvmChain)) := do
+    let keys ← parseProxyAuthKeys proxyAuthKeys
+    let s ← match w.indexer, same with
+      | some s, true => pure s
+      | _, _ => world.indexerNet.connect indexer w.chainNet
+    let chains ← Evm.checkEvmChains world.evmNet (w.data.supportedSchemas.contains .bfa) evmChains
+    return (s, keys, chains)
+  match session with
+  | .error e => (w, current, .error e)
+  | .ok (s, keys, chains) =>
+  let o : Online := if same then current else ⟨freshOnlineId w.onlineId world.now⟩
+  let w := { w with onlineId := some o.id, indexer := some s, evmChains := chains
+                    proxyAuthKeys := keys, vanillaSyncLookback, failedWitnessReceiveGraceSecs }
   if skipConsistencyCheck then (w, o, .ok ()) else
-  let synced := (w.syncBdkAndDbTxos world ⟨.colored, .fullScan⟩ false).syncBdkAndDbTxos world
-    ⟨.vanilla vanillaSyncLookback, .fullScan⟩ false
+  let scanned := do
+    let c ← w.syncBdkAndDbTxos world ⟨.colored, .fullScan⟩ false
+    c.syncBdkAndDbTxos world ⟨.vanilla vanillaSyncLookback, .fullScan⟩ false
+  match scanned with
+  | .error e => (w, o, .error e)
+  | .ok synced =>
   let utxos := synced.localUnspents.map (·.outpoint)
   let waiting := (synced.db.batchTransfers.filter fun b =>
     !b.incoming && b.status == .waitingCounterparty).filterMap (·.txid)

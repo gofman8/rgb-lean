@@ -34,6 +34,9 @@ def payTo (world : World) (s : Script) (n salt : Nat) : World :=
 
 def zero : Balance := ⟨0, 0, 0⟩
 
+/-- A colored fast sync that must succeed. -/
+def colSync (w : Wallet) (world : World) : Wallet := (w.fastSyncColored world).toOption.get!
+
 /-! ## The sync call and skip_sync -/
 
 -- the wallet must be online, with its session's handle
@@ -150,9 +153,9 @@ def txoFlags (w : Wallet) : List (Txid × Bool × Bool) :=
 def eveFailed : Wallet := (eveRecv.1.failTransfers world2 eveO (some recvIdx)).1
 #guard eveRecv.1.db.pendingWitnessScripts.length == 1 && statusOf eveFailed recvIdx == some .failed
 -- within the grace time a fast sync keeps watching its script
-#guard (eveFailed.fastSyncColored world2).db.pendingWitnessScripts.length == 1
+#guard (colSync eveFailed world2).db.pendingWitnessScripts.length == 1
 -- a payment to it is an ordinary TXO: its allocation is not Eve's, the script goes
-def eveH1 : Wallet := eveFailed.fastSyncColored wDonated
+def eveH1 : Wallet := colSync eveFailed wDonated
 #guard txoFlags eveH1 == [(donationTxid, true, false)] && eveH1.db.pendingWitnessScripts == [] &&
   eveH1.listUnspents.all (·.rgbAllocations.isEmpty) && eveH1.listAssets == []
 #guard ((eveH1.refresh wDonated eveO).map fun r => statusOf r.1 recvIdx) == .ok (some .failed)
@@ -160,12 +163,12 @@ def eveH1 : Wallet := eveFailed.fastSyncColored wDonated
 -- past the grace time a fast sync drops the script: only a full sync finds the payment
 def eveNoGrace : Wallet :=
   (eveFailed.goOnline world2 (skipConsistencyCheck := true) (failedWitnessReceiveGraceSecs := 0)).1
-def eveH2 : Wallet := eveNoGrace.fastSyncColored world2
-#guard eveH2.db.pendingWitnessScripts == [] && (eveH2.fastSyncColored wDonated).db.txos == []
+def eveH2 : Wallet := colSync eveNoGrace world2
+#guard eveH2.db.pendingWitnessScripts == [] && (colSync eveH2 wDonated).db.txos == []
 #guard (eveH2.sync wDonated eveO ⟨.colored, .fullSync⟩).map txoFlags
   == .ok [(donationTxid, true, false)]
 -- paid before its consignment arrives, the TXO is flagged and takes no blind receive
-def eveH3 : Wallet := eveRecv.1.fastSyncColored donated.2.1
+def eveH3 : Wallet := colSync eveRecv.1 donated.2.1
 #guard txoFlags eveH3 == [(donationTxid, true, true)] && eveH3.db.pendingWitnessScripts == []
 #guard (eveH3.blindReceive donated.2.1 none (.fungible 5) exp (online := some eveO))
   matches .error .insufficientAllocationSlots
@@ -188,12 +191,12 @@ def eveP2 : Wallet × World × ReceiveData :=
   (eveP1.1.witnessReceive eveP1.2.1 none (.fungible 5) exp [endpoint] (online := some eveO)
     (address := some pScript)).toOption.get!
 def wShared : World := mined (alice5.sendBtc eveP2.2.1 aliceO pScript 5000 1).toOption.get!.2.1
-def eveI : Wallet := eveP2.1.fastSyncColored wShared
+def eveI : Wallet := colSync eveP2.1 wShared
 -- the TXO waits for the receives, and the shared script stays watched
 #guard (txoFlags eveI).map (·.2.2) == [true] && eveI.db.pendingWitnessScripts == [pScript]
 /-- Fail a receive of Eve, then a colored fast sync. -/
 def failThenSync (w : Wallet) (i : Nat) : Wallet :=
-  ((w.failTransfers wShared eveO (some i)).1).fastSyncColored wShared
+  colSync (w.failTransfers wShared eveO (some i)).1 wShared
 def eveI1 : Wallet := failThenSync eveI eveP1.2.2.batchTransferIdx
 def eveI2 : Wallet := failThenSync eveI1 eveP2.2.2.batchTransferIdx
 -- failing one receive keeps it waiting; failing both frees it
@@ -213,7 +216,7 @@ def eveSettled : Wallet :=
 #guard statusOf eveSettled recvIdx == some .settled &&
   txoFlags eveSettled == [(donationTxid, false, false)]
 -- a fast sync no longer watches its script; a full sync registers the output
-#guard txoFlags (eveSettled.fastSyncColored wDonated) == [(donationTxid, false, false)]
+#guard txoFlags (colSync eveSettled wDonated) == [(donationTxid, false, false)]
 #guard (eveSettled.sync wDonated eveO ⟨.colored, .fullSync⟩).map txoFlags
   == .ok [(donationTxid, true, false)]
 

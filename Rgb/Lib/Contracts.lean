@@ -7,22 +7,12 @@ import Rgb.Lib.Refresh
 with the wallet's network, refused when already known), `export_contract` writes the
 genesis-only consignment of a known asset to a file in a directory, and
 `provide_out_of_band_consignment` takes a transfer consignment file. `get_fee_estimation` reads the
-indexer's estimate for a target in blocks, in sat/vB, as an exact rational where rgb-lib
+session's indexer's estimate for a target in blocks, in sat/vB, as an exact rational where rgb-lib
 computes an `f64`. In the model a PSBT is its unsigned transaction, which signing
 and finalizing return.
 -/
 
 namespace Rgb.Lib
-
-/-- What the wallet's indexer answers when asked for fee estimates. -/
-inductive FeeEstimates where
-  /-- Esplora: its map of targets in blocks to sat/vB. -/
-  | esplora (estimates : List (Nat × Rat))
-  /-- Electrum: BTC/kB for the target, `-1` when it has no estimate. -/
-  | electrum (btcPerKb : Rat)
-  /-- Bitcoin Core (`estimatesmartfee`): the rate in sat/kvB, if it has one. -/
-  | bitcoind (satPerKvb : Option Nat)
-  deriving DecidableEq, Repr, Inhabited
 
 namespace Wallet
 
@@ -118,11 +108,12 @@ def feeEstimation (fees : FeeEstimates) (blocks : Nat) : Result Rat := do
       return y1 + (b - x1) / (x2 - x1) * (y2 - y1)
     | _, _ => throw (.internal "esplora map doesn't contain the expected keys")
 
-/-- `get_fee_estimation`: online, then `feeEstimation` of what the indexer answers. -/
-def getFeeEstimation (w : Wallet) (o : Online) (fees : FeeEstimates) (blocks : Nat) :
-    Result Rat := do
+/-- `get_fee_estimation`: online, the target's bounds before any call, then `feeEstimation` of what
+the session's indexer answers (`Error.indexer` when it does not answer). -/
+def getFeeEstimation (w : Wallet) (world : World) (o : Online) (blocks : Nat) : Result Rat := do
   w.checkOnline o
-  feeEstimation fees blocks
+  if blocks < minBlockEstimation || blocks > maxBlockEstimation then throw .invalidEstimationBlocks
+  feeEstimation ((← w.indexerView world).feeEstimates blocks) blocks
 
 /-- Sign a PSBT (`sign_psbt`); a watch-only wallet returns it unsigned. -/
 def signPsbt (_w : Wallet) (tx : Tx) : Result Tx := .ok tx

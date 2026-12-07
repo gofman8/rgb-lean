@@ -50,6 +50,7 @@ import Rgb.Ops.Container
 import Rgb.Examples.Container
 import Rgb.Lib.SchemaMap
 import Rgb.Lib.Db
+import Rgb.Lib.Indexer
 import Rgb.Lib.Bdk
 import Rgb.Lib.Wallet
 import Rgb.Lib.Sync
@@ -97,3 +98,4 @@ import Rgb.Examples.Lifecycle
 import Rgb.Examples.ReceiveInvoice
 import Rgb.Examples.RejectListWallet
 import Rgb.Examples.ReceiveChecks
+import Rgb.Examples.Indexer

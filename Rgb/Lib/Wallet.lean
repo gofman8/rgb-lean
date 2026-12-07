@@ -1,6 +1,7 @@
 import Rgb.Lib.Backup
 import Rgb.Lib.Bdk
 import Rgb.Lib.Evm
+import Rgb.Lib.Indexer
 import Rgb.Lib.Keys
 import Rgb.Lib.SchemaMap
 import Rgb.Lib.Proxy
@@ -133,6 +134,8 @@ structure Wallet where
   /-- BDK's view of the chain, which syncs and the wallet's broadcasts change. -/
   bdk : BdkView := {}
   onlineId : Option Nat := none
+  /-- The indexer of the online session. -/
+  indexer : Option IndexerSession := none
   /-- Vanilla scripts a fast sync checks before the last used one (`vanilla_sync_lookback`). -/
   vanillaSyncLookback : Nat := 0
   /-- How long a failed witness receive's script stays watched
@@ -178,6 +181,8 @@ structure World where
   databases : List Wallet := []
   /-- The HTTP status and body each reject list URL serves; any other URL gets no answer. -/
   rejectListServers : List (String × Nat × String) := []
+  /-- The indexer answering at each URL, rgb-lib's test Electrum server by default. -/
+  indexers : List (String × IndexerServer) := [(defaultIndexerUrl, .electrs .bitcoinRegtest)]
   deriving Repr, Inhabited
 
 /-- The node answering at each URL: the honest node of its ledger; nothing answers elsewhere. -/
@@ -185,6 +190,17 @@ def World.evmNet (w : World) : Evm.EvmNet := fun url =>
   match w.evm.lookup url with
   | some l => l.node
   | none => .unreachable
+
+/-- The indexers of the world, over its chain. -/
+def World.indexerNet (w : World) : IndexerNet := ⟨w.indexers, w.chain⟩
+
+/-- Serve `s` at `url`, replacing what answered there. -/
+def World.withIndexer (w : World) (url : String) (s : IndexerServer) : World :=
+  { w with indexers := (w.indexers.filter (·.1 != url)) ++ [(url, s)] }
+
+/-- Nothing answers at `url` any more. -/
+def World.dropIndexer (w : World) (url : String) : World :=
+  { w with indexers := w.indexers.filter (·.1 != url) }
 
 /-- Add a proxy, answering at its URL. -/
 def World.withProxy (w : World) (s : Proxy.Server) : World :=
@@ -342,6 +358,12 @@ def create (data : WalletData) (keys : SinglesigKeys) : Result Wallet := do
   return { data, keys, stock }
 
 def chainNet (w : Wallet) : ChainNet := w.data.bitcoinNetwork.chainNet
+
+/-- The indexer of the wallet's session; an offline wallet has none. -/
+def indexerView (w : Wallet) (world : World) : Result IndexerView :=
+  match w.indexer with
+  | some s => world.indexerNet.view s
+  | none => .error .offline
 
 /-- An `Online` handle must be this wallet's current session (`check_online`). -/
 def checkOnline (w : Wallet) (o : Online) : Result Unit :=
