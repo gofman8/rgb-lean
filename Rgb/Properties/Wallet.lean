@@ -1,4 +1,5 @@
 import Rgb.Lib.Receive
+import Rgb.Lib.Vanilla
 
 /-!
 # Wallet: expected behaviour
@@ -87,5 +88,60 @@ theorem invoiceAssignment_of_receive (s : Option AssetSchema) (a d : Assignment)
       simp [Wallet.narrowAssignment, AssetSchema.supportsAssignment,
         AssetSchema.anyAssignment] at h <;>
       subst h <;> rfl
+
+/-- A vanilla end needs the wallet online. -/
+theorem sendBtcEnd_offline (w : Wallet) (world : World) (o : Online) (tx : Tx)
+    (h : w.onlineId = none) : w.sendBtcEnd world o tx = .error .offline := by
+  simp [Wallet.sendBtcEnd, Wallet.vanillaEnd, Wallet.checkOnline, h]; rfl
+
+theorem drainToEnd_offline (w : Wallet) (world : World) (o : Online) (tx : Tx)
+    (h : w.onlineId = none) : w.drainToEnd world o tx = .error .offline := by
+  simp [Wallet.drainToEnd, Wallet.vanillaEnd, Wallet.checkOnline, h]; rfl
+
+/-- A vanilla end refuses the transaction of a begun RGB operation. -/
+theorem checkVanillaEnd_rgb (w : Wallet) (t : Txid) (ty : WalletTransactionType)
+    (h : w.pending.any (·.txid == t) = true) :
+    w.checkVanillaEnd t ty = .error (.wrongOperation (toString t)) := by
+  simp [Wallet.checkVanillaEnd, h]; rfl
+
+/-- A reservation repeating an outpoint is refused. -/
+theorem Db.reserveVanilla_taken (db : Db) (tx : Tx) (ty : WalletTransactionType)
+    (h : tx.inputs.any (fun i => db.reserved.any (·.outpoint == i.prevout)) = true) :
+    db.reserveVanilla tx ty = .error (.database reservedTxoTaken) := by
+  simp only [Db.reserveVanilla, h]; rfl
+
+/-- A drain's dry run leaves the wallet as it was. -/
+theorem drainToBeginImpl_dryRun (w w' : Wallet) (world : World) (s : Script) (r : Nat) (tx : Tx)
+    (h : w.drainToBeginImpl world s r true = .ok (w', tx)) : w' = w := by
+  unfold Wallet.drainToBeginImpl at h
+  cases hc : checkFeeRate r with
+  | error e => simp [hc, bind, Except.bind] at h
+  | ok u =>
+    simp only [hc, bind, Except.bind, pure, Except.pure] at h
+    split at h
+    · simp [throw, throwThe, MonadExceptOf.throw] at h
+    · split at h
+      · simp [throw, throwThe, MonadExceptOf.throw] at h
+      · simp at h
+        exact h.1.symm
+
+theorem vanillaAddress_db (w : Wallet) : w.vanillaAddress.2.db = w.db := by
+  unfold Wallet.vanillaAddress; split <;> rfl
+
+/-- A payment's dry run reserves nothing and adds no row: the database stays as it was. -/
+theorem sendBtcBeginImpl_dryRun_db (w w' : Wallet) (world : World) (s : Script) (a r : Nat)
+    (tx : Tx) (h : w.sendBtcBeginImpl world s a r true = .ok (w', tx)) : w'.db = w.db := by
+  unfold Wallet.sendBtcBeginImpl at h
+  cases hc : checkFeeRate r with
+  | error e => simp [hc, bind, Except.bind] at h
+  | ok u =>
+    simp only [hc, bind, Except.bind, pure, Except.pure] at h
+    split at h
+    · simp [throw, throwThe, MonadExceptOf.throw] at h
+    · split at h
+      · simp at h
+      · simp at h
+        rw [← h.1]
+        split <;> simp [vanillaAddress_db]
 
 end Rgb.Lib

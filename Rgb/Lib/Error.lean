@@ -213,6 +213,11 @@ abbrev Result (α : Type) := Except Error α
 /-- `invalidPsbt` text of a string that is not base64 (`PsbtParseError`). -/
 def psbtParseError : String := "error in PSBT base64 encoding"
 
+/-- `database` text of a reservation repeating an outpoint (the `reserved_txo` unique index). -/
+def reservedTxoTaken : String :=
+  "Execution Error: error returned from database: (code: 2067) UNIQUE constraint failed: " ++
+  "reserved_txo.txid, reserved_txo.vout"
+
 /-- `BitcoinNetwork::try_from(ChainNet)`: a Liquid chain net fails with its layer 1. -/
 def BitcoinNetwork.ofChainNet (c : ChainNet) : Result BitcoinNetwork :=
   match c with

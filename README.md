@@ -70,7 +70,7 @@ sealed with (`Lib.ProxyCrypto`, `Lib.Backup`); secrecy is assumed, not modelled.
 | Standard types | `Stl.Types`, `Stl.Value` | ticker, name, details, precision, terms, token data, EVM and bridge types, with their bounds, strict-encoded sizes and the errors of building them from text; what the strict-types check of consensus accepts and what rgb-lib's StrictDecode reads (ASCII control characters too) |
 | Containers and stash | `Ops.State`, `Ops.Consignment`, `Ops.Psbt`, `Ops.Witness`, `Ops.Stock` | consignments, fascia; RGB data in a PSBT (transitions, consumer maps, opret host) and its commit; the stash: import, acceptance with merge-revealed copies, composition with retrieved SPV proofs, under a named witness and with the DAG of its operations, visibility, reorg (in)validation, the unsafe history of an outpoint, single SPV proofs, the schemata listing |
 | Invoices | `Invoice.Amount`, `Invoice.Invoice`, `Lib.InvoiceCodec` | amounts in fast32 text, coin amounts, allocations; the `rgb:` invoice URI with its parser (every error, in the library's order), printer and builder; rgb-lib's invoice layer: invoice data, the assignment each schema accepts, recipient ids, transport endpoints; the wallets' codec, the invoice a receive builds, the recipient a payer makes from an invoice |
-| Wallet | `Lib.*` | rgb-lib: constants, enums, all 170 errors, objects, database, wallet state, balances, UTXO slots, vanilla operations, issuance of the five schemas, receive (its invoice built as rgb-lib builds it; the type and amount a receiver accepts, by its receive amount policy), send, refresh, out-of-band exchange, fail and delete, inflate, burn, link (begin, end, all in one), BFA mints (begin, end, received mints waiting for their bridge locks), reject lists (checked by a receive, and by every operation on the inputs it spends, selected again without the rejected ones), the transfer status machine as a table; keys and mnemonics, backups and restore, multisig wallets coordinated through a hub (`Lib.Keys`, `Lib.Backup`, `Lib.Multisig`); the wallet lifecycle in the directories of a file system: the lock an open wallet holds, `new` on an existing directory, `load` and the manifest, closing, backups of a wallet restored and opened (`Lib.Lifecycle`) |
+| Wallet | `Lib.*` | rgb-lib: constants, enums, all 170 errors, objects, database, wallet state, balances, UTXO slots, vanilla operations (create UTXOs, send bitcoin, drain: begin, end, all in one) with BDK's coin selection and the inputs they reserve, issuance of the five schemas, receive (its invoice built as rgb-lib builds it; the type and amount a receiver accepts, by its receive amount policy), send, refresh, out-of-band exchange, fail and delete, inflate, burn, link (begin, end, all in one), BFA mints (begin, end, received mints waiting for their bridge locks), reject lists (checked by a receive, and by every operation on the inputs it spends, selected again without the rejected ones), the transfer status machine as a table; keys and mnemonics, backups and restore, multisig wallets coordinated through a hub (`Lib.Keys`, `Lib.Backup`, `Lib.Multisig`); the wallet lifecycle in the directories of a file system: the lock an open wallet holds, `new` on an existing directory, `load` and the manifest, closing, backups of a wallet restored and opened (`Lib.Lifecycle`) |
 | Proxies | `Lib.ProxyCrypto`, `Lib.Proxy`, `Lib.ProxyClient` | proxy protocol 1.0, a proxy server, the wallet through proxies |
 | EVM | `Lib.Evm` | the JSON-RPC reads rgb-lib makes (bridge lock records, circulating supply, reject-list contracts in pages), retries, ABI decoding, mint lock statuses, the lock check of a sent mint, claim resolvers, the EVM chain checks of `go_online` |
 | No-wallet API | `Lib.NoWallet` | `validate_consignment` and `validate_consignment_with_resolver` in rgb-lib's check order (expected asset, offchain witness, phase 1, claims, phase 2, reject lists), consignment and fascia inspection, `fill_spv_proofs` |
@@ -152,6 +152,10 @@ that the model does not check (see Model simplifications).
   operations that make a backup required; the sync of going online. Here and in
   `SafeHeight`, `ProxyTransfer`, `Mint` and `Multisig`, the statuses a transfer
   takes in the successive wallets are checked to be a path of the status machine.
+- `Vanilla`: sending bitcoin and draining, begun and ended: reservations, dry runs,
+  concurrent begins with disjoint inputs, BDK's branch and bound, drains spending reserved
+  inputs and the reservation index, ends refusing another operation's PSBT, ends twice, a
+  drained witness receive.
 - `SafeHeight`: a payment settled with zero confirmations and forwarded at once;
   the next receiver waits for the history to be mined; listings; the
   consistency check of `go_online`.
@@ -249,7 +253,9 @@ that the model does not check (see Model simplifications).
 - the two parties of a proxy transfer derive the same shared secret and keys,
   whichever side computes them;
 - fee-rate bounds, wallet creation rules, allocation predicates; the invoice of a
-  receive reads back the assignment the receive detected;
+  receive reads back the assignment the receive detected; a dry-run vanilla begin reserves
+  nothing; a vanilla end refuses an RGB operation's PSBT and needs the wallet online; a
+  reservation repeating an outpoint is refused;
 - mint lock statuses, and the blocks a mint begin accepts for its lock.
 
 ## Model simplifications
@@ -268,7 +274,12 @@ that the model does not check (see Model simplifications).
 - Strict types are represented by the standard types themselves; a value
   conforms to a semantic type when it is of that type and within its bounds.
 - Fees use a fixed size formula; dust limits are those of the output type, and an
-  external address gets the P2WPKH limit.
+  external address gets the P2WPKH limit. BDK's coin selection runs on these sizes: branch
+  and bound by effective value (ties in the chain's order), then the single random draw in
+  the chain's order; outputs keep the recipient first and the change last, where BDK
+  shuffles them; a payment's change takes a new vanilla address, where BDK takes its first
+  revealed unused one. A vanilla begin's PSBT is its unsigned transaction, which its end
+  takes as signed.
 - The bounds marked stated in "Bounds at a glance" hold as RGB decodes or builds no
   value outside them, and are not checked: a witness bundle with no transition
   validates, and so does a transition without inputs, without which validation never
