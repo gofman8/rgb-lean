@@ -238,7 +238,7 @@ time is before the first block of the layer 1. -/
 def SpvProof.verifiedPos (p : SpvProof) (txid : Txid) (header : BlockHeader) (l : Layer1) :
     Except SpvValidationError (Option WitnessPos) := do
   p.validate txid header
-  return if header.time < l.genesisTimestamp then none else some ⟨p.blockHeight, header.time⟩
+  return WitnessPos.ofLayer l p.blockHeight header.time
 
 /-- The SPV proof of a mined transaction of the simulated chain. -/
 def Chain.spvProof? (c : Chain) (t : Txid) : Option SpvProof :=

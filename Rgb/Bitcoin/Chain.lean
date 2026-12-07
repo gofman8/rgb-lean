@@ -11,11 +11,39 @@ carry no proof of work; reorganisations are modelled by `rollback`.
 
 namespace Rgb
 
-/-- Position of a mined witness transaction (`WitnessPos`). -/
+/-- Position of a mined witness transaction (`WitnessPos`): its layer 1, its block height
+(at least 1) and the block time. -/
 structure WitnessPos where
+  layer1 : Layer1
   height : Nat
   timestamp : Int
-  deriving DecidableEq, Ord, Repr, Inhabited
+  deriving DecidableEq, Repr, Inhabited
+
+namespace WitnessPos
+
+/-- A position, none when its time is before the layer's first block (`WitnessPos::with`). -/
+def ofLayer (l : Layer1) (height : Nat) (timestamp : Int) : Option WitnessPos :=
+  if timestamp < l.genesisTimestamp then none else some ⟨l, height, timestamp⟩
+
+def bitcoin (height : Nat) (timestamp : Int) : Option WitnessPos :=
+  ofLayer .bitcoin height timestamp
+def liquid (height : Nat) (timestamp : Int) : Option WitnessPos :=
+  ofLayer .liquid height timestamp
+
+/-- Seconds within which a Bitcoin position goes after a Liquid one (`BLOCK_TIME`). -/
+def blockTime : Int := 600
+
+/-- Consensus order (`Ord for WitnessPos`): by height on one layer, by time across layers,
+and a Bitcoin position after a Liquid one less than `blockTime` apart. -/
+def cmp (a b : WitnessPos) : Ordering :=
+  if a.layer1 == b.layer1 then compare a.height b.height
+  else if a.layer1 == .bitcoin && (a.timestamp - b.timestamp).natAbs < blockTime then .gt
+  else if a.layer1 == .liquid && (b.timestamp - a.timestamp).natAbs < blockTime then .lt
+  else compare a.timestamp b.timestamp
+
+instance : Ord WitnessPos := ⟨cmp⟩
+
+end WitnessPos
 
 /-- Consensus status of a witness transaction (`WitnessOrd`), ordered as in RGB:
 mined before tentative before ignored before archived. -/
@@ -90,10 +118,10 @@ def confirmations (c : Chain) (t : Txid) : Nat :=
   | some (_, b) => c.height - b.height + 1
   | none => 0
 
-/-- What an indexer answers for a witness id (`WitnessStatus::witness_ord`). -/
+/-- What an indexer answers for a witness id (`WitnessStatus::witness_ord`), a Bitcoin position. -/
 def witnessOrd (c : Chain) (t : Txid) : WitnessOrd :=
   match c.findMined? t with
-  | some (_, b) => .mined ⟨b.height, b.timestamp⟩
+  | some (_, b) => .mined ⟨.bitcoin, b.height, b.timestamp⟩
   | none => if (c.findMempool? t).isSome then .tentative else .archived
 
 /-- All transactions the chain knows, mined first. -/

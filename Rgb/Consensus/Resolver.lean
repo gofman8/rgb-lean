@@ -41,11 +41,14 @@ structure Resolver where
 bitcoind indexers, it compares chain hashes only (`check_chain_net`), so it serves every chain
 net with `net`'s genesis block: signet and custom signet share one. An Electrum indexer also
 fetches a known transaction of the requested chain net, so a custom-signet server refuses
-`bitcoinSignet`. -/
+`bitcoinSignet`. Positions are on `net`'s layer 1; a block time before that layer's first block
+is `invalidResolverData`. -/
 def Chain.resolver (c : Chain) (net : ChainNet) : Resolver where
   resolveWitness t :=
     match c.findMined? t with
-    | some (tx, b) => .ok (.resolved tx (.mined ⟨b.height, b.timestamp⟩))
+    | some (tx, b) => match WitnessPos.ofLayer net.layer1 b.height b.timestamp with
+      | some pos => .ok (.resolved tx (.mined pos))
+      | none => .error .invalidResolverData
     | none => match c.findMempool? t with
       | some tx => .ok (.resolved tx .tentative)
       | none => .ok .unresolved

@@ -1,10 +1,10 @@
-import Rgb.Bitcoin.Merkle
+import Rgb.Consensus.Resolver
 
 /-!
 # Chain scenarios
 
-Checks of the simulated chain that the RGB scenarios rely on, and the rules it relays
-transactions by.
+Checks of the simulated chain that the RGB scenarios rely on, the rules it relays
+transactions by, and witness positions on Bitcoin and Liquid.
 -/
 
 namespace Rgb.Examples.ChainScenario
@@ -74,6 +74,36 @@ def spendRich (out : Nat) : Tx :=
 #guard refusal ({ c0 with maxFeeRate := 7 }.sendRaw pay) == none
 -- the maximum is a rule of a broadcast through a node, not of the mempool
 #guard refusal ({ c0 with maxFeeRate := 6 }.broadcast pay) == none
+
+-- a position exists from its layer's first block on (`witness_post_timestamp`)
+#guard WitnessPos.bitcoin 1 (Layer1.bitcoin.genesisTimestamp - 1) == none
+#guard WitnessPos.liquid 1 (Layer1.liquid.genesisTimestamp - 1) == none
+#guard WitnessPos.liquid 1 Layer1.bitcoin.genesisTimestamp == none
+#guard (WitnessPos.bitcoin 1 Layer1.bitcoin.genesisTimestamp).map (·.layer1) == some .bitcoin
+#guard (WitnessPos.liquid 1 Layer1.liquid.genesisTimestamp).map (·.layer1) == some .liquid
+#guard (WitnessPos.bitcoin 1 Layer1.liquid.genesisTimestamp).isSome
+-- on one layer the height orders, whatever the times; equal heights compare equal
+def btc (h : Nat) (t : Int) : WitnessPos := ⟨.bitcoin, h, t⟩
+def liq (h : Nat) (t : Int) : WitnessPos := ⟨.liquid, h, t⟩
+#guard compare (btc 5 1700000000) (btc 6 1600000000) == .lt
+#guard compare (btc 5 1700000000) (btc 5 1600000000) == .eq
+-- across layers the time orders, whatever the heights
+#guard compare (liq 9 1700000000) (btc 1 1700001000) == .lt
+#guard compare (btc 9 1700000000) (liq 1 1700001000) == .lt
+-- less than 600 s apart a Bitcoin position goes after a Liquid one, either way round
+#guard compare (btc 1 1700000000) (liq 1 1700000599) == .gt
+#guard compare (liq 1 1700000599) (btc 1 1700000000) == .lt
+#guard compare (btc 1 1700000000) (liq 1 1700000600) == .lt
+-- a mined witness goes before a tentative one on either layer
+#guard compare (WitnessOrd.mined (liq 1 1700000000)) .tentative == .lt
+-- a resolver answers positions on its chain net's layer; a block before that layer's first is
+-- invalid resolver data
+def payMined : Chain := c1.mine
+#guard ((payMined.resolver .liquidTestnet).resolveWitness pay.txid).map (·.witnessOrd)
+  == .ok (.mined ⟨.liquid, 2, payMined.blocks[1]!.timestamp⟩)
+def early : Chain := (({ clock := 1000 } : Chain).fund alice 100000).1
+#guard ((early.resolver .bitcoinRegtest).resolveWitness coin.txid).map (·.witnessOrd)
+  == .error .invalidResolverData
 
 end Rgb.Examples.ChainScenario
 

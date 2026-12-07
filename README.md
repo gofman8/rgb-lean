@@ -59,7 +59,7 @@ sealed with (`Lib.ProxyCrypto`, `Lib.Backup`); secrecy is assumed, not modelled.
 | Area | Modules | Content |
 |---|---|---|
 | Core | `Core.Digest`, `Core.Collections`, `Core.Hex` | tagged commitments, ordered maps and sets, confinement bounds, hex text |
-| Bitcoin | `Bitcoin.Tx`, `Bitcoin.Chain`, `Bitcoin.Merkle` | transactions, outpoints, chain networks; a chain with mempool, blocks, confirmations, reorgs and the rules it relays by (double spends, duplicate inputs, fee rates); block merkle trees, with the node a 64-byte transaction's halves make |
+| Bitcoin | `Bitcoin.Tx`, `Bitcoin.Chain`, `Bitcoin.Merkle` | transactions, outpoints, chain networks; a chain with mempool, blocks, confirmations, reorgs and the rules it relays by (double spends, duplicate inputs, fee rates); witness positions on a layer 1 (Bitcoin or Liquid) and their consensus order; block merkle trees, with the node a 64-byte transaction's halves make |
 | Seals | `Consensus.Seal` | genesis and graph seals, witness-output seals, concealment |
 | Operations | `Consensus.Ids`, `Consensus.Operation`, `Consensus.Bundle` | genesis, transitions, assignments, global state, metadata, operation ids, transition bundles; disclosures of operations and bundles (`OpDisclose`, `BundleDisclosure`) and their disclose hashes |
 | Schemas | `Consensus.Schema`, `Consensus.Occurrences`, `Schemas.Numbers`, `Schemas.Standard` | schema structure, occurrences; NIA, CFA, UDA, IFA, BFA and PFA with their AluVM scripts written out instruction by instruction |
@@ -109,7 +109,8 @@ that the model does not check (see Model simplifications).
 ## Scenarios (`Rgb/Examples`)
 
 - `Chain`: broadcast, double spend, duplicate inputs, output and fee limits, mining,
-  rollback; merkle branches.
+  rollback; merkle branches; witness positions on Bitcoin and Liquid, their order, and a
+  resolver refusing a block before its layer's first.
 - `Operations`: operation ids, concealment, disclosures and disclose hashes, bundles,
   ordering inside a bundle, type numbers as text, signatures.
 - `Commitments`: MPC trees for five contracts and their merkle blocks, opret and

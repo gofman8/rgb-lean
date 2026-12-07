@@ -267,7 +267,7 @@ def validateLink (bundles : List WitnessBundle) : Except ValidationError ValidCo
 def mined : Chain := ((chain.broadcast wb1.tx).toOption.getD chain).mine
 -- once mined, the witness resolves with its height
 #guard (validateT [wb1] (mined.resolver .bitcoinRegtest)).map (·.status.txOrdMap)
-  == .ok [(wb1.tx.txid, .mined ⟨3, 1700001200⟩)]
+  == .ok [(wb1.tx.txid, .mined ⟨.bitcoin, 3, 1700001200⟩)]
 -- with a safe height below the witness, it is reported as unsafe history (a warning)
 #guard (validateT [wb1] (mined.resolver .bitcoinRegtest) { cfg with safeHeight := some 2 }).map
     (·.status.warnings) == .ok [.unsafeHistory [(3, [wb1.tx.txid])]]
@@ -276,13 +276,13 @@ def mined : Chain := ((chain.broadcast wb1.tx).toOption.getD chain).mine
 -- an SPV proof shipped with the bundle gives the position without the indexer
 def wbSpv : WitnessBundle := { wb1 with spvProof := mined.spvProof? wb1.tx.txid }
 #guard (validateT [wbSpv] (mined.resolver .bitcoinRegtest)).map (·.status.txOrdMap)
-  == .ok [(wb1.tx.txid, .mined ⟨3, 1700001200⟩)]
+  == .ok [(wb1.tx.txid, .mined ⟨.bitcoin, 3, 1700001200⟩)]
 -- a proof against another block is only a warning: the indexer gives the position
 def wbBadSpv : WitnessBundle :=
   { wb1 with spvProof := wbSpv.spvProof.map ({ · with blockHeight := 2 }) }
 #guard (validateT [wbBadSpv] (mined.resolver .bitcoinRegtest)).map
     (fun v => (v.status.txOrdMap, v.status.warnings))
-  == .ok ([(wb1.tx.txid, .mined ⟨3, 1700001200⟩)],
+  == .ok ([(wb1.tx.txid, .mined ⟨.bitcoin, 3, 1700001200⟩)],
       [.invalidSpvProof wb1.bundle.bundleId wb1.tx.txid])
 
 /-! ## Strict values -/

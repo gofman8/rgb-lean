@@ -58,7 +58,7 @@ def bob1 : Stock := (bob0.consumeConsignment valid resolverT).toOption.get!
 def chainMined : Chain := ((chain.broadcast fascia.sealWitness.tx).toOption.getD chain).mine
 def bob2 : Stock := (bob1.updateWitnesses (chainMined.resolver .bitcoinRegtest)).1
 -- once mined, the witness status follows the chain
-#guard bob2.ord? wtxid == some (.mined ⟨3, 1700001200⟩)
+#guard bob2.ord? wtxid == some (.mined ⟨.bitcoin, 3, 1700001200⟩)
 -- the block is dropped and the transaction evicted: the witness is archived and the state disappears
 def chainGone : Chain := (chainMined.rollback 1).evict wtxid
 def bob3 : Stock := (bob2.updateWitnesses (chainGone.resolver .bitcoinRegtest)).1
@@ -127,7 +127,7 @@ def downHeaders : Resolver :=
 def chainReorg : Chain := ((chainMined.rollback 1).fund (.p2wpkh "x") 1 9).1
 def bobR : Stock × List Txid := bobS.updateWitnesses (chainReorg.resolver .bitcoinRegtest)
 #guard bobR.2 == [] && (bobR.1.witness? wtxid).bind (·.spvProof) == none
-#guard bobR.1.ord? wtxid == some (.mined ⟨3, 1700001800⟩)
+#guard bobR.1.ord? wtxid == some (.mined ⟨.bitcoin, 3, 1700001800⟩)
 #guard storedSpv (acceptWith spv (chainReorg.resolver .bitcoinRegtest) bobS) == .ok none
 -- an update whose header read fails reports the witness and keeps its status and proof
 #guard (bobS.updateWitnesses downHeaders).2 == [wtxid]
@@ -135,7 +135,7 @@ def bobR : Stock × List Txid := bobS.updateWitnesses (chainReorg.resolver .bitc
 -- the status stays mined in its block, also when the resolver gives the witness another block
 def downReorg : Resolver :=
   { chainReorg.resolver .bitcoinRegtest with getBlockHeader := downHeaders.getBlockHeader }
-#guard bobS.ord? wtxid == some (.mined ⟨3, 1700001200⟩) && [downHeaders, downReorg].all fun r =>
+#guard bobS.ord? wtxid == some (.mined ⟨.bitcoin, 3, 1700001200⟩) && [downHeaders, downReorg].all fun r =>
   (bobS.updateWitnesses r).2 == [wtxid] && (bobS.updateWitnesses r).1.ord? wtxid == bobS.ord? wtxid
 
 /-! ## Bundle order -/
