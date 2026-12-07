@@ -92,8 +92,8 @@ def withSibling (d : Digest) : Consignment :=
     { fascia.sealWitness with dbcProof := .tapret { internalKey := "k" } })
   matches .error (.witnessMerge .dbcMismatch)
 #guard (issuer1.consumeWitness { fascia.sealWitness with
-    mpcBlock := { fascia.sealWitness.mpcBlock with commitment := wtxid.d } })
-  matches .error (.witnessMerge (.mpcMismatch _))
+    mpcBlock := { fascia.sealWitness.mpcBlock with cofactor := 7 } })
+  matches .error (.witnessMerge (.mpcMismatch (.unrelatedBlocks _ _)))
 
 /-! ## SPV proofs the stash stores -/
 

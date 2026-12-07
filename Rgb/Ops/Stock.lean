@@ -58,7 +58,7 @@ inductive Inconsistency where
 
 /-- Why two copies of a seal witness do not merge (`SealWitnessMergeError`). -/
 inductive SealWitnessMergeError where
-  | mpcMismatch (e : Mpc.UnrelatedBlocks)
+  | mpcMismatch (e : Mpc.MergeError)
   | dbcMismatch
   deriving DecidableEq, Repr
 

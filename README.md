@@ -64,7 +64,7 @@ sealed with (`Lib.ProxyCrypto`, `Lib.Backup`); secrecy is assumed, not modelled.
 | Operations | `Consensus.Ids`, `Consensus.Operation`, `Consensus.Bundle` | genesis, transitions, assignments, global state, metadata, operation ids, transition bundles; disclosures of operations and bundles (`OpDisclose`, `BundleDisclosure`) and their disclose hashes |
 | Schemas | `Consensus.Schema`, `Consensus.Occurrences`, `Schemas.Numbers`, `Schemas.Standard` | schema structure, occurrences; NIA, CFA, UDA, IFA, BFA and PFA with their AluVM scripts written out instruction by instruction |
 | VM | `Consensus.Vm` | an interpreter of the RGB opcodes (`svs`, `sas`, `sps`, `ldg`, `ldc`, `ldm`, `vts`, `plc`, ...) and the AluVM base instructions the scripts use; error codes from `a8[0]`; the jump counter that bounds a run; bridge lock claims |
-| Commitments | `Commit.Mpc`, `Commit.Dbc` | multi-protocol commitment trees, proofs and the merkle blocks witnesses keep; opret and tapret commitments, each in the first `OP_RETURN` or taproot output when that output is of its kind; anchors; SPV proofs, refused through a node that is a transaction |
+| Commitments | `Commit.Mpc`, `Commit.Dbc` | multi-protocol commitment trees, proofs and the merkle blocks witnesses keep (cross-sections of concealed subtrees and revealed leaves: concealment down to chosen contracts, merges, proofs and known messages); opret and tapret commitments, each in the first `OP_RETURN` or taproot output when that output is of its kind; anchors; SPV proofs, refused through a node that is a transaction |
 | Builders | `Ops.Builder` | contract and transition builders: state named by its schema field, the strict-types check of global and metadata values, the state kind of each owned type, full inputs, values and types refused, assignments sorted by seal, the genesis validated on issue, the panics of a name or type the schema lacks |
 | Validation | `Consensus.Validation`, `Consensus.Resolver` | both validation phases with every failure and warning (those that never arise are marked); witness resolvers |
 | Standard types | `Stl.Types`, `Stl.Value` | ticker, name, details, precision, terms, token data, EVM and bridge types, with their bounds, strict-encoded sizes and the errors of building them from text; what the strict-types check of consensus accepts and what rgb-lib's StrictDecode reads (ASCII control characters too) |
@@ -114,9 +114,9 @@ that the model does not check (see Model simplifications).
   resolver refusing a block before its layer's first.
 - `Operations`: operation ids, concealment, disclosures and disclose hashes, bundles,
   ordering inside a bundle, type numbers as text, signatures.
-- `Commitments`: MPC trees for five contracts and their merkle blocks, opret and
-  tapret (partners on either side), the output a proof's method must find first, SPV
-  proofs, one through a 64-byte transaction.
+- `Commitments`: MPC trees for five contracts and their merkle blocks, concealed down to
+  chosen contracts and merged with proofs again; opret and tapret (partners on either side),
+  the output a proof's method must find first, SPV proofs, one through a 64-byte transaction.
 - `Validation`: an NIA contract and transfer; refusals by its script, schema, contract,
   operation id, inputs, seals and commitments (the seals before the output rule),
   consignment type, chain network and resolver; a witness-output seal closed by a later witness; a transition without

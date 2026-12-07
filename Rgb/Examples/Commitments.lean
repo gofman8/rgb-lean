@@ -102,17 +102,47 @@ def rightTx : Tx := { inputs := [spend], outputs := [⟨1000, .p2tr (tapTweak "i
 
 -- a witness keeps a merkle block: the one of a whole tree reveals every leaf and the entropy
 def block : MerkleBlock := .ofTree tree
-#guard block.commitment == c && block.entropy == some 42 && block.leaves.length == 5
+#guard block.commitment == c && block.entropy == some 42 && block.knownMessages == messages
+#guard block.crossSection.length == 2 ^ tree.depth
 #guard (List.range 5).all fun i => block.proof? (cid i) == tree.proof? (cid i)
 -- the block of one proof has the same commitment and no entropy; a merge keeps the base's
 def proof0 : MerkleProof := (tree.proof? (cid 0)).getD default
 def block0 : MerkleBlock := (MerkleBlock.ofProof proof0 (cid 0) (bid 0)).toOption.getD default
-#guard (block0.commitment, block0.entropy, block0.leaves.length) == (c, none, 1)
-#guard (block0.merge block).map (fun b => (b.entropy, b.leaves.length)) == .ok (none, 5)
+#guard (block0.commitment, block0.entropy, block0.knownMessages.size) == (c, none, 1)
+#guard block0.crossSection.length == tree.depth + 1
+#guard (block0.merge block).map (fun b => (b.entropy, b.knownMessages.size)) == .ok (none, 5)
 #guard (block.merge block0).map (·.entropy) == .ok (some 42)
+#guard block0.isMatch block && block.proof? (cid 1) != none && block0.proof? (cid 1) == none
 -- blocks of different commitments do not merge; a proof of another position builds none
-#guard block.merge { block0 with commitment := (bid 9).d } == .error ⟨c, (bid 9).d⟩
+def other : MerkleBlock := { block0 with cofactor := block0.cofactor + 1 }
+#guard block.merge other == .error (.unrelatedBlocks c other.commitment) && !block.isMatch other
 #guard (MerkleBlock.ofProof { proof0 with pos := proof0.pos + 1 } (cid 0) (bid 0)) matches .error _
+
+-- concealing all but one contract keeps its proof and the commitment, and drops the entropy;
+-- the count is the leaves concealed and the siblings joined
+def only0 : MerkleBlock := ((block.concealOther (cid 0)).toOption.getD default)
+#guard (only0.commitment, only0.entropy, only0.knownMessages.toList) == (c, none, [(cid 0, bid 0)])
+#guard only0.proof? (cid 0) == tree.proof? (cid 0) && only0.proof? (cid 1) == none
+#guard only0.crossSection.length == tree.depth + 1
+#guard (block.concealExcept [cid 0]).map (·.2) == .ok (4 + (2 ^ tree.depth - 1 - tree.depth))
+-- two contracts stay revealed; with none, one root node is left
+#guard (block.concealExcept [cid 3, cid 1]).map (·.1.knownMessages.keys) == .ok [cid 1, cid 3]
+#guard (block.concealExcept []).map (·.1.crossSection.length) == .ok 1
+-- a contract the block does not reveal is refused, the smallest first
+#guard (only0.concealOther (cid 2)).map (·.crossSection) == .error ⟨cid 2⟩
+#guard (block.concealExcept [cid 7, cid 0, cid 6]).map (·.2)
+  == .error ⟨if compare (cid 6) (cid 7) == .lt then cid 6 else cid 7⟩
+#guard block0.toMerkleProof (cid 1) == .error ⟨cid 1⟩
+-- a proof merged into a concealed block reveals its leaf again (`merge_reveal_path`)
+def proof1 : MerkleProof := (tree.proof? (cid 1)).getD default
+#guard ((only0.mergeRevealPath proof1 (cid 1) (bid 1)).map fun (b, n) =>
+  (b.knownMessages.keys, b.proof? (cid 1) == some proof1, n == b.crossSection.length))
+  == .ok ([cid 0, cid 1], true, true)
+#guard (only0.mergeRevealPath { proof1 with pos := proof1.pos + 1 } (cid 1) (bid 1)) matches
+  .error (.invalidProof _)
+-- proofs match on their cofactor and first path hash only
+#guard proof0.isMatch proof1 == (proof0.path.head? == proof1.path.head?)
+#guard proof0.isMatch { proof0 with pos := proof0.pos + 1 } && !proof0.isMatch { proof0 with cofactor := 9 }
 
 -- SPV: a mined transaction's proof validates against its block header
 def chain : Chain := (({} : Chain).fund (.p2wpkh "a") 5000).1
