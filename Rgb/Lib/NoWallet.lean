@@ -1056,15 +1056,15 @@ def fasciaInspection (tx : Tx) (f : Fascia) (entropy : Option UInt64) (maxBundle
   return { txid := toString tx.txid, closeMethod := f.sealWitness.dbcProof.method
            commitmentHex := toString tree.commitment, operations := ops }
 
-/-- `inspect_fascia`: the PSBT text is read first (`Psbt::from_str`), as its unsigned
-transaction or the text of its parse error; then the fascia file. Without a wallet an input
-outside the bundle shows its opout only, and no schema checks the assignment types. -/
-def inspectFascia (psbt : Except String Tx) (path : String) (file : FasciaFile)
+/-- `inspect_fascia`: the PSBT is read first (`Psbt::from_str`), then the fascia file; the
+inspection reads the PSBT's unsigned transaction. Without a wallet an input outside the bundle
+shows its opout only, and no schema checks the assignment types. -/
+def inspectFascia (psbt : Except String Psbt) (path : String) (file : FasciaFile)
     (entropy : Option UInt64) (maxFasciaSize maxBundles : Nat) (network : BitcoinNetwork) :
     Except Error RgbInspection := do
-  let tx ← psbt.mapError .invalidPsbt
+  let p ← readPsbt psbt
   let f ← fasciaFromFile path file maxFasciaSize
-  fasciaInspection tx f entropy maxBundles fun cid b tx =>
+  fasciaInspection p.tx f entropy maxBundles fun cid b tx =>
     bundleInfo cid none network.chainNet b tx true false (fun _ => none) (fun _ => none)
 
 /-! ## SPV proofs -/

@@ -718,13 +718,6 @@ def listTransactions (w : Wallet) : List Transaction :=
       sent := sent.sum, fee := (w.bdk.fee? tx).getD 0
       confirmationTime := h.map fun b => ⟨b.height, b.time⟩ }
 
-/-- `Psbt::from_str` (a parsed PSBT, or the text of its parse error): what does not parse into a
-well-formed PSBT gives `invalidPsbt`. -/
-def _root_.Rgb.Lib.readPsbt (psbt : Except String Psbt) : Result Psbt := do
-  let p ← psbt.mapError .invalidPsbt
-  if !p.wellFormed then throw (.invalidPsbt psbtDataError)
-  return p
-
 /-- `psbt_signature_count`: the ECDSA and taproot script-path signatures of every input, refused
 past the `u16` bound. -/
 def psbtSignatureCount (p : Psbt) : Result Nat :=

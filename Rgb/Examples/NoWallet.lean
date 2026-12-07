@@ -553,10 +553,12 @@ def niaFascia : Fascia :=
     ⟨9000, .p2wpkh "change"⟩]) [(niaCid, TransitionBundle.ofTransitions [niaTransfer])] 5
   ).toOption.getD default
 def psbtTx : Tx := niaFascia.sealWitness.tx
+/-- A PSBT of `tx`, its input maps empty. -/
+def psbtOf (tx : Tx) : Psbt := { tx, inputs := tx.inputs.map fun _ => {} }
 
 def inspectNiaFascia (entropy : Option UInt64) (maxBundles : Nat := 4)
     (file : FasciaFile := .file 2000 (some niaFascia) false) :=
-  inspectFascia (.ok psbtTx) "op.fascia" file entropy 4096 maxBundles .regtest
+  inspectFascia (.ok (psbtOf psbtTx)) "op.fascia" file entropy 4096 maxBundles .regtest
 
 -- without a wallet an input outside the bundle shows its opout only
 #guard (inspectNiaFascia none).map (fun i => i.operations.map fun o => o.transitions.map (·.inputs))
@@ -570,7 +572,7 @@ def inspectNiaFascia (entropy : Option UInt64) (maxBundles : Nat := 4)
   == .error (.fileTooLarge "op.fascia" 4096)
 #guard inspectNiaFascia none 4 (.file 2000 (some niaFascia) true)
   == .error (.invalidFilePath "op.fascia")
-#guard inspectFascia (.ok (mkTx [utxoB] [])) "op.fascia" (.file 2000 (some niaFascia) false) none
+#guard inspectFascia (.ok (psbtOf (mkTx [utxoB] []))) "op.fascia" (.file 2000 (some niaFascia) false) none
     4096 4 .regtest
   == .error (.rgbInspection
     s!"fascia witness ID {niaW.witnessId} does not match PSBT TXID {(mkTx [utxoB] []).txid}")
@@ -579,8 +581,11 @@ def inspectNiaFascia (entropy : Option UInt64) (maxBundles : Nat := 4)
   == .error (.invalidPsbt psbtParseError)
 #guard inspectFascia (.error psbtParseError) "op.fascia" (.file 5000 (some niaFascia) false) none
     4096 4 .regtest == .error (.invalidPsbt psbtParseError)
-#guard inspectFascia (.ok psbtTx) "inexistent" .missing none 4096 4 .regtest
+#guard inspectFascia (.ok (psbtOf psbtTx)) "inexistent" .missing none 4096 4 .regtest
   == .error (.invalidFilePath "inexistent")
+-- a PSBT whose transaction carries witnesses is not one, and is refused before the file is read
+#guard inspectFascia (.ok (psbtOf { psbtTx with witness := [some ⟨.p2wpkh "issuer", psbtTx.txid⟩] }))
+    "inexistent" .missing none 4096 4 .regtest == .error (.invalidPsbt psbtDataError)
 -- a fascia whose MPC block does not carry its entropy is inspected only with the entropy given;
 -- a wrong one is caught by the commitment it gives
 def noEntropy : FasciaFile :=
@@ -600,7 +605,7 @@ def withP2trAt (i : Nat) : Tx × FasciaFile :=
   let tx := { psbtTx with outputs := psbtTx.outputs.take i ++ o :: psbtTx.outputs.drop i }
   (tx, .file 2000 (some { niaFascia with sealWitness.tx := tx }) false)
 def inspectWithP2trAt (i : Nat) :=
-  inspectFascia (.ok (withP2trAt i).1) "op.fascia" (withP2trAt i).2 (some 5) 4096 4 .regtest
+  inspectFascia (.ok (psbtOf (withP2trAt i).1)) "op.fascia" (withP2trAt i).2 (some 5) 4096 4 .regtest
 -- after the OP_RETURN output (last, so that no seal moves) a P2TR one leaves the commitment
 #guard (inspectWithP2trAt psbtTx.outputs.length) matches .ok _
 -- before it the P2TR output is the one consensus takes the commitment from: the opret proof

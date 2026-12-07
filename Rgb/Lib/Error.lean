@@ -220,6 +220,13 @@ def psbtParseError : String := "error in PSBT base64 encoding"
 witnesses or input maps not matching its inputs (`PsbtParseError`). -/
 def psbtDataError : String := "error in internal PSBT data structure"
 
+/-- `Psbt::from_str` (a parsed PSBT, or the text of its parse error): what does not parse into a
+well-formed PSBT gives `invalidPsbt`. -/
+def readPsbt (psbt : Except String Psbt) : Result Psbt := do
+  let p ← psbt.mapError .invalidPsbt
+  if !p.wellFormed then throw (.invalidPsbt psbtDataError)
+  return p
+
 /-- `database` text of a reservation repeating an outpoint (the `reserved_txo` unique index). -/
 def reservedTxoTaken : String :=
   "Execution Error: error returned from database: (code: 2067) UNIQUE constraint failed: " ++

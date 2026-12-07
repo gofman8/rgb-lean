@@ -126,7 +126,7 @@ def seen (r : Result NoWallet.RgbInspection) :=
   == .ok [[([(0, some 1, some (.fungible 600)), (1, some 0, some (.fungible 400))],
       [(false, some true), (true, some false)])]]
 -- without a wallet the same fascia resolves no input and tells no owner
-#guard seen (NoWallet.inspectFascia (.ok begun.2.psbt.tx) "op.fascia" (fasciaFile sendFascia) none
+#guard seen (NoWallet.inspectFascia (.ok begun.2.psbt) "op.fascia" (fasciaFile sendFascia) none
     4096 4 .regtest)
   == .ok [[([(0, none, none), (1, none, none)], [(false, none), (true, none)])]]
 -- every input must carry the output it spends, and be the wallet's

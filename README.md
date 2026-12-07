@@ -343,7 +343,7 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
 - `NoWallet`: an offchain witness and an expected asset id in rgb-lib's check order,
   mint lock statuses, claims on the wrong chain, claims a custom resolver leaves unconfirmed, a pending consignment's claim confirmed, unconfirmed, unknown or failing, safe heights, reject-listed outputs from URL and
   EVM lists, BFA mints with a confirmed, pending or expired lock, inspection (a
-  PSBT that does not parse, a fascia without its entropy, type numbers, linked
+  PSBT that does not parse or carries witnesses, a fascia without its entropy, type numbers, linked
   contracts, media digests, control characters in names and reject list URLs, a
   commitment behind a P2TR output, which consensus ignores), SPV proof filling; a consignment
   out of the bounds of its types, which no loader reads; an indexer given that does not answer
@@ -426,8 +426,8 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
   revealed unused one.
 - `list_transactions` lists one block's transactions in BDK's canonical order, where BDK's
   sort leaves them in no set order; a funding transaction without inputs pays no fee.
-- `inspect_psbt` gives symbolic address and script texts (an external address is its own
-  text) and the model's size of the transaction; the multisig wallet's forms of
+- `inspect_psbt` gives symbolic address and script texts (an external script other than P2PKH
+  and P2SH is its own text) and the model's size of the transaction; the multisig wallet's forms of
   `inspect_psbt` and `inspect_fascia` are not modelled.
 - The bounds marked checked on ingestion in "Bounds at a glance" hold as RGB decodes or
   builds no value outside them; validation does not check them, so a witness bundle with no
