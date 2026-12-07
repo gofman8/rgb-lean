@@ -639,7 +639,8 @@ def colorOperation (w : Wallet) (now : Nat) (tx : Tx) (btcChange : Option Nat)
   return out
 
 /-- Rows of an outgoing operation (`save_transfers`): the batch with the operation key, its
-inputs reserved while it waits, and the bitcoin change output, registered even with no RGB
+inputs reserved while it waits (its callers check them with `Db.checkReservable`), and the
+bitcoin change output, registered even with no RGB
 change on it. Per asset of the operation a user-driven transfer of its kind with the allocations
 its transitions spend, its change, a row for what a burn or a link asks for, and per recipient a
 transfer with its proxy data, its recipient proxy endpoints and, for a proxy recipient, the
@@ -945,9 +946,12 @@ def sendBeginImpl (w : Wallet) (world : World) (recipientMap : List (String × L
                           operationSecretKey := some opKey.seed, createdAt := now
                           spent := colored.spent, changes := colored.changes, extra := colored.extra
                           btcChange }
-  -- database rows
+  -- database rows; the inputs reserved (`reserve_colored_txos`), the colored UTXOs a vanilla
+  -- operation reserved being selectable
   w := { w with pending := (w.pending.filter (·.txid != tx.txid)) ++ [op] }
-  if !dryRun then w := saveTransfers w op .initiated
+  if !dryRun then
+    w.db.checkReservable tx
+    w := saveTransfers w op .initiated
   return (w, op)
 
 /-- The batch transfer a begin saved: none after a dry run. -/
@@ -1148,6 +1152,8 @@ def sendEndStep (w : Wallet) (p : Psbt) : Net (Wallet × OperationResult) := do
     let w := w.updateOrSaveTransfers op .waitingConfirmations hashes now
     let bi := ((w.db.batchByTxid? txid false).map (·.idx)).getD 0
     return (← w.broadcastSigned bi signed (some fascia), ⟨txid, bi, op.entropy⟩)
+  -- after a dry-run begin, saving reserves the inputs
+  if (w.db.batchByTxid? txid false).isNone then Net.ofResult (w.db.checkReservable op.tx)
   let w := w.updateOrSaveTransfers op .waitingCounterparty hashes now
   let bi := ((w.db.batchByTxid? txid false).map (·.idx)).getD 0
   let db := match deadline with

@@ -180,11 +180,16 @@ theorem checkVanillaEnd_rgb (w : Wallet) (t : Txid) (ty : WalletTransactionType)
     w.checkVanillaEnd t ty = .error (.wrongOperation (toString t)) := by
   simp [Wallet.checkVanillaEnd, h]; rfl
 
-/-- A reservation repeating an outpoint is refused. -/
+/-- A reservation repeating an outpoint is refused, for a vanilla or an RGB operation. -/
+theorem Db.checkReservable_taken (db : Db) (tx : Tx)
+    (h : tx.inputs.any (fun i => db.reserved.any (·.outpoint == i.prevout)) = true) :
+    db.checkReservable tx = .error (.database reservedTxoTaken) := by
+  simp only [Db.checkReservable, h]; rfl
+
 theorem Db.reserveVanilla_taken (db : Db) (tx : Tx) (ty : WalletTransactionType)
     (h : tx.inputs.any (fun i => db.reserved.any (·.outpoint == i.prevout)) = true) :
     db.reserveVanilla tx ty = .error (.database reservedTxoTaken) := by
-  simp only [Db.reserveVanilla, h]; rfl
+  simp only [Db.reserveVanilla, Db.checkReservable_taken db tx h]; rfl
 
 /-- A drain's dry run leaves the wallet as its colored and vanilla fast syncs left it: it reserves
 nothing. -/

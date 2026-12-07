@@ -35,11 +35,17 @@ def dustLimit : Script → Nat
 def Wallet.broadcastOn (w : Wallet) (world : World) (tx : Tx) : Result Chain := do
   (← w.indexerView world).broadcast world.chain tx
 
-/-- `reserve_vanilla_txos`: the transaction's row, then a reservation per input; the unique index
-on reserved outpoints refuses an input reserved already. -/
-def Db.reserveVanilla (db : Db) (tx : Tx) (type : WalletTransactionType) : Result Db := do
+/-- The unique index on reserved outpoints: a transaction's inputs can be reserved unless one is
+reserved already, by any operation. -/
+def Db.checkReservable (db : Db) (tx : Tx) : Result Unit :=
   if tx.inputs.any fun i => db.reserved.any (·.outpoint == i.prevout) then
-    throw (.database reservedTxoTaken)
+    .error (.database reservedTxoTaken)
+  else .ok ()
+
+/-- `reserve_vanilla_txos`: the transaction's row, then a reservation per input
+(`checkReservable`). -/
+def Db.reserveVanilla (db : Db) (tx : Tx) (type : WalletTransactionType) : Result Db := do
+  db.checkReservable tx
   let (i, db) := db.fresh
   return { db with walletTransactions := db.walletTransactions ++ [⟨i, tx.txid, type⟩]
                    reserved := db.reserved ++ tx.inputs.map fun inp => ⟨inp.prevout, some i, none⟩ }

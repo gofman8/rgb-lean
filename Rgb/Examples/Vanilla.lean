@@ -168,6 +168,21 @@ def d1 : Wallet × Psbt := (t0.drainToBegin tri tOn payee 1).toOption.get!
   (fun (_, p) => tb1.2.tx.inputs.all fun i => p.tx.inputs.any (·.prevout == i.prevout)) == .ok true
 #guard txidOf (tb1.1.drainToBegin tri tOn payee 1) == .error (.database reservedTxoTaken)
 #guard txidOf (burnBegun.1.drainToBegin w1 o payee 1) == .error (.database reservedTxoTaken)
+-- a drain begun first reserves the colored UTXOs too, which RGB begins may still select: a begin
+-- that reserves its inputs is refused by the index, a dry run is not, and the end of a dry-run
+-- send, saving its rows, is refused too
+def drainFirst : Wallet × Psbt := (a2.drainToBegin w1 o payee 1).toOption.get!
+#guard (drainFirst.1.burnBegin w1 o inf 40).map (·.2.txid) == .error (.database reservedTxoTaken)
+#guard (drainFirst.1.burnBegin w1 o inf 40 (dryRun := true)).isOk
+def drainAlice : Wallet × Psbt :=
+  (TransferScenario.alice5.drainToBegin TransferScenario.world2 TransferScenario.aliceO payee 1
+    ).toOption.get!
+def sendOverDrain : Wallet × SendBeginResult :=
+  (drainAlice.1.sendBegin TransferScenario.world2 TransferScenario.aliceO
+    [(usdt, [TransferScenario.toBob])] false 1 1 (TransferScenario.world2.now + 3600)
+    (dryRun := true)).toOption.get!
+#guard (sendOverDrain.1.sendEnd TransferScenario.world2 TransferScenario.aliceO
+  (sendOverDrain.1.signed sendOverDrain.2.psbt)).map (·.2.2) == .error (.database reservedTxoTaken)
 -- only a reserving begin makes a backup required
 #guard (alice2.drainToBegin later onl payee 1 (dryRun := true)).map (lastOp ·.1)
   == .ok (lastOp alice2)

@@ -26,7 +26,7 @@ namespace Wallet
 
 /-- Prepare an operation on one asset (`prepare_single_asset_psbt`): the witness transaction pays
 `outs` (the recipients' outputs) and is colored by `colorOperation`; unless a dry run, it is
-saved as initiated, its inputs reserved. Only a mint has a counterparty, hence a sender endpoint
+saved as initiated, its inputs reserved unless another operation reserved one. Only a mint has a counterparty, hence a sender endpoint
 and an operation key; none has an expiration. Inputs the asset's reject list rejects are left
 out, the inputs selected again for `need` and their state, until none is rejected. -/
 def prepareOperation (w : Wallet) (world : World) (assetId : String) (spend : AssetSpend)
@@ -84,6 +84,7 @@ def prepareOperation (w : Wallet) (world : World) (assetId : String) (spend : As
       operationSecretKey := opKey.map (·.seed), createdAt := now, spent := colored.spent
       changes := colored.changes, extra := colored.extra, btcChange }
   w := { w with pending := (w.pending.filter (·.txid != tx.txid)) ++ [op] }
+  if !dryRun then w.db.checkReservable tx
   return (if dryRun then w else saveTransfers w op .initiated, op)
 
 /-- `inflate_begin` without the online check: the asset checks in rgb-lib's order, the inflation
