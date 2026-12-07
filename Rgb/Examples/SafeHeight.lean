@@ -59,6 +59,9 @@ def bobGot : Wallet × World × List (Nat × RefreshedTransfer) :=
 -- refresh changes nothing while the history is unconfirmed, and reports no failure
 #guard ((bobGot.1.refresh wC3 bobO).toOption.get!.2.2.lookup bobRecv.2.batchTransferIdx)
   == some ⟨none, none⟩
+-- the tip and the heights of the unsafe history come from the session's indexer
+#guard (bobGot.1.refresh (wC3.dropIndexer defaultIndexerUrl) bobO).map (·.2.2)
+  == .ok [(bobRecv.2.batchTransferIdx, ⟨none, some indexerGone⟩)]
 /-- The status of Bob's receive after `fail_transfers` at time `t`, with its index or without. -/
 def failedAt (t : Nat) (withIndex : Bool) : Option TransferStatus :=
   let idx := bobRecv.2.batchTransferIdx

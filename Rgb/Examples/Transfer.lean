@@ -95,6 +95,12 @@ def unboundedCons : Consignment :=
 -- a consignment that does not load within the bounds of its types is refused
 #guard (bob2.provideOutOfBandConsignment world2 bobO unboundedCons).map (·.2.2)
   == .ok [(invoice.batchTransferIdx, ⟨some .failed, none⟩)]
+/-- The error of a call to the session's indexer once nothing answers at its URL. -/
+def indexerGone : Error :=
+  .indexer (IndexerProtocol.electrum.indexerError IndexerProtocol.electrum.noAnswer)
+-- the receive takes its safe height and its witnesses from the session's indexer
+#guard (bob2.provideOutOfBandConsignment (world2.dropIndexer defaultIndexerUrl) bobO
+    consignment).map (·.2.2) == .error indexerGone
 def bob3 : Wallet := bobGot.1
 
 #guard bobGot.2.2 == [(invoice.batchTransferIdx, ⟨some .waitingBroadcast, none⟩)]
@@ -129,6 +135,9 @@ def aliceDone : Wallet × World × List (Nat × RefreshedTransfer) :=
   (alice7.refresh world3 aliceO).toOption.get!
 
 #guard bobDone.1.transferStatuses usdt == [(invoice.batchTransferIdx, .settled, .receiveBlind)]
+-- the confirmations come from the session's indexer: without it the transfer's refresh fails
+#guard (bob3.refresh (world3.dropIndexer defaultIndexerUrl) bobO).map (·.2.2)
+  == .ok [(invoice.batchTransferIdx, ⟨none, some indexerGone⟩)]
 #guard bobDone.1.assetBalance usdt == .ok ⟨600, 600, 600⟩
 #guard aliceDone.1.assetBalance usdt == .ok ⟨400, 400, 400⟩
 -- once settled, the send's spent inputs leave the listing: only its change keeps an allocation

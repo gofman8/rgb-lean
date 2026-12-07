@@ -454,6 +454,11 @@ def spentElsewhere : World :=
 -- the receiver waiting for the broadcast fails the mint: its transaction can never confirm
 def bobSpent : Refreshed := refreshed bobC3.1 spentElsewhere bobMO
 #guard reported bobSpent inv.batchTransferIdx == some ⟨some .failed, none⟩
+-- the spent inputs are looked up through the session's indexer
+#guard reported (refreshed bobC3.1 (spentElsewhere.dropIndexer defaultIndexerUrl) bobMO)
+    inv.batchTransferIdx
+  == some ⟨none, some (.indexer (IndexerProtocol.electrum.indexerError
+    IndexerProtocol.electrum.noAnswer))⟩
 -- a path of the status machine
 #guard follows inv.batchTransferIdx [bobR1, bobC3.1, bobSpent.1]
   [.waitingCounterparty, .waitingBroadcast, .failed]

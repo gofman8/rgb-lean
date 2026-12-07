@@ -425,6 +425,12 @@ def stockError : StockError → Error
   | .witnessUnresolved t e => .indexer s!"cannot resolve witness {t}: {reprStr e}"
   | e => .internal s!"Stock err: {reprStr e}"
 
+/-- The SPV proofs of the session's indexer (`spv_resolver`): none while it does not answer. -/
+def spvResolver (w : Wallet) (world : World) : SpvResolver := fun t =>
+  match w.indexerView world with
+  | .ok ix => ix.chain.spvResolver t
+  | .error e => .error (.resolverIssue none (reprStr e))
+
 /-- A builder call as rgb-lib reports its failure: a stash error by `stockError`, a builder error
 as `internal` (`From<BuilderError>`), a panic as `internal` with its message. -/
 def built {α : Type} : Built α → Result α
@@ -1091,7 +1097,7 @@ def sendEndStep (w : Wallet) (txid : Txid) : Net (Wallet × OperationResult) := 
   let some fascia := op.fascia | throw (.internal "missing fascia")
   -- one consignment per asset with recipients, with the SPV proofs the indexer gives, which the
   -- stash keeps (`gen_consignments`)
-  let spv := (← get).chain.spvResolver
+  let spv := w.spvResolver (← get)
   let mut stock := w.stock
   let mut cons : List (String × Consignment) := []
   for (assetId, ls) in op.recipients do

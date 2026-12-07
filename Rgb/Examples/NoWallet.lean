@@ -122,11 +122,15 @@ def otherNiaId : String := toString { niaGenesis with timestamp := 1713261745 }.
 #guard safeHeightFor 5 0 == 6 && safeHeightFor 5 3 == 3 && safeHeightFor 5 5 == 1
 #guard safeHeightFor 5 9 == 1 && safeHeightFor 0 0 == 1
 
+/-- rgb-lib's test Electrum server, of network `n`, over chain `c`. -/
+def indexersOn (c : Chain) (n : ChainNet := .bitcoinRegtest) : IndexerNet :=
+  ⟨[(defaultIndexerUrl, .electrs n)], c⟩
+
 /-- The witness mined at height 3, then two more blocks: tip 5, three confirmations. -/
 def minedChain : Chain := (((chain0.broadcast niaW.tx).toOption.getD chain0).mine).mineN 2
 
 def validateMined (minConf : Option Nat) :=
-  validateConsignment "nia.rgb" niaFile (chainIndexer minedChain .bitcoinRegtest) noNet noWeb []
+  validateConsignment "nia.rgb" niaFile (indexersOn minedChain) defaultIndexer noNet noWeb []
     minConf opts
 
 -- the indexer gives the witness its height and time
@@ -140,18 +144,20 @@ def validateMined (minConf : Option Nat) :=
 -- with a safe height, a tentative witness is unsafe even with no confirmation required
 #guard (validateConsignmentWithResolver "nia.rgb" niaFile (chain0.resolver .bitcoinRegtest) none
     none (some (safeHeightFor 2 0)) offchain).map (·.warnings) == .ok [.unsafeHistory [niaTxid]]
--- the indexer must serve the requested network
-#guard validateConsignment "nia.rgb" niaFile (chainIndexer minedChain .bitcoinMainnet) noNet
-    noWeb [] none opts == .error (.invalidIndexer (reprStr WitnessResolverError.wrongChainNet))
+-- the indexer given must answer and serve the requested network
+#guard validateConsignment "nia.rgb" niaFile (indexersOn minedChain .bitcoinMainnet)
+    defaultIndexer noNet noWeb [] none opts == .error (.invalidIndexer wrongChainNetText)
+#guard validateConsignment "nia.rgb" niaFile ⟨[], minedChain⟩ defaultIndexer noNet noWeb [] none
+    opts == .error (.invalidIndexer "not a valid electrum server")
 
 /-- The transfer with an SPV proof at height 0, out of the bounds of its type. -/
 def unbounded : ConsignmentFile :=
   .transfer { niaConsignment with bundles := [{ niaW with spvProof := some default }] }
 -- a consignment out of the bounds of its types does not load: validated, inspected or filled
-#guard validateConsignment "nia.rgb" unbounded (chainIndexer minedChain .bitcoinRegtest) noNet
+#guard validateConsignment "nia.rgb" unbounded (indexersOn minedChain) defaultIndexer noNet
     noWeb [] none opts == .error .invalidConsignment
 #guard (inspectConsignment "nia.rgb" unbounded .all).map (fun _ => ()) == .error .invalidConsignment
-#guard (fillSpvProofs "nia.rgb" unbounded (chainIndexer minedChain .bitcoinRegtest)).map
+#guard (fillSpvProofs "nia.rgb" unbounded (indexersOn minedChain) defaultIndexer).map
   (fun _ => ()) == .error .invalidConsignment
 
 /-! ## Mint lock status -/
@@ -235,7 +241,7 @@ def lockAt (b : Nat) : LockRecord := ⟨m.lockId, 500, b⟩
 
 /-- Validate the mint with `validate_consignment`: claims go through the node of chain 1. -/
 def validateMint (n : EvmNet) (u : EvmRpcUrls := urls) (x : Minted := m) (w : Web := noWeb) :=
-  validateConsignment "mint.rgb" x.file (chainIndexer chain0 .bitcoinRegtest) n w u none
+  validateConsignment "mint.rgb" x.file (indexersOn chain0) defaultIndexer n w u none
     x.options
 
 -- lock included at block 10 and finalized: the mint is valid
@@ -636,7 +642,7 @@ def tabContract : ConsignmentFile := .contract { transfer := false, genesis := n
 
 /-! ## SPV proofs -/
 
-def filled := fillSpvProofs "nia.rgb" niaFile (chainIndexer minedChain .bitcoinRegtest)
+def filled := fillSpvProofs "nia.rgb" niaFile (indexersOn minedChain) defaultIndexer
 
 -- the mined witness gets its proof and the file is rewritten
 #guard filled.map (·.1) == .ok ⟨[], true⟩
@@ -656,12 +662,15 @@ def headersOnly : Resolver :=
 #guard validateConsignmentWithResolver "nia.rgb" niaFile headersOnly none none none opts
   matches .error (.consignmentValidationFailed _)
 -- a witness not mined yet is reported, and the file is left as it is
-#guard fillSpvProofs "nia.rgb" niaFile (chainIndexer chain0 .bitcoinRegtest)
+#guard fillSpvProofs "nia.rgb" niaFile (indexersOn chain0) defaultIndexer
   == .ok (⟨[⟨niaTxid, "transaction not mined"⟩], false⟩, none)
 -- only a transfer consignment, with an indexer of its network
-#guard fillSpvProofs "nia.rgb" (.contract niaConsignment) (chainIndexer chain0 .bitcoinRegtest)
+#guard fillSpvProofs "nia.rgb" (.contract niaConsignment) (indexersOn chain0) defaultIndexer
   == .error .invalidConsignment
-#guard fillSpvProofs "nia.rgb" niaFile (chainIndexer chain0 .bitcoinMainnet)
-  == .error (.invalidIndexer (reprStr WitnessResolverError.wrongChainNet))
+#guard fillSpvProofs "nia.rgb" niaFile (indexersOn chain0 .bitcoinMainnet) defaultIndexer
+  == .error (.invalidIndexer wrongChainNetText)
+#guard fillSpvProofs "nia.rgb" niaFile ⟨[], chain0⟩ defaultIndexer
+  == .error (.invalidIndexer (IndexerProtocol.electrum.indexerError
+    IndexerProtocol.electrum.noAnswer))
 
 end Rgb.Examples.NoWalletScenario

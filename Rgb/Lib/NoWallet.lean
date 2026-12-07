@@ -1,7 +1,8 @@
 import Rgb.Lib.Evm
 import Rgb.Lib.SchemaMap
 import Rgb.Lib.InvoiceCodec
-import Rgb.Ops.Witness
+import Rgb.Ops.Stock
+import Rgb.Lib.Indexer
 
 /-!
 # Validation, inspection and SPV proofs without a wallet
@@ -477,40 +478,32 @@ def validateConsignmentWithResolver (path : String) (file : ConsignmentFile)
     (opts : ValidationOptions) : Except Error ConsignmentValidation :=
   validateFile path file resolver (.resolver claimResolver) rejectListResolver safeHeight opts
 
-/-- What `validate_consignment` and `fill_spv_proofs` reach through an indexer config. -/
-structure Indexer where
-  /-- Witness resolver (`get_resolver`). -/
-  resolver : Resolver
-  /-- Latest block height. -/
-  tip : Except Error Nat
-  /-- SPV proof of a mined witness (`resolve_spv_proof`). -/
-  resolveSpvProof : Txid → Except WitnessResolverError SpvProof
-
-/-- An indexer over the simulated chain. -/
-def chainIndexer (c : Chain) (net : ChainNet) : Indexer where
-  resolver := c.resolver net
-  tip := .ok c.height
-  resolveSpvProof t :=
-    match c.spvProof? t with
-    | some p => .ok p
-    | none => .error (.resolverIssue (some t) "transaction not mined")
+/-- `get_resolver`: the resolver of the indexer `cfg` names, which must answer and serve network
+`n` (`invalidIndexer` with its client's error otherwise); it reads the chain as the server
+reports it. -/
+def getResolver (indexers : IndexerNet) (cfg : IndexerConfig) (n : ChainNet) :
+    Except Error IndexerView := do
+  let srv ← match indexers.answering cfg with
+    | .ok s => pure s
+    | .error e => throw (.invalidIndexer (cfg.protocol.indexerError e))
+  if let .error e := srv.checkChainNet n then throw (.invalidIndexer e)
+  indexers.view ⟨cfg, false⟩
 
 /-- The safe height for `minConfirmations` at tip `tip`, never below 1: a witness mined at it
 has exactly `minConfirmations` confirmations and is safe. -/
 def safeHeightFor (tip minConfirmations : Nat) : Nat := tip - minConfirmations + 1
 
-/-- `validate_consignment`: claims go through the EVM node of the bridge's chain, reject lists
-over HTTP or through the EVM node of the list's chain, checked to be on it. -/
-def validateConsignment (path : String) (file : ConsignmentFile) (indexer : Indexer)
-    (net : EvmNet) (web : Web) (urls : EvmRpcUrls) (minConfirmations : Option Nat)
-    (opts : ValidationOptions) : Except Error ConsignmentValidation := do
-  match indexer.resolver.checkChainNet opts.bitcoinNetwork.chainNet with
-  | .error e => throw (.invalidIndexer (reprStr e))
-  | .ok () => pure ()
-  let safeHeight ← match minConfirmations with
-    | none => pure none
-    | some m => do pure (some (safeHeightFor (← indexer.tip) m))
-  validateFile path file indexer.resolver (.evm urls net)
+/-- `validate_consignment` with the indexer `cfg` names among `indexers`, reached as a wallet
+connects to it (`IndexerClient::new`, then `get_resolver`); its tip gives the safe height, its
+resolver the witnesses. Claims go through the EVM node of the bridge's chain, reject lists over
+HTTP or through the EVM node of the list's chain, checked to be on it. -/
+def validateConsignment (path : String) (file : ConsignmentFile) (indexers : IndexerNet)
+    (cfg : IndexerConfig) (net : EvmNet) (web : Web) (urls : EvmRpcUrls)
+    (minConfirmations : Option Nat) (opts : ValidationOptions) :
+    Except Error ConsignmentValidation := do
+  let ix ← indexers.view (← indexers.connect cfg opts.bitcoinNetwork.chainNet)
+  let safeHeight := minConfirmations.map (safeHeightFor ix.chain.height)
+  validateFile path file (ix.chain.resolver opts.bitcoinNetwork.chainNet) (.evm urls net)
     (some (remoteRejectListResolver web net urls false)) safeHeight opts
 
 /-! ## Inspection results -/
@@ -1088,10 +1081,11 @@ structure SpvProofFill where
   rewritten : Bool
   deriving DecidableEq, Repr
 
-/-- `fill_spv_proofs`, with the rewritten consignment if any: a failure about one witness is
-reported, any other fails the call; proofs a bundle carries are kept, even stale ones. -/
-def fillSpvProofs (path : String) (file : ConsignmentFile) (indexer : Indexer) :
-    Except Error (SpvProofFill × Option Consignment) := do
+/-- `fill_spv_proofs` with the resolver of the indexer `cfg` names among `indexers`
+(`getResolver`), with the rewritten consignment if any: a failure about one witness is reported,
+any other fails the call; proofs a bundle carries are kept, even stale ones. -/
+def fillSpvProofs (path : String) (file : ConsignmentFile) (indexers : IndexerNet)
+    (cfg : IndexerConfig) : Except Error (SpvProofFill × Option Consignment) := do
   match file with
   | .missing => throw (.invalidFilePath path)
   | _ => pure ()
@@ -1100,16 +1094,14 @@ def fillSpvProofs (path : String) (file : ConsignmentFile) (indexer : Indexer) :
     | _ => throw .invalidConsignment
   let .ok c := (UncheckedConsignment.mk c).intoChecked | throw .invalidConsignment
   let network ← BitcoinNetwork.ofChainNet c.genesis.chainNet
-  match indexer.resolver.checkChainNet network.chainNet with
-  | .error e => throw (.invalidIndexer (reprStr e))
-  | .ok () => pure ()
+  let ix ← getResolver indexers cfg network.chainNet
   let missing := ((c.bundles.filter (·.spvProof.isNone)).map (·.witnessId)).eraseDups.mergeSort
     fun a b => compare a b != .gt
   let mut c := c
   let mut without : List WitnessWithoutProof := []
   let mut rewritten := false
   for w in missing do
-    match indexer.resolveSpvProof w with
+    match ix.chain.spvResolver w with
     | .ok p =>
       c := { c with bundles := c.bundles.map fun wb =>
         if wb.witnessId == w && wb.spvProof.isNone then { wb with spvProof := some p } else wb }

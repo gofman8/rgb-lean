@@ -76,7 +76,7 @@ def mintBegin (w : Wallet) (world : World) (o : Online) (assetId : String) (reci
     | .witnessVout _, some v => ([op.tx.outpoint v], [])
     | .witnessVout _, none => ([], [])
   let (c, proofs) ← (w.stock.transferFromFascia cid outs secrets [] fascia
-    (some world.chain.spvResolver)).mapError stockError
+    (some (w.spvResolver world))).mapError stockError
   let w := { w with stock := w.stock.storeSpvProofs proofs }
   let hash := (ProxyCrypto.Payload.consignment c).hash
   -- the media of the contract terms only

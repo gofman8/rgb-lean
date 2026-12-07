@@ -772,9 +772,11 @@ def aliceGone : Refreshed := refreshed aliceP gone aliceO
 -- Bob may have failed his receive: Alice does not broadcast
 #guard reported aliceGone sendIdx == some ⟨none, none⟩ &&
   (aliceGone.2.1.chain.findMempool? begunP.2.txid).isNone
--- with the transaction on chain she completes
+-- with the transaction on chain she completes, as the session's indexer tells
 #guard reported (refreshed aliceP (bobRef.2.1.setTime (exp - 300)) aliceO) sendIdx
   == some ⟨some .waitingConfirmations, none⟩
+#guard reported (refreshed aliceP ((bobRef.2.1.setTime (exp - 300)).dropIndexer defaultIndexerUrl)
+    aliceO) sendIdx == some ⟨none, some indexerGone⟩
 /-- An input of Alice's send spent by another transaction, mined. -/
 def inputSpent : World :=
   let tx := mkTx (begunP.2.psbt.inputs.map (·.prevout)) [⟨500, .p2wpkh "elsewhere"⟩]

@@ -256,16 +256,16 @@ def isMint (w : Wallet) (b : DbBatchTransfer) : Bool :=
     | none => false
 
 /-- `received_mint_tx_inputs_spent_elsewhere`: a confirmed transaction spends an input of the
-mint's transaction, which is not that transaction confirmed. -/
-def receivedMintTxInputsSpentElsewhere (w : Wallet) (b : DbBatchTransfer) (c : Chain) : Bool :=
-  match b.txid, w.inbox.find? (·.batchIdx == b.idx) with
-  | some t, some rc =>
-    match rc.consignment.bundles.find? (·.witnessId == t) with
-    | some wb =>
-      wb.tx.inputs.any (fun i => c.minedTxs.any fun (x, _) => x.spends i.prevout) &&
-        (confirmationsOf c t).all (· == 0)
-    | none => false
-  | _, _ => false
+mint's transaction, which is not that transaction confirmed. The session's indexer `ix` answers,
+asked only when the mint's transaction has an input. -/
+def receivedMintTxInputsSpentElsewhere (w : Wallet) (b : DbBatchTransfer)
+    (ix : Result IndexerView) : Result Bool := do
+  let (some t, some rc) := (b.txid, w.inbox.find? (·.batchIdx == b.idx)) | return false
+  let some wb := rc.consignment.bundles.find? (·.witnessId == t) | return false
+  if wb.tx.inputs.isEmpty then return false
+  let ix ← ix
+  return wb.tx.inputs.any (fun i => ix.chain.minedTxs.any fun (x, _) => x.spends i.prevout) &&
+    (ix.txConfirmations t).all (· == 0)
 
 /-- `fail_expired_mint`: a sent mint not ended yet whose lock expired is failed, releasing its
 inputs; one whose lock is confirmed or may still be is not. -/
@@ -669,7 +669,9 @@ def processReceived (w : Wallet) (b : DbBatchTransfer) (file : Payload) (mode : 
     | none => return ← refuse false
   let some rid := tr.recipientId | throw (.internal "missing recipient id")
   let (_, beneficiary) ← Net.ofResult (Beneficiary.parse rid)
-  let tip := world.chain.height
+  -- the safe height from the tip of the session's indexer, which resolves the witnesses
+  let ix ← Net.ofResult (w.indexerView world)
+  let tip := ix.chain.height
   let safeHeight := tip + 1 - min b.minConfirmations tip
   let cfg : ValidationConfig := { chainNet := w.chainNet, safeHeight := some safeHeight
                                   buildOpsDag := schema.supportsRejectList }
@@ -723,7 +725,7 @@ def processReceived (w : Wallet) (b : DbBatchTransfer) (file : Payload) (mode : 
     return ← refuse false
   -- the paying witness is taken from the consignment
   let payingTx := (c.bundles.find? (·.witnessId == txid)).map (·.tx)
-  let r := NoWallet.offchainResolver c (some txid) (world.chain.resolver w.chainNet)
+  let r := NoWallet.offchainResolver c (some txid) (ix.chain.resolver w.chainNet)
   let mut p := p
   let mut receivedMint : Option Evm.ReceivedMint := none
   let mut supply : Option Nat := none
@@ -901,19 +903,22 @@ def waitSafeHeight (w : Wallet) (b : DbBatchTransfer) : Net (Wallet × Option Tr
   let some (_, tr) := w.db.incomingTransfer? b.idx | throw (.internal "missing transfer")
   let some txid := b.txid | return (w, none)
   if b.isLegacy then
-    if (confirmationsOf world.chain txid).isSome then
+    if ((← Net.ofResult (w.indexerView world)).txConfirmations txid).isSome then
       return (w.setStatus b.idx .waitingConfirmations world.now, some .waitingConfirmations)
     return (w.failBatch world.now b.idx, some .failed)
   let some rc := w.inbox.find? (·.batchIdx == b.idx) | return (w, none)
-  let tip := world.chain.height
-  let safe := tip + 1 - min b.minConfirmations tip
   let unsafeTxids := (rc.status.warnings.flatMap fun wn => match wn with
     | .unsafeHistory l => l.flatMap (·.2)
     | _ => []).filter (· != txid)
-  let notSafe := unsafeTxids.any fun t => match world.chain.witnessOrd t with
-    | .mined p => p.height > safe
-    | _ => true
-  if notSafe then return (w, none)
+  -- the session's indexer gives the tip and the heights, asked only for an unsafe history
+  if !unsafeTxids.isEmpty then
+    let ix ← Net.ofResult (w.indexerView world)
+    let tip := ix.chain.height
+    let safe := tip + 1 - min b.minConfirmations tip
+    let notSafe := unsafeTxids.any fun t => match ix.chain.witnessOrd t with
+      | .mined p => p.height > safe
+      | _ => true
+    if notSafe then return (w, none)
   let payingTx := (rc.consignment.bundles.find? (·.witnessId == txid)).map (·.tx)
   let donation := if (confirmationsOf world.chain txid).isSome then payingTx else none
   let mode ← if (w.db.endpointsOf tr.idx).isEmpty then pure (ReceiveMode.outOfBand []) else do
@@ -941,7 +946,7 @@ def waitConfirmations (w : Wallet) (b : DbBatchTransfer) (skipSync : Bool := fal
   let some txid := b.txid | return (w, none)
   let world ← get
   let now := world.now
-  let conf := confirmationsOf world.chain txid
+  let conf := (← Net.ofResult (w.indexerView world)).txConfirmations txid
   if b.incoming && b.broadcastDeadline.isSome && conf.getD 0 == 0 then
     if b.confirmationDeadlinePassed now then return (w.failBatch now b.idx, some .failed)
     if conf.isNone && b.broadcastDeadline.any (now ≤ ·) then
@@ -968,10 +973,9 @@ def waitConfirmations (w : Wallet) (b : DbBatchTransfer) (skipSync : Bool := fal
           w := { w1 with db := { w1.db with txos := w1.db.txos.map settle } }
       -- the validated copy kept since the consignment was accepted
       if let some rc := w.inbox.find? (·.batchIdx == b.idx) then
-        let r := world.chain.resolver w.chainNet
+        let r := (← Net.ofResult (w.indexerView world)).chain.resolver w.chainNet
         let vc : ValidConsignment := ⟨rc.consignment, rc.status⟩
-        let stock ← Net.ofResult ((w.stock.consumeConsignment vc r).mapError
-          fun e => .internal (reprStr e))
+        let stock ← Net.ofResult ((w.stock.consumeConsignment vc r).mapError stockError)
         w := { w with stock, inbox := w.inbox.filter (·.batchIdx != b.idx) }
         let cid := rc.consignment.contractId
         if AssetSchema.ofSchemaId? rc.consignment.schemaId == some .ifa then
@@ -994,7 +998,7 @@ def waitBroadcast (w : Wallet) (b : DbBatchTransfer) : Net (Wallet × Option Tra
   if b.isLegacy then
     return if b.isExpired now then (w.failBatch now b.idx, some .failed) else (w, none)
   if w.isMint b then
-    if w.receivedMintTxInputsSpentElsewhere b (← get).chain then
+    if ← Net.ofResult (w.receivedMintTxInputsSpentElsewhere b (w.indexerView (← get))) then
       return (w.failBatch now b.idx, some .failed)
     return (w, none)
   let some url := w.db.senderProxyOf? tr.idx | return (w, none)
@@ -1036,7 +1040,7 @@ broadcast is completed. -/
 def completeBatchIfTxOnChain (w : Wallet) (b : DbBatchTransfer) :
     Net (Option (Wallet × TransferStatus)) := do
   let some t := b.txid | return none
-  if (confirmationsOf (← get).chain t).isNone then return none
+  if ((← Net.ofResult (w.indexerView (← get))).txConfirmations t).isNone then return none
   return some (← w.broadcastOp b.idx, .waitingConfirmations)
 
 /-- `settle_untrusted_batch`: with a sender proxy that cannot be trusted, the operation completes

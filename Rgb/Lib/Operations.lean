@@ -216,7 +216,7 @@ def operationEndStep (w : Wallet) (txid : Txid) (kind : TypeOfTransition) :
   let some op := w.pending.find? (·.txid == txid) | throw (.unknownTransfer (toString txid))
   if op.kind != kind then throw (.wrongOperation (toString txid))
   let some fascia := op.fascia | throw (.internal "missing fascia")
-  let spv := (← get).chain.spvResolver
+  let spv := w.spvResolver (← get)
   let mut stock := w.stock
   let mut cons : List (String × Consignment) := []
   if kind == .burn || kind == .link then
