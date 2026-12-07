@@ -765,7 +765,7 @@ def record (p : Party) (now : Nat) (idx : Option Nat := none) : Party :=
 /-- The wallet directory as the backup model sees it: the database row and the
 `hub_ops` cache. -/
 def walletFs (p : Party) (walletDir : String) : Backup.Fs :=
-  let ops := Backup.join walletDir "hub_ops"
+  let ops := Backup.join walletDir hubOpsDir
   let fs := p.cache.foldl (fun fs id => fs.write (Backup.join ops id) (.file id))
     (({} : Backup.Fs).mkdirAll ops)
   match p.backupInfo with

@@ -1,4 +1,5 @@
 import Rgb.Lib.Lifecycle
+import Rgb.Lib.Operations
 import Rgb.Examples.Wallet
 
 /-!
@@ -6,7 +7,8 @@ import Rgb.Examples.Wallet
 
 Wallets created, closed and opened again in the directories of a file system: the lock an open
 wallet holds, the manifest `load` reads back, the settings `new` refuses to change, directories
-from before the manifest, and the checks of the files a wallet finds.
+from before the manifest, and the checks of the files a wallet finds. Backups and restores, of
+directories and of a wallet's state, and a wallet recovered from its keys without a backup.
 -/
 
 namespace Rgb.Examples.LifecycleScenario
@@ -370,5 +372,103 @@ def manifestX (fp : String) : Backup.Entry :=
 #guard (restoreX (withBackup [{ name := "abcd1234/" },
   { name := "abcd1234/wallet_manifest.json", content := some "{}" }])).1
   == .error (.internal Backup.Manifest.notObject)
+
+/-! ## A wallet's state across opens and backups -/
+
+def kA : SinglesigKeys := keysOf "anna"
+def fpA : String := kA.masterFingerprint
+def a0 : Wallet × World := opened (Wallet.new dataOf kA) disk
+def fundA : Script × Wallet := a0.1.getAddress disk.now
+def worldA : World := { a0.2 with chain := (a0.2.chain.fund fundA.1 100000 0).1 }
+def onA : Wallet × Online × Result Unit := fundA.2.goOnline worldA
+def oA : Online := onA.2.1
+def createdA : Wallet × World × Nat :=
+  (onA.1.createUtxos worldA oA false (feeRate := 1)).toOption.get!
+def worldA1 : World := { createdA.2.1 with chain := createdA.2.1.chain.mine }
+def issuedA : Wallet × DbAsset :=
+  (createdA.1.issueAssetIfa 1700000700 "INF" "Inflatable" 0 [100] [50]).toOption.get!
+def inf : String := issuedA.2.id
+-- an inflation, settled
+def inflatedA : Wallet × World × OperationResult :=
+  (issuedA.1.inflate worldA1 oA inf [30]).toOption.get!
+def worldA2 : World := { inflatedA.2.1 with chain := inflatedA.2.1.chain.mine }
+def settledA : Wallet := (inflatedA.1.refresh worldA2 oA).toOption.get!.1
+-- the backup, then a restore elsewhere while the wallet stays open
+def bakA : Wallet × World := opened (settledA.backup "/bak/a.rgb" "pw" salt nonce) worldA2
+def worldR : World := ((restoreBackup "/bak/a.rgb" "pw" "/restored").exec bakA.2).2
+/-- What is below `dir` in `fs`, by relative path, without the log. -/
+def tree (fs : Backup.Fs) (dir : String) : List (String × Backup.Node) :=
+  (fs.below dir).filterMap fun (p, n) =>
+    if Backup.baseName p == logFile then none else some ((p.drop dir.length).toString, n)
+
+#guard settledA.assetBalance inf == .ok ⟨130, 130, 130⟩
+#guard !bakA.1.backupInfo
+-- the restored directory is the wallet directory as it was backed up, its log left out
+#guard tree worldR.fs ("/restored/" ++ fpA) == tree worldR.fs bakA.1.walletDir
+-- an operation begun after the backup, then the wallet closed
+def begunA : Wallet × PendingOp := (bakA.1.inflateBegin worldR oA inf [10]).toOption.get!
+def worldC : World := begunA.1.close worldR
+-- opened again, the wallet has its assets, transfers and UTXOs, and goes online
+def reopenedA : Wallet × World := opened (Wallet.load "/data" fpA kA.mnemonic) worldC
+def onRe : Wallet × Online × Result Unit := reopenedA.1.goOnline reopenedA.2
+#guard onRe.2.2 == .ok ()
+#guard onRe.1.assetBalance inf == begunA.1.assetBalance inf
+#guard onRe.1.listTransfers (.id inf) == begunA.1.listTransfers (.id inf)
+#guard onRe.1.listUnspents worldC.chain == begunA.1.listUnspents worldC.chain
+-- its transfer directory is read back: the begun operation ends
+#guard ((onRe.1.inflateEnd reopenedA.2 onRe.2.1 begunA.2.txid).map (·.2.2.batchTransferIdx))
+  == .ok (((begunA.1.db.batchByTxid? begunA.2.txid false).map (·.idx)).getD 0)
+-- the restored wallet, opened where it was restored: the state of the backup, no backup
+-- required, online again; the operation begun after the backup is unknown to it
+def restoredA : Wallet × World :=
+  opened (Wallet.new { dataOf with dataDir := "/restored" } kA) reopenedA.2
+def onRest : Wallet × Online × Result Unit := restoredA.1.goOnline restoredA.2
+#guard onRest.2.2 == .ok ()
+#guard onRest.1.assetBalance inf == .ok ⟨130, 130, 130⟩ && !onRest.1.backupInfo
+#guard onRest.1.listTransfers (.id inf) == settledA.listTransfers (.id inf)
+#guard ((onRest.1.inflateEnd restoredA.2 onRest.2.1 begunA.2.txid).map (·.2.2.txid))
+  == .error (.unknownTransfer (toString begunA.2.txid))
+-- the restored wallet issues again, and an operation makes a backup required
+#guard (onRest.1.issueAssetNia (worldC.now + 1) "NEW" "New" 0 [10]).map (·.1.backupInfo)
+  == .ok true
+
+/-! ## Recovery without a backup -/
+
+-- a wallet of the same keys in a new data directory finds the bitcoins back: the colored
+-- UTXOs, the ones holding assets included, are registered without allocations; the RGB
+-- state is not found back
+def recWorld : World := { world1 with fs := ({} : Backup.Fs).mkdirAll "/recover" }
+def recovered : Wallet × World :=
+  opened (Wallet.new { dataOf with dataDir := "/recover" } alice4.keys) recWorld
+def onRec : Wallet × Online × Result Unit := recovered.1.goOnline recovered.2
+def colored (w : Wallet) : List Unspent :=
+  (w.listUnspents world1.chain).filter (·.utxo.colorable)
+#guard onRec.2.2 == .ok ()
+#guard onRec.1.btcBalance world1.chain == alice4.btcBalance world1.chain
+#guard onRec.1.listAssets.isEmpty && onRec.1.assetBalance usdt == .error (.assetNotFound usdt)
+#guard (colored onRec.1).map (·.utxo.outpoint) == (colored alice4).map (·.utxo.outpoint)
+#guard (colored onRec.1).all (·.rgbAllocations.isEmpty)
+#guard (colored alice4).any (!·.rgbAllocations.isEmpty)
+-- the recovered UTXOs are free: an asset issued lands on them
+#guard (onRec.1.issueAssetNia 1700000900 "REC" "Recovered" 0 [5]).map
+  (fun (w, a) => (colored w).any (·.rgbAllocations.any (·.assetId == some a.id))) == .ok true
+
+/-! ## Multisig wallets -/
+
+def msData : WalletData := dataOf [.nia]
+def msKeys : MultisigKeys :=
+  ⟨[.ofKeys (generateKeys .regtest .taproot 11), .ofKeys (generateKeys .regtest .taproot 12)],
+    2, 2⟩
+def ms0 : Result String × World := (msKeys.newWallet msData).exec disk
+def msDir : String := ms0.1.toOption.getD ""
+
+-- the directory its descriptors name, locked: a second instance is refused until it is dropped
+#guard ms0.2.fs.children msDir == ["assets", "hub_ops", "log", "media_files", "wallet.lock"]
+#guard errorOf (msKeys.newWallet msData) ms0.2 == some (.walletAlreadyOpen msDir)
+#guard errorOf (msKeys.newWallet msData) (Lifecycle.release msDir ms0.2) == none
+-- the allocation cap is checked before the lock, and before any file is written
+#guard ((msKeys.newWallet { msData with maxAllocationsPerUtxo := 0 }).exec disk).2.fs == disk.fs
+#guard errorOf (msKeys.newWallet { msData with maxAllocationsPerUtxo := 0 }) ms0.2
+  == some .noMaxAllocationsPerUtxo
 
 end Rgb.Examples.LifecycleScenario

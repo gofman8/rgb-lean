@@ -1,11 +1,12 @@
 import Rgb.Lib.ProxyClient
+import Rgb.Lib.Multisig
 
 /-!
 # The wallet's lifecycle
 
 `Wallet::new`, `Wallet::load`, dropping a wallet, `backup`, `backup_info` and `restore_backup`
 over the wallet directories of the world's file system (`wallet/singlesig.rs`, `core.rs`,
-`backup.rs`).
+`backup.rs`), and the directory of `MultisigWallet::new` (`wallet/multisig.rs`).
 
 A wallet directory is `<data dir>/<master fingerprint>`. An open wallet holds the directory's
 lock for its lifetime, so a second instance, a load or a restore into it is refused. The
@@ -45,6 +46,10 @@ def backupInfo (w : Wallet) : Bool := Backup.required (some w.db.backupInfo)
 end Wallet
 
 namespace Lifecycle
+
+/-- Release the lock of a wallet directory: the wallet holding it is dropped. -/
+def release (dir : String) (world : World) : World :=
+  { world with fs := { world.fs with locks := world.fs.locks.erase dir } }
 
 /-- A file system step as a wallet step. -/
 def onFs {α : Type} (x : FsM α) : Net α := do
@@ -153,8 +158,7 @@ def load (dataDir fingerprint : String) (mnemonic : Option String) : Net Wallet 
 
 /-- Drop the wallet: its state goes to its database file and the directory lock is released. -/
 def close (w : Wallet) (world : World) : World :=
-  let world := ((Lifecycle.writeDb w.walletDir w).exec world).2
-  { world with fs := { world.fs with locks := world.fs.locks.erase w.walletDir } }
+  Lifecycle.release w.walletDir ((Lifecycle.writeDb w.walletDir w).exec world).2
 
 /-- `backup(backup_path, password)`: the backup time is committed, then the wallet directory is
 archived and encrypted; on error the previous `backup_info` row is put back. `salt` and `nonce`
@@ -169,6 +173,26 @@ def backup (w : Wallet) (backupPath password salt nonce : String)
   | .error e => Lifecycle.writeDb w.walletDir w; throw e
 
 end Wallet
+
+/-- `MultisigWallet::new` on the world's file system: address reuse, the keys and the allocation
+cap, then the lock of the directory its descriptors name, held from then on, the `assets`,
+`media_files` and `hub_ops` directories and the log, then the BDK and RGB checks of
+`MultisigKeys.checkNewWallet`. The wallet's state is a `Multisig.Party`; the result is its
+directory. -/
+def MultisigKeys.newWallet (k : MultisigKeys) (data : WalletData) : Net String := do
+  if data.addressReuseVanilla || data.addressReuseColoredAuto then
+    throw (.unsupportedAddressReuse "multisig wallets don't support it")
+  let d ← Net.ofResult (k.buildDescriptors data.bitcoinNetwork)
+  if data.maxAllocationsPerUtxo == 0 then throw .noMaxAllocationsPerUtxo
+  let dir ← Lifecycle.onFs (Backup.lockWalletDir data.dataDir d.multisigDirName true)
+  Lifecycle.onFs do
+    FsM.io (·.createDirAll (join dir assetsDir))
+    FsM.io (·.createDirAll (join dir mediaDir))
+    FsM.io (·.touch (join dir logFile))
+    FsM.io (·.createDirAll (join dir hubOpsDir))
+  let _ ← Net.ofResult (k.checkNewWallet data)
+  modify fun world => { world with fs := { world.fs with locks := world.fs.locks ++ [dir] } }
+  return dir
 
 /-- `restore_backup(backup_path, password, target_dir)` on the world's file system; the log is
 named by the world's clock. -/

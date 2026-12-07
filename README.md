@@ -170,7 +170,11 @@ that the model does not check (see Model simplifications).
   instance, a load or a restore; the manifest `load` reads back and the settings `new` refuses
   to change; manifests and directories `load` refuses; directories from before the manifest;
   backups restored and loaded; restores into empty, locked, interrupted or occupied directories,
-  failed extractions and archives refused before extraction.
+  failed extractions and archives refused before extraction; a wallet's assets, transfers and
+  UTXOs across a close and a backup, an operation begun before closing ended after opening
+  again and unknown to a wallet restored from an earlier backup; a wallet recovered from its
+  keys alone, with its bitcoins and without its RGB state; the lock of a multisig wallet's
+  directory.
 - `ReceiveInvoice`: the wallets' codec; the invoice of every schema and requested
   assignment read back; endpoint order, encryption, rights, Liquid; payers making
   recipients from invoices, open invoices, mints, an expiry read as `i64`;
