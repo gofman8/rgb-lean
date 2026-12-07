@@ -746,6 +746,10 @@ def provideOutOfBandConsignment (w : Wallet) (world : World) (o : Online) (c : C
     let mut w := w
     let mut out : List (Nat × RefreshedTransfer) := []
     for b in cands do
+      -- the copy at the receive's path, where the later refresh steps read it
+      if let some (_, tr) := w.db.incomingTransfer? b.idx then
+        w.modifyFiles fun f =>
+          { f with provided := (f.provided.filter (·.1 != tr.idx)) ++ [(tr.idx, c)] }
       let (w', st) ← w.processReceived b (.consignment c) .outOfBand
       w := w'
       out := out ++ [(b.idx, ⟨st, none⟩)]
@@ -1108,7 +1112,7 @@ def addInvoiceTransfer (w : Wallet) (first : DbTransfer) (firstBatch : DbBatchTr
       recipientId := first.recipientId, recipientType, invoiceString := first.invoiceString
       recipientPubkey := first.recipientPubkey, recipientEncryption := first.recipientEncryption
       invoiceIdx := first.invoiceIdx, proxyTransferId := some tid
-      receiveDir := some s!"{rid.replace ":" "_"}_{(tid.take 16).toString}" }
+      receiveDir := some s!"{normalizeRecipientId rid}_{(tid.take 16).toString}" }
   let eps := (w.db.recipientProxiesOf first.idx).map fun e =>
     ({ e with transferIdx := ti, used := e.endpoint == url } : DbTransferEndpoint)
   let db := { db with

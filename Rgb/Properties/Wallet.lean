@@ -321,4 +321,75 @@ theorem addAsset_next (d : Db) (a : AssetData) : (d.addAsset a).2.next = d.next 
   obtain ⟨mi, d'⟩ := p
   cases a.token <;> simp_all [Db.fresh, saveToken_next]
 
+/-! ## Transfer listings -/
+
+/-- `list_transfers` fails only for an unknown asset of the filter or an unknown batch. -/
+theorem listTransfers_error (w : Wallet) (world : World) (f : AssetFilter) (s : TransferScope)
+    (e : Error) (h : w.listTransfers world f s = .error e) :
+    (∃ x, f = .id x ∧ e = .assetNotFound x) ∨
+      (∃ i, s = .batchTransfer i ∧ e = .batchTransferNotFound i) := by
+  unfold Wallet.listTransfers at h
+  cases f with
+  | id x =>
+    cases ha : w.db.asset? x with
+    | none =>
+      simp [Wallet.asset?, ha, bind, Except.bind] at h
+      exact .inl ⟨x, rfl, h.symm⟩
+    | some a =>
+      cases s with
+      | batchTransfer i =>
+        cases hb : (w.db.batch? i).isNone <;>
+          simp [Wallet.asset?, ha, hb, bind, Except.bind, pure, Except.pure, throw, throwThe,
+            MonadExceptOf.throw] at h
+        exact .inr ⟨i, rfl, h.symm⟩
+      | _ => simp [Wallet.asset?, ha, bind, Except.bind, pure, Except.pure] at h
+  | _ =>
+    cases s with
+    | batchTransfer i =>
+      cases hb : (w.db.batch? i).isNone <;>
+        simp [hb, bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
+      exact .inr ⟨i, rfl, h.symm⟩
+    | _ => simp [pure, Except.pure] at h
+
+/-- The scope's filter of a row list commutes with the view: a view keeps its batch's index and
+TXID. -/
+theorem filter_view (w : Wallet) (files : WalletFiles) (s : TransferScope)
+    (l : List (DbTransfer × DbAssetTransfer × DbBatchTransfer)) :
+    (l.filter fun (_, _, b) => s.admits b.idx (b.txid.map toString)).map
+      (fun (t, a, b) => w.transferView files t a b) =
+    (l.map fun (t, a, b) => w.transferView files t a b).filter
+      fun v => s.admits v.batchTransferIdx (v.txid.map toString) := by
+  rw [List.filter_map]
+  rfl
+
+/-- A scope cuts the full listing (`check_scopes_match_all`), once its batch exists. -/
+theorem listTransfers_scope (w : Wallet) (world : World) (f : AssetFilter) (s : TransferScope)
+    (h : ∀ i, s = .batchTransfer i → (w.db.batch? i).isSome) :
+    w.listTransfers world f s = (w.listTransfers world f).map
+      (·.filter fun v => s.admits v.batchTransferIdx (v.txid.map toString)) := by
+  have htrue {α : Type} (l : List α) : l.filter (fun _ => true) = l := by
+    induction l with
+    | nil => rfl
+    | cons x xs ih => simp [List.filter, ih]
+  have hall (i : Nat) (t : Option String) : TransferScope.all.admits i t = true := rfl
+  have hb : ∀ i, s = .batchTransfer i → (w.db.batch? i).isNone = false := by
+    intro i hi; simpa using h i hi
+  unfold Wallet.listTransfers
+  cases f with
+  | id x =>
+    cases ha : w.db.asset? x with
+    | none => simp [Wallet.asset?, ha, bind, Except.bind, Except.map]
+    | some a =>
+      cases s with
+      | batchTransfer i =>
+        simp [Wallet.asset?, ha, hb i rfl, bind, Except.bind, pure, Except.pure, Except.map,
+          hall, htrue, filter_view]
+      | _ => simp [Wallet.asset?, ha, bind, Except.bind, pure, Except.pure, Except.map, hall,
+          htrue, filter_view]
+  | _ =>
+    cases s with
+    | batchTransfer i =>
+      simp [hb i rfl, pure, Except.pure, Except.map, hall, htrue, filter_view]
+    | _ => simp [pure, Except.pure, Except.map, hall, htrue, filter_view]
+
 end Rgb.Lib

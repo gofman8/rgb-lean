@@ -69,7 +69,8 @@ def consignment : Consignment := (ended.2.2.headD default).2
 #guard alice6.assetBalance usdt == .ok ⟨1000, 400, 0⟩
 /-- The change UTXOs `list_transfers` shows for Alice's send in `w`. -/
 def sendChange (w : Wallet) : Option (List Outpoint) :=
-  (((w.listTransfers (.id usdt)).toOption.getD []).find? (·.kind == .send)).map (·.changeUtxos)
+  (((w.listTransfers world2 (.id usdt)).toOption.getD []).find? (·.kind == .send)).map
+    (·.changeUtxos)
 /-- Alice with a second change coloring on the send's change UTXO. -/
 def twoChanges : Wallet :=
   let extra := (alice6.db.colorings.filter (·.type == .change)).map
@@ -354,7 +355,7 @@ def pairSend : Wallet × PendingOp :=
 #guard ((pairSend.2.changes.filter (·.1 == pairB.2.assetId)).map (·.2.1)) == [.fungible 400] &&
   pairSend.2.extra.map (fun e => (e.1, e.2.2.1)) == [(pairB.2.assetId, .fungible 900)]
 -- the send lists its change, not what moves along, which is recorded apart, not user-driven
-#guard ((pairSend.1.listTransfers (.id pairB.2.assetId)).map fun l =>
+#guard ((pairSend.1.listTransfers wPair (.id pairB.2.assetId)).map fun l =>
     (l.filter (·.kind == .send)).map (·.assignments)) == .ok [[.fungible 400]] &&
   (pairSend.1.db.assetTransfers.filter fun a => !a.userDriven).map (·.assetId)
     == [some pairB.2.assetId]

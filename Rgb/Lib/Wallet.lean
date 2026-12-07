@@ -54,6 +54,9 @@ structure WalletFiles where
   downloads : List (Nat × Download) := []
   /-- Transactions released to the wallet as a recipient, by transfer index (`rcv_signed.tx`). -/
   releasedTxs : List (Nat × Tx) := []
+  /-- Consignments handed over out of band, copied to their receive's path, by transfer index
+  (`rcv_compose.rgb`). -/
+  provided : List (Nat × Consignment) := []
   deriving Repr, Inhabited
 
 /-- The handle `go_online` returns; it must match the wallet's online session. -/
@@ -233,12 +236,60 @@ namespace Wallet
 
 def fingerprint (w : Wallet) : String := w.keys.masterFingerprint
 
+/-! ## Wallet directory -/
+
 /-- The wallet directory: the data directory, canonical, and the master fingerprint
 (`get_wallet_dir`). -/
 def walletDir (w : Wallet) : String := Backup.join (Backup.norm w.data.dataDir) w.fingerprint
 
 /-- The directory of the wallet's media files (`media_dir`). -/
 def mediaDir (w : Wallet) : String := Backup.join w.walletDir mediaDirName
+
+/-- A recipient id as a directory name (`normalize_recipient_id`). -/
+def normalizeRecipientId (r : String) : String := r.replace ":" "_"
+
+/-- The directory of an operation, by TXID, or of a receive (`get_transfer_dir`). -/
+def transferDir (w : Wallet) (name : String) : String :=
+  Backup.join (Backup.join w.walletDir transfersDir) name
+
+/-- The consignment an operation writes for an asset (`send_consignment_path`). -/
+def sendConsignmentPath (w : Wallet) (assetId : String) (txid : Txid) : String :=
+  Backup.join (Backup.join (w.transferDir (toString txid)) (assetId.replace assetIdPrefix ""))
+    consignmentFile
+
+/-- A receive's directory: its own, else the one named after its recipient id
+(`get_receive_dir`). -/
+def receiveDirPath (w : Wallet) (t : DbTransfer) : String :=
+  w.transferDir (t.receiveDir.getD (normalizeRecipientId (t.recipientId.getD "")))
+
+/-- The consignment a receive gets (`get_receive_consignment_path`). -/
+def receiveConsignmentPath (w : Wallet) (t : DbTransfer) : String :=
+  Backup.join (w.receiveDirPath t) consignmentRcvFile
+
+/-- An issued or imported asset's contract (`get_issue_consignment_path`). -/
+def issueConsignmentPath (w : Wallet) (assetId : String) : String :=
+  Backup.join (Backup.join w.walletDir assetsDir) s!"{assetId}.{rgbBinExtension}"
+
+/-- The unsigned PSBT an operation's begin writes. -/
+def unsignedPsbtPath (w : Wallet) (txid : Txid) : String :=
+  Backup.join (w.transferDir (toString txid)) unsignedPsbtFile
+
+/-- The fascia an operation's begin writes (`FASCIA_FILE`). -/
+def fasciaPath (w : Wallet) (txid : Txid) : String :=
+  Backup.join (w.transferDir (toString txid)) fasciaFile
+
+/-- The directory of the operation of `txid` holds its unsigned PSBT: every begin writes it. -/
+def psbtOnDisk (w : Wallet) (txid : Txid) : Bool := w.pending.any (·.txid == txid)
+
+/-- The consignment the operation of `txid` wrote for `assetId`. -/
+def sentConsignmentAt? (w : Wallet) (assetId : String) (txid : Txid) : Option Consignment :=
+  (w.pending.find? (·.txid == txid)).bind (·.consignments.lookup assetId)
+
+/-- A received consignment is at `path`: one downloaded or handed over out of band for a
+transfer whose receive path it is. -/
+def receivedAt (w : Wallet) (files : WalletFiles) (path : String) : Bool :=
+  (files.downloads.map (·.1) ++ files.provided.map (·.1)).any fun ti =>
+    (w.db.transfers.find? (·.idx == ti)).any (w.receiveConsignmentPath · == path)
 
 /-! ## Keychains and addresses -/
 
@@ -583,57 +634,94 @@ def inspectPsbt (w : Wallet) (psbt : Except String Psbt) : Result PsbtInspection
            feeSat := totalIn - totalOut, signatureCount := ← psbtSignatureCount p
            sizeVbytes := p.tx.vsize }
 
-/-- Kind of a transfer as `list_transfers` shows it: an incoming one by its recipient type, an
-outgoing one by the transition its operation recorded. -/
-def transferKind (w : Wallet) (t : DbTransfer) : TransferKind :=
-  let at_ := w.db.assetTransfers.find? (·.idx == t.assetTransferIdx)
-  match at_.bind fun a => w.db.batch? a.batchTransferIdx with
-  | none => .send
-  | some b =>
-    if b.incoming then
-      match t.recipientType with
+/-- `get_transfer_data`'s kind: an incoming batch is an issuance when its colorings, at least
+one, are all issues, else a receive by its recipient type; an outgoing one is named by the main
+transition its operation recorded. -/
+def kindOf (t : DbTransfer) (a : DbAssetTransfer) (b : DbBatchTransfer) (cs : List DbColoring) :
+    TransferKind :=
+  if b.incoming then
+    if !cs.isEmpty && cs.all (·.type == .issue) then .issuance
+    else match t.recipientType with
       | some (.blind _) => .receiveBlind
       | some (.witness _) => .receiveWitness
-      | none => if t.recipientId.isNone then .issuance else .send
-    else match at_.bind (·.transitionType) with
-      | some .inflate => .inflation
-      | some .burn => .burn
-      | some .link => .link
-      | some .mint => .mint
-      | _ => .send
+      | none => .issuance
+  else match a.transitionType with
+    | some .inflate => .inflation
+    | some .burn => .burn
+    | some .link => .link
+    | some .mint => .mint
+    | _ => .send
 
-/-- Transfers as `list_transfers` shows them, by transfer index: those of user-driven asset
-transfers the filter matches, in the scope's batches. A filter's asset must be known; an unknown
-batch index is refused, an unknown TXID gives no transfer. -/
-def listTransfers (w : Wallet) (filter : AssetFilter) (scope : TransferScope := .all) :
-    Result (List TransferView) := do
+/-- Kind of a transfer as `list_transfers` shows it; `send` when its rows are missing. -/
+def transferKind (w : Wallet) (t : DbTransfer) : TransferKind :=
+  match w.db.assetTransfers.find? (·.idx == t.assetTransferIdx) with
+  | none => .send
+  | some a => match w.db.batch? a.batchTransferIdx with
+    | none => .send
+    | some b => kindOf t a b (w.db.coloringsOf a.idx)
+
+/-- A transfer as `list_transfers` shows it (`get_transfer_data`, `to_transfer`): a consignment
+and a PSBT only when their file is on disk. -/
+def transferView (w : Wallet) (files : WalletFiles) (t : DbTransfer) (a : DbAssetTransfer)
+    (b : DbBatchTransfer) : TransferView :=
+  let cs := (w.db.coloringsOf a.idx).mergeSort (·.idx ≤ ·.idx)
+  let kind := kindOf t a b cs
+  let txoOf (c : DbColoring) := w.db.txoByIdx? c.txoIdx
+  -- an inflation's issue colorings count as received
+  let receiveUtxo := match t.recipientType with
+    | some (.blind o) => some o
+    | some (.witness v) =>
+      let cands := (cs.filter fun c => c.type == .receive || c.type == .issue).filterMap txoOf
+      ((cands.filter fun x => some x.outpoint.vout == v).mergeSort (·.idx ≤ ·.idx)).head?.map
+        (·.outpoint)
+    | none => none
+  let changeUtxos := if kind.isIncoming then [] else
+    (((cs.filter (·.type == .change)).filterMap txoOf).mergeSort (·.idx ≤ ·.idx)).eraseDups.map
+      (·.outpoint)
+  let consignmentPath := match kind with
+    | .send | .burn | .link | .mint => do
+      let txid ← b.txid
+      let id ← a.assetId
+      if (w.sentConsignmentAt? id txid).isSome then some (w.sendConsignmentPath id txid) else none
+    | .inflation => none
+    | .receiveBlind | .receiveWitness =>
+      let p := w.receiveConsignmentPath t
+      if w.receivedAt files p then some p else none
+    -- an issuance writes its contract before its rows
+    | .issuance => a.assetId.map w.issueConsignmentPath
+  let psbtPath := if kind.isIncoming then none else
+    b.txid.bind fun x => if w.psbtOnDisk x then some (w.unsignedPsbtPath x) else none
+  let endpoints := (w.db.recipientProxiesOf t.idx).map fun e =>
+    ({ endpoint := e.endpoint, used := e.used } : TransferTransportEndpoint)
+  { idx := t.idx, batchTransferIdx := b.idx, createdAt := b.createdAt, updatedAt := b.updatedAt
+    status := b.status, requestedAssignment := t.requestedAssignment
+    assignments := (cs.filter (·.type != .input)).map (·.assignment), kind, txid := b.txid
+    recipientId := t.recipientId, receiveUtxo, changeUtxos, expirationTimestamp := b.expiration
+    receiveAmountPolicy := t.receiveAmountPolicy, transportEndpoints := endpoints
+    senderTransportEndpoint := w.db.senderProxyOf? t.idx, invoiceString := t.invoiceString
+    consignmentPath, psbtPath }
+
+/-- Each transfer of a user-driven asset transfer the filter admits, with its asset transfer and
+batch, by transfer index (`get_transfers_db_data`, `build_transfers`). -/
+def transferRows (w : Wallet) (filter : AssetFilter) :
+    List (DbTransfer × DbAssetTransfer × DbBatchTransfer) :=
+  (w.db.transfers.mergeSort (·.idx ≤ ·.idx)).filterMap fun t => do
+    let a ← w.db.assetTransfers.find? (·.idx == t.assetTransferIdx)
+    guard (a.userDriven && filter.admits a.assetId)
+    let b ← w.db.batch? a.batchTransferIdx
+    pure (t, a, b)
+
+/-- `list_transfers`: a filter's asset must be known, then a scope's batch; an unknown TXID gives
+no transfer. The consignment paths of receives come from the wallet's files in `world`. -/
+def listTransfers (w : Wallet) (world : World) (filter : AssetFilter)
+    (scope : TransferScope := .all) : Result (List TransferView) := do
   if let .id x := filter then
     let _ ← w.asset? x
-  let batches ← match scope with
-    | .all => pure none
-    | .txid t => pure (some ((w.db.batchTransfers.filter (·.txid.map toString == some t)).map
-        (·.idx)))
-    | .batchTransfer i =>
-      if (w.db.batch? i).isNone then throw (.batchTransferNotFound i) else pure (some [i])
-  return (w.db.transfers.filterMap fun t =>
-    (w.db.assetTransfers.find? (·.idx == t.assetTransferIdx)).bind fun a =>
-      if !filter.admits a.assetId || !a.userDriven ||
-        !(batches.all (·.contains a.batchTransferIdx)) then none else
-      (w.db.batch? a.batchTransferIdx).map fun b =>
-        let colorings := w.db.coloringsOf a.idx
-        -- the TXOs of the change colorings, by index, each once
-        let changeTxos := ((colorings.filter (·.type == .change)).filterMap
-          (w.db.txoByIdx? ·.txoIdx)).mergeSort (·.idx ≤ ·.idx)
-        { idx := t.idx, batchTransferIdx := b.idx, createdAt := b.createdAt, updatedAt := b.updatedAt
-          status := b.status, requestedAssignment := t.requestedAssignment
-          assignments := (colorings.filter (·.type != .input)).map (·.assignment)
-          kind := w.transferKind t, txid := b.txid, recipientId := t.recipientId
-          receiveUtxo := match t.recipientType with
-            | some (.blind o) => some o
-            | some (.witness (some v)) => b.txid.map (⟨·, v⟩)
-            | _ => none
-          changeUtxos := changeTxos.eraseDups.map (·.outpoint)
-          expirationTimestamp := b.expiration, receiveAmountPolicy := t.receiveAmountPolicy })
+  if let .batchTransfer i := scope then
+    if (w.db.batch? i).isNone then throw (.batchTransferNotFound i)
+  let files := world.filesOf w.fingerprint
+  return ((w.transferRows filter).filter fun (_, _, b) =>
+    scope.admits b.idx (b.txid.map toString)).map fun (t, a, b) => w.transferView files t a b
 
 /-- Status of every transfer of an asset, by batch index. -/
 def transferStatuses (w : Wallet) (assetId : String) : List (Nat × TransferStatus × TransferKind) :=

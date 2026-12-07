@@ -75,6 +75,18 @@ def walletManifestFile : String := "wallet_manifest.json"
 /-- Directories of imported assets and of media files (`ASSETS_DIR`, `MEDIA_DIR`). -/
 def assetsDir : String := "assets"
 def mediaDirName : String := "media_files"
+/-- Directory of the transfer directories (`TRANSFERS_DIR`). -/
+def transfersDir : String := "transfers"
+/-- Extension of consignment and contract files (`RGB_BIN_EXTENSION`). -/
+def rgbBinExtension : String := "rgb"
+/-- A sent consignment (`CONSIGNMENT_FILE`). -/
+def consignmentFile : String := s!"consignment_out.{rgbBinExtension}"
+/-- A received consignment (`CONSIGNMENT_RCV_FILE`). -/
+def consignmentRcvFile : String := s!"rcv_compose.{rgbBinExtension}"
+/-- The unsigned PSBT of an operation (`UNSIGNED_PSBT_FILE`). -/
+def unsignedPsbtFile : String := "unsigned.psbt"
+/-- The fascia of an operation (`FASCIA_FILE`). -/
+def fasciaFile : String := "fascia"
 /-- Cache of the hub operations of a multisig wallet (`HUB_OPS_DIR`). -/
 def hubOpsDir : String := "hub_ops"
 

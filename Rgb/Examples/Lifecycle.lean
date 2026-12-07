@@ -416,7 +416,7 @@ def reopenedA : Wallet × World := opened (Wallet.load "/data" fpA kA.mnemonic) 
 def onRe : Wallet × Online × Result Unit := reopenedA.1.goOnline reopenedA.2
 #guard onRe.2.2 == .ok ()
 #guard onRe.1.assetBalance inf == begunA.1.assetBalance inf
-#guard onRe.1.listTransfers (.id inf) == begunA.1.listTransfers (.id inf)
+#guard onRe.1.listTransfers reopenedA.2 (.id inf) == begunA.1.listTransfers worldR (.id inf)
 #guard onRe.1.listUnspents == begunA.1.listUnspents
 -- its transfer directory is read back: the begun operation ends
 #guard ((onRe.1.inflateEnd reopenedA.2 onRe.2.1 begunA.2.txid).map (·.2.2.batchTransferIdx))
@@ -428,7 +428,11 @@ def restoredA : Wallet × World :=
 def onRest : Wallet × Online × Result Unit := restoredA.1.goOnline restoredA.2
 #guard onRest.2.2 == .ok ()
 #guard onRest.1.assetBalance inf == .ok ⟨130, 130, 130⟩ && !onRest.1.backupInfo
-#guard onRest.1.listTransfers (.id inf) == settledA.listTransfers (.id inf)
+-- the same transfers, their files in the restored wallet directory
+#guard onRest.1.listTransfers restoredA.2 (.id inf) ==
+  (settledA.listTransfers worldA2 (.id inf)).map (·.map fun v =>
+    { v with consignmentPath := v.consignmentPath.map (·.replace "/data/" "/restored/")
+             psbtPath := v.psbtPath.map (·.replace "/data/" "/restored/") })
 #guard ((onRest.1.inflateEnd restoredA.2 onRest.2.1 begunA.2.txid).map (·.2.2.txid))
   == .error (.unknownTransfer (toString begunA.2.txid))
 -- the restored wallet issues again, and an operation makes a backup required

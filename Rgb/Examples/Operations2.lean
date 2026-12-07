@@ -85,7 +85,7 @@ def burnIdx : Nat := batchOf burned.1 burned.2.2.txid
 #guard ((burned.1.db.assetTransfersOf burnIdx).map fun a =>
     (a.userDriven, (burned.1.db.coloringsOf a.idx).map fun c => (c.type, c.assignment)))
   == [(true, [(.input, .fungible 30), (.input, .fungible 100), (.change, .fungible 90)])]
-#guard ((burned.1.listTransfers (.id inf)).map fun l =>
+#guard ((burned.1.listTransfers burned.2.1 (.id inf)).map fun l =>
     (l.filter (·.kind == .burn)).map (·.assignments)) == .ok [[.fungible 90]]
 /-- The consignments wallet `w` keeps with the operation of transaction `t`. -/
 def keptOf (w : Wallet) (t : Txid) : List (String × Consignment) :=
@@ -246,9 +246,9 @@ def afterEnd (r : Result (Wallet × World × OperationResult)) : List Wallet :=
 -- the issuance, the inflation, the burn and the link are listed with their kinds
 #guard (linked.1.transferStatuses inf).map (·.2.2) == [.issuance, .inflation, .burn, .link]
 -- each with what it asked for; the inflation pays an output of the wallet, as a recipient
-#guard ((linked.1.listTransfers (.id inf)).map fun l => l.map (·.requestedAssignment))
+#guard ((linked.1.listTransfers linked.2.1 (.id inf)).map fun l => l.map (·.requestedAssignment))
   == .ok [none, some (.fungible 30), some (.fungible 40), some .linkRight]
-#guard ((a2.listTransfers (.id inf)).map fun l => l.map (·.receiveUtxo))
+#guard ((a2.listTransfers w1 (.id inf)).map fun l => l.map (·.receiveUtxo))
   == .ok [none, some ⟨inflated.2.2.txid, 1⟩]
 
 end Rgb.Examples.IfaOperations

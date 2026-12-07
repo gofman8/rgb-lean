@@ -84,19 +84,20 @@ def bobDone : Wallet := (bobSafe.refresh wC4 bobO).toOption.get!.1
 #guard (bobDone.listAssets).nia.map (·.map (·.balance)) == some [⟨100, 100, 100⟩]
 #guard (bobDone.listAssets).uda == some [] && (bobDone.listAssets [.nia]).uda == none
 -- Carol's transfers of the asset: received 300 (settled), sent 100 (waiting confirmations)
-#guard ((carolSettled.listTransfers (.id usdt)).map fun l => l.map (·.kind)) == .ok [.receiveBlind]
-#guard ((toBobEnd.1.listTransfers (.id usdt)).map fun l => l.map (fun t => (t.kind, t.status)))
+#guard ((carolSettled.listTransfers wC2 (.id usdt)).map fun l => l.map (·.kind))
+  == .ok [.receiveBlind]
+#guard ((toBobEnd.1.listTransfers wC3 (.id usdt)).map fun l => l.map (fun t => (t.kind, t.status)))
   == .ok [(.receiveBlind, .settled), (.send, .waitingConfirmations)]
-#guard (bob1.listTransfers (.id "rgb:none")) matches .error (.assetNotFound _)
+#guard (bob1.listTransfers world2 (.id "rgb:none")) matches .error (.assetNotFound _)
 -- by transaction: only its transfers; an unknown TXID gives none, an unknown batch is refused
-#guard ((toBobEnd.1.listTransfers (.id usdt) (.txid (toString toBob.2.txid))).map fun l =>
+#guard ((toBobEnd.1.listTransfers wC3 (.id usdt) (.txid (toString toBob.2.txid))).map fun l =>
   l.map (·.kind)) == .ok [.send]
-#guard (toBobEnd.1.listTransfers .anyOrNone (.txid "00000000")).map (·.length) == .ok 0
-#guard (toBobEnd.1.listTransfers .anyOrNone (.batchTransfer 999)).map (·.length)
+#guard (toBobEnd.1.listTransfers wC3 .anyOrNone (.txid "00000000")).map (·.length) == .ok 0
+#guard (toBobEnd.1.listTransfers wC3 .anyOrNone (.batchTransfer 999)).map (·.length)
   == .error (.batchTransferNotFound 999)
 -- a receive of any asset is listed under no asset until a consignment names the asset
-#guard ((bobRecv.1.listTransfers .none).map fun l => l.map (·.kind)) == .ok [.receiveBlind]
-#guard (toBobEnd.1.listTransfers .none).map (·.length) == .ok 0
+#guard ((bobRecv.1.listTransfers wC2 .none).map fun l => l.map (·.kind)) == .ok [.receiveBlind]
+#guard (toBobEnd.1.listTransfers wC3 .none).map (·.length) == .ok 0
 
 /-! ## The consistency check -/
 

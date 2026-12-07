@@ -323,6 +323,13 @@ inductive TransferScope where
   | batchTransfer (idx : Nat)
   deriving DecidableEq, Repr, Inhabited
 
+/-- The scope keeps the transfers of the batch with this index and TXID text. -/
+def TransferScope.admits (s : TransferScope) (idx : Nat) (txid : Option String) : Bool :=
+  match s with
+  | .all => true
+  | .txid t => txid == some t
+  | .batchTransfer i => idx == i
+
 /-- What a transfer is, as `list_transfers` shows it (`TransferKind`). -/
 inductive TransferKind where
   | issuance
@@ -334,6 +341,11 @@ inductive TransferKind where
   | link
   | mint
   deriving DecidableEq, Repr, Inhabited
+
+/-- Issuances and receives: the kinds of an incoming batch. -/
+def TransferKind.isIncoming : TransferKind → Bool
+  | .issuance | .receiveBlind | .receiveWitness => true
+  | _ => false
 
 /-- `list_transactions` classification. -/
 inductive TransactionType where

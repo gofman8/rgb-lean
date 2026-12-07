@@ -189,6 +189,14 @@ structure TransportEndpoint where
   transportType : TransportType := .jsonRpc
   deriving DecidableEq, Repr, Inhabited
 
+/-- A recipient proxy of a transfer as `list_transfers` shows it (`TransferTransportEndpoint`). -/
+structure TransferTransportEndpoint where
+  endpoint : String
+  transportType : TransportType := .jsonRpc
+  /-- The consignment went through it. -/
+  used : Bool
+  deriving DecidableEq, Repr, Inhabited
+
 /-- A transfer as `list_transfers` shows it (`Transfer`). -/
 structure TransferView where
   idx : Nat
@@ -206,6 +214,15 @@ structure TransferView where
   expirationTimestamp : Option Nat
   /-- The receive amount policy of a receive; none for other transfers. -/
   receiveAmountPolicy : Option ReceiveAmountPolicy := none
+  /-- The recipient proxies, in row order. -/
+  transportEndpoints : List TransferTransportEndpoint := []
+  /-- HTTP URL of the sender proxy, where the ACK goes. -/
+  senderTransportEndpoint : Option String := none
+  invoiceString : Option String := none
+  /-- The consignment file, when it is on disk. -/
+  consignmentPath : Option String := none
+  /-- The unsigned PSBT file of an outgoing transfer, when it is on disk. -/
+  psbtPath : Option String := none
   deriving DecidableEq, Repr, Inhabited
 
 /-- A wallet UTXO (`Utxo`). -/

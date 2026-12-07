@@ -183,7 +183,7 @@ def receiveStep (w : Wallet) (witness : Bool) (assetId : Option String)
     some <$> w.reserveOnProxies urls (ProxyCrypto.invoiceId recipientId pk) expiration pk quota
   let invoiceDeadline := if quota > 1 then deadline.map (· + proxyClockSkewMarginSecs) else none
   let receiveDir := if quota > 1 || address.isSome then
-      some s!"{recipientId.replace ":" "_"}_{(pk.take 16).toString}"
+      some s!"{normalizeRecipientId recipientId}_{(pk.take 16).toString}"
     else none
   let (bi, db) := w.db.fresh
   let (ati, db) := db.fresh
@@ -203,7 +203,7 @@ def receiveStep (w : Wallet) (witness : Bool) (assetId : Option String)
     ({ idx := ii, quota, assetId, deadline := d } : DbInvoice)
   -- the earlier receives keep their data in the directory named after the recipient id
   let share (t : DbTransfer) : DbTransfer :=
-    if toShare.contains t.idx then { t with receiveDir := some (recipientId.replace ":" "_") }
+    if toShare.contains t.idx then { t with receiveDir := some (normalizeRecipientId recipientId) }
     else t
   let db := { db with
     batchTransfers := db.batchTransfers ++ [batch]

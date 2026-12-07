@@ -73,7 +73,7 @@ def donatedRight : Result (Wallet × List (Nat × RefreshedTransfer)) :=
   ifaPaid (.fungible 20) (.inflationRight 20) true
 #guard handover donatedRight == .ok [some .waitingConfirmations]
 -- the transfer shows what was requested and what was received
-#guard (donatedRight.bind fun x => x.1.listTransfers .anyOrNone).map
+#guard (donatedRight.bind fun x => x.1.listTransfers default .anyOrNone).map
     (·.map fun t => (t.requestedAssignment, t.assignments))
   == .ok [(some (.fungible 20), [.inflationRight 20])]
 
@@ -87,12 +87,12 @@ def ask66 (w : Wallet) (world : World) (p : ReceiveAmountPolicy) (witness : Bool
 /-- A proxy recipient paying `n` to a receive, with a witness output when `witness`. -/
 def pay (d : ReceiveData) (n : UInt64) (witness : Bool) : Recipient :=
   { toProxy d n with witnessData := if witness then some ⟨1000, none⟩ else none }
-/-- The status and policy of each of a wallet's transfers. -/
+/-- The status and policy of each of a wallet's transfers (rows only: no files needed). -/
 def policiesOf (w : Wallet) : Result (List (TransferStatus × Option ReceiveAmountPolicy)) :=
-  (w.listTransfers .anyOrNone).map (·.map fun t => (t.status, t.receiveAmountPolicy))
-/-- The status and assignments of each of a wallet's transfers. -/
+  (w.listTransfers default .anyOrNone).map (·.map fun t => (t.status, t.receiveAmountPolicy))
+/-- The status and assignments of each of a wallet's transfers (rows only: no files needed). -/
 def creditsOf (w : Wallet) : Result (List (TransferStatus × List Assignment)) :=
-  (w.listTransfers .anyOrNone).map (·.map fun t => (t.status, t.assignments))
+  (w.listTransfers default .anyOrNone).map (·.map fun t => (t.status, t.assignments))
 
 def exactUnder : Wallet × World × ReceiveData := ask66 bob1 wp .exact false
 def exactOver : Wallet × World × ReceiveData := ask66 exactUnder.1 exactUnder.2.1 .exact true
