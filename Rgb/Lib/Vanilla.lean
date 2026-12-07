@@ -1,4 +1,5 @@
 import Rgb.Lib.Sync
+import Rgb.Lib.Signing
 
 /-!
 # Bitcoin-only operations

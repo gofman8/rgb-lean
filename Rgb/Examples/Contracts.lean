@@ -208,7 +208,8 @@ def wEst : World :=
 #guard (bob1.importContract { exportedTo.1 with now := world2.now + 9 } exportPath).map
   (·.1.db.backupInfo.lastOperationTimestamp) == .ok (world2.now + 9)
 -- BDK finalizes a PSBT when every input is final, so one with no input
-#guard Wallet.finalizePsbt (mkTx [] []) == .ok (mkTx [] [])
+#guard alice5.finalizePsbt (.ok { tx := mkTx [] [], inputs := [] }) ==
+  .ok { tx := mkTx [] [], inputs := [] }
 
 /-! ## An IFA asset imported or received -/
 

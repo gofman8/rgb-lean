@@ -87,6 +87,8 @@ structure Tx where
   inputs : List TxIn
   outputs : List TxOut
   lockTime : UInt32 := 0
+  /-- Each input's final witness, `[]` when no input has one; the txid does not cover it. -/
+  witness : List (Option TxSig) := []
   deriving DecidableEq, Hashable, Inhabited, Repr
 
 instance : Encode Tx :=
@@ -114,6 +116,28 @@ def vsize (tx : Tx) : Nat := vsizeOf tx.inputs.length tx.outputs.length
 
 /-- Two transactions conflict when they spend a common outpoint. -/
 def conflicts (a b : Tx) : Bool := a.inputs.any fun i => b.spends i.prevout
+
+/-- The transaction without witnesses. -/
+def unsigned (tx : Tx) : Tx := { tx with witness := [] }
+
+/-- The transaction with the witnesses `ws`, one per input; none at all serializes as no
+witness (BIP 144). -/
+def withWitness (tx : Tx) (ws : List (Option TxSig)) : Tx :=
+  if ws.all (·.isNone) then tx.unsigned else { tx with witness := ws }
+
+/-- Inputs, each with a witness (`donation_signed_tx`). -/
+def fullySigned (tx : Tx) : Bool :=
+  !tx.inputs.isEmpty && tx.witness.length == tx.inputs.length && tx.witness.all (·.isSome)
+
+/-- Input `k` may spend an output with script `s`: signed by the key of `s` over this
+transaction; an `OP_RETURN` output is never spendable. -/
+def witnessSatisfies (tx : Tx) (k : Nat) (s : Script) : Bool :=
+  !s.isOpReturn && (tx.witness[k]?).join == some ⟨s, tx.txid⟩
+
+/-- `MergeReveal for Tx`: per input the copy with a witness, the stored one `a` on a tie. -/
+def mergeReveal (a b : Tx) : Tx :=
+  a.withWitness ((List.range a.inputs.length).map fun k =>
+    (a.witness[k]?).join <|> (b.witness[k]?).join)
 
 end Tx
 

@@ -8,8 +8,7 @@ with the wallet's network, refused when already known), `export_contract` writes
 genesis-only consignment of a known asset to a file in a directory, and
 `provide_out_of_band_consignment` takes a transfer consignment file. `get_fee_estimation` reads the
 session's indexer's estimate for a target in blocks, in sat/vB, as an exact rational where rgb-lib
-computes an `f64`. In the model a PSBT is its unsigned transaction, which signing
-and finalizing return.
+computes an `f64`.
 -/
 
 namespace Rgb.Lib
@@ -165,13 +164,6 @@ def getFeeEstimation (w : Wallet) (world : World) (o : Online) (blocks : Nat) : 
   w.checkOnline o
   if blocks < minBlockEstimation || blocks > maxBlockEstimation then throw .invalidEstimationBlocks
   feeEstimation ((← w.indexerView world).feeEstimates blocks) blocks
-
-/-- Sign a PSBT (`sign_psbt`); a watch-only wallet returns it unsigned. -/
-def signPsbt (_w : Wallet) (tx : Tx) : Result Tx := .ok tx
-
-/-- Finalize a PSBT (`finalize_psbt`). BDK refuses an input it cannot satisfy (one without its
-signatures); transactions carry no witnesses in the model, so that refusal is not modelled. -/
-def finalizePsbt (tx : Tx) : Result Tx := .ok tx
 
 end Wallet
 

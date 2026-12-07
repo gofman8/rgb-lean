@@ -399,4 +399,13 @@ theorem listTransfers_scope (w : Wallet) (world : World) (f : AssetFilter) (s : 
       simp [hb i rfl, pure, Except.pure, Except.map, hall, htrue, filter_view]
     | _ => simp [pure, Except.pure, Except.map, hall, htrue, filter_view]
 
+/-- A witness never changes a transaction's id. -/
+theorem Tx.txid_withWitness (tx : Tx) (ws : List (Option TxSig)) :
+    (tx.withWitness ws).txid = tx.txid := by
+  unfold Tx.withWitness; split <;> rfl
+
+/-- Finalizing a PSBT without inputs succeeds. -/
+theorem Wallet.finalizeInputs_noInputs (w : Wallet) (tx : Tx) :
+    (w.finalizeInputs { tx, inputs := [] }).2 = true := rfl
+
 end Rgb.Lib

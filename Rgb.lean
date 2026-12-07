@@ -53,6 +53,7 @@ import Rgb.Lib.Db
 import Rgb.Lib.Indexer
 import Rgb.Lib.Bdk
 import Rgb.Lib.Wallet
+import Rgb.Lib.Signing
 import Rgb.Lib.Sync
 import Rgb.Lib.Assets
 import Rgb.Lib.Vanilla
@@ -108,3 +109,4 @@ import Rgb.Examples.Media
 import Rgb.Examples.RejectListWallet
 import Rgb.Examples.ReceiveChecks
 import Rgb.Examples.Indexer
+import Rgb.Examples.Signing

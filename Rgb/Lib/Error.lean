@@ -216,6 +216,10 @@ abbrev Result (α : Type) := Except Error α
 /-- `invalidPsbt` text of a string that is not base64 (`PsbtParseError`). -/
 def psbtParseError : String := "error in PSBT base64 encoding"
 
+/-- `invalidPsbt` text of bytes that are not a PSBT, or of an unsigned transaction carrying
+witnesses or input maps not matching its inputs (`PsbtParseError`). -/
+def psbtDataError : String := "error in internal PSBT data structure"
+
 /-- `database` text of a reservation repeating an outpoint (the `reserved_txo` unique index). -/
 def reservedTxoTaken : String :=
   "Execution Error: error returned from database: (code: 2067) UNIQUE constraint failed: " ++
