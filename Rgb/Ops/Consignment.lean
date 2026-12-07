@@ -155,6 +155,97 @@ def intoContract (c : Consignment) : Consignment := { c with transfer := false, 
 
 end Consignment
 
+/-! ## Structural bounds
+
+The bounds RGB's types declare, which decoding applies: a consignment built in memory or read
+from JSON is `UncheckedConsignment` until `intoChecked` applies them again. -/
+
+/-- A declared bound a consignment's value breaks, named by the model where rgb-ops reports the
+decoder's error at that point. -/
+inductive BoundViolation where
+  /-- An issuer identity not of 1 to 4 096 printable ASCII characters. -/
+  | identity (op : OpId)
+  | metadataTypes (op : OpId) (n : Nat)
+  | globalTypes (op : OpId) (n : Nat)
+  /-- A global type with no value or more than 65 535. -/
+  | globalValues (op : OpId) (ty : GlobalStateType) (n : Nat)
+  | inputs (op : OpId) (n : Nat)
+  | assignmentTypes (op : OpId) (n : Nat)
+  | assignments (op : OpId) (ty : AssignmentType) (n : Nat)
+  | bundles (n : Nat)
+  /-- Height 0 or above `u32`, position above `u32`, or more than 32 hashes. -/
+  | spvProof (witness : Txid)
+  /-- Position above `u32`, cofactor above `u16`, or more than 31 hashes. -/
+  | mpcProof (witness : Txid)
+  | inputMap (b : BundleId) (n : Nat)
+  | knownTransitions (b : BundleId) (n : Nat)
+  deriving DecidableEq, Repr
+
+/-- Why `intoChecked` refuses a consignment (`ConsignmentConstraintError`). -/
+inductive ConsignmentConstraintError where
+  /-- Never arises in the model: encoding to memory does not fail. -/
+  | serialize
+  | deserialize (v : BoundViolation)
+  /-- Never arises in the model: its types hold no bit-packed integer. -/
+  | typeInvariant
+  deriving DecidableEq, Repr
+
+private def inBounds (n lo hi : Nat) : Bool := lo ≤ n && n ≤ hi
+
+/-- An operation's metadata, globals, inputs (none for genesis) and assignments, in decoding
+order. -/
+def checkOpBounds (id : OpId) (metadata : Metadata) (globals : GlobalState) (inputs : Option Nat)
+    (assigns : List (AssignmentType × Nat)) : Except BoundViolation Unit := do
+  if metadata.size > Bound.u8 then throw (.metadataTypes id metadata.size)
+  if globals.size > Bound.u8 then throw (.globalTypes id globals.size)
+  for (ty, vs) in globals.toList do
+    if !inBounds vs.length 1 Bound.u16 then throw (.globalValues id ty vs.length)
+  if let some n := inputs then
+    if !inBounds n 1 Bound.u16 then throw (.inputs id n)
+  if assigns.length > Bound.u16 then throw (.assignmentTypes id assigns.length)
+  for (ty, n) in assigns do
+    if !inBounds n 1 Bound.u16 then throw (.assignments id ty n)
+
+def Genesis.checkBounds (g : Genesis) : Except BoundViolation Unit := do
+  if !g.issuer.valid then throw (.identity g.id)
+  checkOpBounds g.id g.metadata g.globals none (g.assignments.toList.map fun (ty, a) => (ty, a.len))
+
+def Transition.checkBounds (t : Transition) : Except BoundViolation Unit :=
+  checkOpBounds t.id t.metadata t.globals (some t.inputs.size)
+    (t.assignments.toList.map fun (ty, a) => (ty, a.len))
+
+/-- A witness bundle's SPV proof, anchor and bundle, in decoding order. -/
+def WitnessBundle.checkBounds (w : WitnessBundle) : Except BoundViolation Unit := do
+  if let some p := w.spvProof then
+    if !(inBounds p.blockHeight 1 Bound.u32 && p.pos ≤ Bound.u32 && p.merkle.length ≤ 32) then
+      throw (.spvProof w.witnessId)
+  let m := w.anchor.mpcProof
+  if !(m.pos ≤ Bound.u32 && m.cofactor ≤ Bound.u16 && m.path.length ≤ Mpc.maxDepth) then
+    throw (.mpcProof w.witnessId)
+  let b := w.bundle
+  if !inBounds b.inputMap.size 1 Bound.u16 then throw (.inputMap b.bundleId b.inputMap.size)
+  if !inBounds b.knownTransitions.length 1 Bound.u16 then
+    throw (.knownTransitions b.bundleId b.knownTransitions.length)
+  for kt in b.knownTransitions do kt.transition.checkBounds
+
+/-- Every declared bound, the first broken one in decoding order. -/
+def Consignment.checkBounds (c : Consignment) : Except BoundViolation Unit := do
+  c.genesis.checkBounds
+  if c.bundles.length > Bound.u32 then throw (.bundles c.bundles.length)
+  for w in c.bundles do w.checkBounds
+
+/-- A consignment whose bounds were not applied (`UncheckedConsignment`). -/
+structure UncheckedConsignment where
+  consignment : Consignment
+  deriving DecidableEq, Repr, Inhabited
+
+/-- Apply the bounds again (`into_checked`, a strict encoding round trip). -/
+def UncheckedConsignment.intoChecked (u : UncheckedConsignment) :
+    Except ConsignmentConstraintError Consignment :=
+  match u.consignment.checkBounds with
+  | .ok () => .ok u.consignment
+  | .error v => .error (.deserialize v)
+
 /-! ## Validation of consignments -/
 
 /-- Phase 1 with the container checks (`validate_deterministic`): a consignment

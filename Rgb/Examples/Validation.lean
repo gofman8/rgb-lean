@@ -336,6 +336,53 @@ def res1 : WitnessResolution :=
       ({ p with pending := pv } : PendingConsignment).finalize)
   == (transferOf [wb1]).validate true niaRules (mined.resolver .bitcoinRegtest) cfg
 
+/-! ## Structural bounds -/
+
+def unchecked (c : Consignment) : Except ConsignmentConstraintError Consignment :=
+  (UncheckedConsignment.mk c).intoChecked
+def refusedBy (c : Consignment) (v : BoundViolation) : Bool :=
+  unchecked c == .error (.deserialize v)
+-- a consignment within every bound passes unchanged
+#guard unchecked (transferOf [wb1]) == .ok (transferOf [wb1])
+-- a transition without inputs validates, and the constraint check refuses it, so the
+-- consignment where it makes `cyclicGraph` is refused too
+def linkTransfer (bundles : List WitnessBundle) : Consignment :=
+  { transfer := true, genesis := linkGenesis, bundles }
+#guard refusedBy (linkTransfer [noInputsWb]) (.inputs noInputs.id 0)
+#guard refusedBy (linkTransfer [noInputsWb, linkMoveWb, noInputsWb, linkMoveWb])
+  (.inputs noInputs.id 0)
+-- genesis: at most 255 global types, each with a value; no empty assignment type
+def withGlobals (n : Nat) : Genesis :=
+  { genesis with
+    globals := OrdMap.ofList ((List.range n).map fun i => (⟨i.toUInt16⟩, [⟨.amount 1⟩])) }
+#guard refusedBy (contractOf (withGlobals 256)) (.globalTypes (withGlobals 256).id 256)
+#guard unchecked (contractOf (withGlobals 255)) matches .ok _
+def emptyTerms : Genesis := { genesis with globals := genesis.globals.insert gsTerms [] }
+#guard refusedBy (contractOf emptyTerms) (.globalValues emptyTerms.id gsTerms 0)
+def emptyAssign : Genesis :=
+  { genesis with assignments := genesis.assignments.insert osInflation (.fungible []) }
+#guard refusedBy (contractOf emptyAssign) (.assignments emptyAssign.id osInflation 0)
+-- an identity of 1 to 4 096 printable ASCII characters
+def issuedBy (s : String) : Genesis := { genesis with issuer := ⟨s⟩ }
+#guard ["", "ssi:\x07", String.ofList (List.replicate 4097 'a')].all fun i =>
+  refusedBy (contractOf (issuedBy i)) (.identity (issuedBy i).id)
+#guard unchecked (contractOf (issuedBy (String.ofList (List.replicate 4096 'a')))) matches .ok _
+-- a bundle with no known transition; MPC and SPV proofs out of their bounds
+#guard refusedBy (transferOf [{ wb1 with bundle.knownTransitions := [] }])
+  (.knownTransitions wb1.bundle.bundleId 0)
+#guard [{ wb1 with anchor.mpcProof.path := List.replicate 32 default },
+    { wb1 with anchor.mpcProof.cofactor := 65536 }].all fun w =>
+  refusedBy (transferOf [w]) (.mpcProof wb1.tx.txid)
+#guard [some ⟨0, 0, []⟩, some ⟨1, 0, List.replicate 33 default⟩].all fun p =>
+  refusedBy (transferOf [{ wb1 with spvProof := p }]) (.spvProof wb1.tx.txid)
+-- the first bound broken in decoding order: genesis, then the SPV proof before the anchor
+#guard refusedBy
+  (transferOf [{ wb1 with spvProof := some ⟨0, 0, []⟩, anchor.mpcProof.cofactor := 65536 }])
+  (.spvProof wb1.tx.txid)
+#guard refusedBy
+  { transferOf [{ wb1 with bundle.knownTransitions := [] }] with genesis := issuedBy "" }
+  (.identity (issuedBy "").id)
+
 /-! ## Strict values -/
 
 def png : MediaType := ⟨"image", some "png", none⟩

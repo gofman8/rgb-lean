@@ -92,6 +92,8 @@ inductive StockError where
   | witnessMerge (e : SealWitnessMergeError)
   /-- An anchor's MPC proof puts its contract elsewhere (`DataError`). -/
   | invalidMpcProof (e : Mpc.InvalidProof)
+  /-- More bundles than a consignment holds (`ConsignError::TooManyBundles`). -/
+  | tooManyBundles
   deriving DecidableEq, Repr
 
 /-- Where a composition retrieves the SPV proofs the stash lacks (`ResolveSpvProof`). -/
@@ -726,6 +728,7 @@ def consign (s : Stock) (cid : ContractId) (outputs : List Outpoint) (secrets : 
   let acc ← s.composeAll cid {} (opids ++ fromOutputs ++ fromSecrets).eraseDups [] witness
   if (s.rules? g.schemaId).isNone then throw (.schemaNotImported g.schemaId)
   let bundles ← s.orderBundles acc.bundles
+  if bundles.length > Bound.u32 then throw .tooManyBundles
   let c : Consignment := { transfer, genesis := g, bundles := if transfer then bundles else [] }
   return attachSpvProofs c acc.pendingSpv spv
 
@@ -790,6 +793,7 @@ def transferFromFascia (s : Stock) (cid : ContractId) (outputs : List Outpoint)
   let some g := s.genesis? cid | throw (.inconsistency (.contractAbsent cid))
   if (s.rules? g.schemaId).isNone then throw (.schemaNotImported g.schemaId)
   let bundles ← s.orderBundles acc.bundles
+  if bundles.length > Bound.u32 then throw .tooManyBundles
   return attachSpvProofs { transfer := true, genesis := g, bundles } acc.pendingSpv spv
 
 /-- `transferFromFascia` with the DAG of its operations (`transfer_from_fascia_with_dag`). -/

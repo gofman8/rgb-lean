@@ -70,7 +70,7 @@ sealed with (`Lib.ProxyCrypto`, `Lib.Backup`); secrecy is assumed, not modelled.
 | Builders | `Ops.Builder` | contract and transition builders: state named by its schema field, the strict-types check of global and metadata values, the state kind of each owned type, full inputs, values and types refused, assignments sorted by seal, the genesis validated on issue, the panics of a name or type the schema lacks |
 | Validation | `Consensus.Validation`, `Consensus.Resolver` | both validation phases with every failure and warning (those that never arise are marked); phase 1 bundle by bundle (`Validator` start, next bundle, finish) and phase 2 witness by witness (tasks, a resolver checked once, resolutions recorded as safe or unsafe); witness resolvers |
 | Standard types | `Stl.Types`, `Stl.Value` | ticker, name, details, precision, terms, token data, EVM and bridge types, with their bounds, strict-encoded sizes and the errors of building them from text; what the strict-types check of consensus accepts and what rgb-lib's StrictDecode reads (ASCII control characters too) |
-| Containers and stash | `Ops.State`, `Ops.Consignment`, `Ops.Psbt`, `Ops.Witness`, `Ops.Stock`, `Ops.ContractData` | consignments, pending consignments, fascia; RGB data in a PSBT (transitions, consumer maps, close method, batches; per output MPC entropy, messages and minimum depth, opret and tapret hosts; bytes another tool wrote) and its opret or tapret commit, with what a failed commit leaves; terminal derivations; the stash: import, acceptance with merge-revealed copies, composition with retrieved SPV proofs, under a named witness and with the DAG of its operations, visibility, reorg (in)validation, the unsafe history of an outpoint, single SPV proofs, the schemata listing; contract data (`ContractData`): a snapshot of a contract's visible state, globals and allocations by schema name, type and filter, and its history from a wallet's point of view |
+| Containers and stash | `Ops.State`, `Ops.Consignment`, `Ops.Psbt`, `Ops.Witness`, `Ops.Stock`, `Ops.ContractData` | consignments, pending consignments, the constraint check of unchecked ones (`intoChecked`), fascia; RGB data in a PSBT (transitions, consumer maps, close method, batches; per output MPC entropy, messages and minimum depth, opret and tapret hosts; bytes another tool wrote) and its opret or tapret commit, with what a failed commit leaves; terminal derivations; the stash: import, acceptance with merge-revealed copies, composition with retrieved SPV proofs, under a named witness and with the DAG of its operations, visibility, reorg (in)validation, the unsafe history of an outpoint, single SPV proofs, the schemata listing; contract data (`ContractData`): a snapshot of a contract's visible state, globals and allocations by schema name, type and filter, and its history from a wallet's point of view |
 | Invoices | `Invoice.Amount`, `Invoice.Invoice`, `Lib.InvoiceCodec` | amounts in fast32 text, coin amounts, allocations; the `rgb:` invoice URI with its parser (every error, in the library's order), printer and builder; rgb-lib's invoice layer: invoice data, the assignment each schema accepts, recipient ids, transport endpoints; the wallets' codec, the invoice a receive builds, the recipient a payer makes from an invoice |
 | Wallet | `Lib.*` | rgb-lib: constants, enums, all 170 errors, objects, database, wallet state, balances, UTXO slots, vanilla operations (create UTXOs, send bitcoin, drain: begin, end, all in one) with BDK's coin selection and the inputs they reserve, the wallet's bitcoin transactions (`list_transactions`), issuance of the five schemas, receive (its invoice built as rgb-lib builds it; the type and amount a receiver accepts, by its receive amount policy), send, refresh, out-of-band exchange, fail and delete, inflate, burn, link (begin, end, all in one), BFA mints (begin, end, received mints waiting for their bridge locks), reject lists (checked by a receive, and by every operation on the inputs it spends, selected again without the rejected ones), the transfer status machine as a table; keys and mnemonics, backups and restore, multisig wallets coordinated through a hub (`Lib.Keys`, `Lib.Backup`, `Lib.Multisig`); the wallet lifecycle in the directories of a file system: the lock an open wallet holds, `new` on an existing directory, `load` and the manifest, closing, backups of a wallet restored and opened (`Lib.Lifecycle`) |
 | Proxies | `Lib.ProxyCrypto`, `Lib.Proxy`, `Lib.ProxyClient` | proxy protocol 1.0, a proxy server, the wallet through proxies |
@@ -80,16 +80,19 @@ sealed with (`Lib.ProxyCrypto`, `Lib.Backup`); secrecy is assumed, not modelled.
 ## Bounds at a glance
 
 The size-class maxima live in `Bound` (`Core.Collections`); this table points to
-the modules that state each bound. Those marked *stated* are bounds of RGB's types
-that the model does not check (see Model simplifications).
+the modules that state each bound. Those marked *checked on ingestion* are bounds of RGB's
+types that validation does not check and `UncheckedConsignment.intoChecked`
+(`Ops.Consignment`) does (see Model simplifications).
 
 | Bound | Value | Where |
 |---|---|---|
-| inputs of a transition, assignments of a type, bundle input map, known transitions | 1 to 65 535 | `Consensus.Operation`, `Consensus.Bundle` (stated); the builders refuse more (`Ops.Builder`) |
-| global state types / metadata types of an operation | at most 255 | `Consensus.Operation` (stated); the builders refuse more (`Ops.Builder`) |
-| values of a global type in one operation | 1 to 65 535 (stated); the schema's occurrences and maximum may allow fewer | `Consensus.Operation`, `Consensus.Validation` |
+| inputs of a transition, assignments of a type, bundle input map, known transitions | 1 to 65 535 | `Consensus.Operation`, `Consensus.Bundle` (checked on ingestion); the builders refuse more (`Ops.Builder`) |
+| global state types / metadata types of an operation | at most 255 | `Consensus.Operation` (checked on ingestion); the builders refuse more (`Ops.Builder`) |
+| values of a global type in one operation | 1 to 65 535 (checked on ingestion); the schema's occurrences and maximum may allow fewer | `Consensus.Operation`, `Consensus.Validation` |
 | a structured value, a metadata value | at most 65 535 bytes, strict-encoded | `Consensus.Operation`, `Stl.Value`, `Ops.Builder` |
-| issuer identity | 1 to 4 096 printable ASCII chars | `Consensus.Operation` (stated) |
+| issuer identity | 1 to 4 096 printable ASCII chars | `Consensus.Operation` (checked on ingestion) |
+| MPC proof of an anchor / SPV proof of a witness | path at most 31 hashes, `u16` cofactor, `u32` position / path at most 32 hashes, height 1 to `u32`, `u32` position | `Ops.Consignment` (checked on ingestion) |
+| bundles of a consignment | at most `u32` | `Ops.Consignment` (checked on ingestion), `Ops.Stock` (composition) |
 | fungible amounts | `u64`, every output at least 1 | `Consensus.Vm` |
 | jumps, calls and `exec`s of a validation routine / open calls | at most 65 535 / at most 65 535 | `Consensus.Alu` |
 | a string register / integer and byte registers | at most 65 535 bytes / 32 per width | `Consensus.Alu` |
@@ -125,7 +128,8 @@ that the model does not check (see Model simplifications).
 - `Validation`: an NIA contract and transfer; refusals by its script, schema, contract,
   operation id, inputs, seals and commitments (the seals before the output rule),
   consignment type, chain network and resolver; a witness-output seal closed by a later witness; a transition without
-  inputs given twice; unknown claims; safe height and SPV proofs; phase 1 bundle by bundle and
+  inputs given twice, which the constraint check of unchecked consignments refuses, with the
+  other structural bounds; unknown claims; safe height and SPV proofs; phase 1 bundle by bundle and
   witnesses resolved one by one (safe, unsafe, archived, unknown, another txid); a pending
   consignment finalized; strict values the strict-types check refuses or StrictDecode reads.
 - `Schemas`: IFA inflation, burn and link; UDA fractions; BFA mints and their
@@ -304,12 +308,13 @@ that the model does not check (see Model simplifications).
   from the last broadcast, where BDK orders them by when it saw them, and a block's from its
   last, where BDK leaves them in no set order; a funding transaction without inputs pays no
   fee.
-- The bounds marked stated in "Bounds at a glance" hold as RGB decodes or builds no
-  value outside them, and are not checked: a witness bundle with no transition
-  validates, and so does a transition without inputs, without which validation never
-  fails with `cyclicGraph`. Unchecked too: an MPC proof path of at most 31 hashes, a
-  `u16` cofactor and a `u32` position; an SPV proof path of at most 32 hashes, a block
-  height of at least 1 and a `u32` position.
+- The bounds marked checked on ingestion in "Bounds at a glance" hold as RGB decodes or
+  builds no value outside them; validation does not check them, so a witness bundle with no
+  transition validates, and so does a transition without inputs, without which validation
+  never fails with `cyclicGraph`. `UncheckedConsignment.intoChecked` refuses both and names
+  the bound, where rgb-ops reports the decoder's error at that point; the wallet's receive
+  paths do not call it. Value blobs above 65 535 bytes are left to validation's strict-types
+  check.
 - The VM has no float registers or instructions. An entry or a jump into the middle of
   an instruction fails, where AluVM decodes from that byte. A routine that makes AluVM
   panic fails with its error code, where rgb-lib's process aborts. Library ids are
