@@ -189,6 +189,9 @@ structure Wallet where
   mintLocks : List (Nat × Evm.PendingMintLocks) := []
   /-- `accepts_received_mints`: this singlesig wallet does; a multisig wallet refuses mints. -/
   acceptsReceivedMints : Bool := true
+  /-- Proxy releases run once the changes of the operation are saved (`on_commit`): the proxy
+  URL, the transfer id, the recipient key and whether the transfer is deleted. -/
+  releases : List (String × String × ProxyCrypto.SecretKey × Bool) := []
   deriving Repr, Inhabited
 
 namespace Wallet

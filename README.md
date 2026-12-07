@@ -190,7 +190,8 @@ that the model does not check (see Model simplifications).
   payment; a copy of a received transfer refused on discovery; receives replaced
   before confirming: the outputs a sync drops or marks as not existing, a blinded
   UTXO gone refusing its payments, going online again, an output reported again,
-  the wallet's own transaction kept.
+  the wallet's own transaction kept; a refresh rolled back, whose proxy releases wait
+  for its changes to be saved, discovering its transfer again.
 - `RejectListWallet`: a burn, an inflation and a send leaving out rejected inputs
   and selecting again, or failing when the rest does not cover them; lists that
   cannot be read; a receiver refusing a transfer whose history the list rejects

@@ -313,13 +313,26 @@ def recordReceived (w : Wallet) (tr : DbTransfer) (d : ProxyReceiveData) (file :
     { t with consignmentHash := some d.consignmentHash, proxyTransferId := some d.transferId }
   return { w with db := db.saveSenderProxy tr.idx d.senderProxy }
 
+/-- `release_transfer_data_on_commit`: release a transfer on its proxy once the changes are saved,
+as a step rolled back may still need the proxy's data to handle the transfer again. -/
+def releaseOnCommit (w : Wallet) (url tid : String) (recipient : SecretKey) (delete : Bool) :
+    Wallet :=
+  { w with releases := w.releases ++ [(url, tid, recipient, delete)] }
+
 /-- `release_handled_transfer`: once a downloaded transfer is ACKed or refused, its recipient
-proxy may drop its data; a refused transfer to a reusable invoice is deleted, freeing its slot. -/
-def releaseHandled (tr : DbTransfer) (d : ProxyReceiveData) (recipient : SecretKey)
-    (st : Option TransferStatus) : Net Unit := do
-  let some s := st | return
-  let delete := tr.invoiceIdx.isSome && s == .failed
-  ProxyClient.releaseTransferData d.proxyUrl d.transferId recipient delete
+proxy may drop its data, once the changes are saved; a refused transfer to a reusable invoice is
+deleted, freeing its slot. -/
+def releaseHandled (w : Wallet) (tr : DbTransfer) (d : ProxyReceiveData) (recipient : SecretKey)
+    (st : Option TransferStatus) : Wallet :=
+  match st with
+  | none => w
+  | some s => w.releaseOnCommit d.proxyUrl d.transferId recipient (tr.invoiceIdx.isSome && s == .failed)
+
+/-- The commit of an operation's changes: the releases it queued run (`on_commit`). -/
+def runReleases (w : Wallet) : Net Wallet := do
+  for (url, tid, recipient, delete) in w.releases do
+    ProxyClient.releaseTransferData url tid recipient delete
+  return { w with releases := [] }
 
 /-- `refuse_consignment`: through a proxy a NACK is posted first, unless the consignment is a
 mint (an ACK already recorded, or no operation on the sender proxy, does not stop the refusal;
@@ -733,9 +746,8 @@ def saveReceivedConsignment (w : Wallet) (b : DbBatchTransfer) (tr : DbTransfer)
   match file with
   | some p => return .inl (← w.recordReceived tr d p, d, p)
   | none =>
-    let r ← w.refuseConsignment b tr (.proxy d)
-    releaseHandled tr d recipient r.2
-    return .inr r
+    let (w, st) ← w.refuseConsignment b tr (.proxy d)
+    return .inr (w.releaseHandled tr d recipient st, st)
 
 /-- `wait_consignment`: find the transfer to the invoice on the recipient proxies (one downloaded
 before, kept in the files a failed step leaves, is reused), download and save its consignment,
@@ -791,9 +803,8 @@ def waitConsignment (w : Wallet) (b : DbBatchTransfer) : Net (Wallet × Option T
       data := d
       file := p
     | .inr r => return r
-  let r ← w.processReceived b file (.proxy data)
-  releaseHandled tr data recipient r.2
-  return r
+  let (w', st) ← w.processReceived b file (.proxy data)
+  return (w'.releaseHandled tr data recipient st, st)
 
 /-- `wait_safe_height`: once the witnesses its validation flagged as unsafe history, other than
 the paying one, are mined at or below the safe height, ACK as after validation, through the proxy
@@ -1131,7 +1142,7 @@ def discoverInvoiceTransfers (w : Wallet) (assetId : Option String) : Net Wallet
       let some listed ← ProxyClient.listInvoiceTransfers e.endpoint iid recipient | continue
       for (tid, st) in listed do
         if failed.contains tid then
-          ProxyClient.releaseTransferData e.endpoint tid recipient true
+          w := w.releaseOnCommit e.endpoint tid recipient true
           continue
         if st != .pending || active ≥ inv.quota || known.contains tid then continue
         let .ok res ← ProxyClient.getConsignment e.endpoint tid | continue
@@ -1154,32 +1165,39 @@ def discoverInvoiceTransfers (w : Wallet) (assetId : Option String) : Net Wallet
           ProxyClient.releaseTransferData e.endpoint tid recipient true
   return w
 
-/-- Refresh every waiting transfer (`refresh`), of an asset if given, those the filter keeps:
-transfers to reusable invoices are discovered first; then each transfer independently. A failure
-is reported for its batch and leaves it unchanged, while what it did on the proxies, the chain and
-the wallet's files stays. -/
+/-- `refresh_impl`: transfers to reusable invoices are discovered first, then each waiting
+transfer, of an asset if given, that the filter keeps is refreshed independently. A failure is
+reported for its batch and leaves it unchanged, its queued releases dropped, while what it did on
+the proxies, the chain and the wallet's files stays. The releases queued stay for the commit. -/
+def refreshStep (w : Wallet) (assetId : Option String) (filter : List RefreshFilter) :
+    Net (Wallet × List (Nat × RefreshedTransfer)) := do
+  let discover := filter.isEmpty || filter.contains ⟨.waitingCounterparty, true⟩
+  let mut w ← if discover then w.discoverInvoiceTransfers assetId else pure w
+  let mut out : List (Nat × RefreshedTransfer) := []
+  let batches := w.db.batchTransfers.filter fun b =>
+    b.status.isWaiting &&
+      assetId.all fun id => (w.db.assetTransfersOf b.idx).any (·.assetId == some id)
+  for b in batches do
+    match ← Net.attempt (w.refreshTransfer b filter) with
+    | .ok (w', st) =>
+      w := w'
+      out := out ++ [(b.idx, ⟨st, none⟩)]
+    | .error e => out := out ++ [(b.idx, ⟨none, some (reprStr e)⟩)]
+  return (w, out)
+
+/-- Refresh every waiting transfer (`refresh`): `refreshStep`, then its changes are saved and the
+releases it queued run. -/
 def refresh (w : Wallet) (world : World) (o : Online) (assetId : Option String := none)
     (filter : List RefreshFilter := []) :
     Result (Wallet × World × List (Nat × RefreshedTransfer)) := do
   w.checkOnline o
   let now := world.now
   if let some id := assetId then discard (w.asset? id)
-  let discover := filter.isEmpty || filter.contains ⟨.waitingCounterparty, true⟩
-  let (r, world) := (if discover then w.discoverInvoiceTransfers assetId else pure w).exec world
-  let mut w ← r
-  let mut world := world
-  let mut out : List (Nat × RefreshedTransfer) := []
-  let batches := w.db.batchTransfers.filter fun b =>
-    b.status.isWaiting &&
-      assetId.all fun id => (w.db.assetTransfersOf b.idx).any (·.assetId == some id)
-  for b in batches do
-    let (r, world') := (w.refreshTransfer b filter).exec world
-    world := world'
-    match r with
-    | .ok (w', st) =>
-      w := w'
-      out := out ++ [(b.idx, ⟨st, none⟩)]
-    | .error e => out := out ++ [(b.idx, ⟨none, some (reprStr e)⟩)]
+  let step : Net (Wallet × List (Nat × RefreshedTransfer)) := do
+    let (w, out) ← w.refreshStep assetId filter
+    return (← w.runReleases, out)
+  let (r, world) := step.exec world
+  let (w, out) ← r
   let changed := out.any (·.2.updatedStatus.isSome)
   return (if changed then w.updateBackupInfo now else w, world, out)
 
@@ -1313,6 +1331,10 @@ def failTransfers (w : Wallet) (world : World) (o : Online) (batchIdx : Option N
   | .ok () =>
     match (w.failTransfersStep batchIdx noAssetOnly).exec world with
     | (.ok (w', changed, cannotFail), world') =>
+      -- saved: the releases queued by the transfers refreshed run
+      let (w', world') := match w'.runReleases.exec world' with
+        | (.ok w'', world'') => (w'', world'')
+        | (.error _, world'') => (w', world'')
       let w' := if changed then w'.updateBackupInfo world.now else w'
       (w', world', if cannotFail then .error .cannotFailBatchTransfer else .ok changed)
     | (.error e, world') => (w, world', .error e)

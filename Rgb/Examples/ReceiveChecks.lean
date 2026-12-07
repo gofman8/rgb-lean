@@ -9,9 +9,10 @@ any, with an amount the receive amount policy accepts. A donation is accepted wh
 as refusing it would not stop it. The checks apply out of band, through a proxy and to each
 transfer to a reusable invoice; a policy other than `whatever` needs a non-zero amount. A payment
 another transfer received is left out: a repeat payer's history carries its earlier payment, and
-a copy of a received transfer is refused when discovered. A sync drops the outputs of a
-transaction replaced before confirming, or marks those a receive refers to as not existing; a
-payment to a blinded UTXO gone that way is refused.
+a copy of a received transfer is refused when discovered; a refresh rolled back leaves its
+transfers on the proxies, as their releases wait for its changes to be saved. A sync drops the
+outputs of a transaction replaced before confirming, or marks those a receive refers to as not
+existing; a payment to a blinded UTXO gone that way is refused.
 -/
 
 namespace Rgb.Examples.ReceiveChecksScenario
@@ -230,6 +231,26 @@ def bobLate : Refreshed := refreshed bobQ1.1 lateCopy bobO
 #guard (bobLate.1.db.transfers.filter (·.invoiceIdx.isSome)).length == 1 &&
   ((proxyOf bobLate.2.1).transferList iidQ).map (·.length) == .ok 1 &&
   (proxyOf bobLate.2.1).invoiceCheck [iidQ] == [(iidQ, .available)]
+
+/-! ## A refresh rolled back -/
+
+/-- Alice's second transfer to the reusable invoice `rq`, once Bob received her first. -/
+def q2Late : Wallet × PendingOp := (aliceBegin q1e.1 bobQ1.2.1 [toProxy rq.2.2 100]).toOption.get!
+def q2LateE : Wallet × World × List (String × Consignment) := aliceEnd q2Late bobQ1.2.1
+/-- Bob's refresh discovering it, its changes never saved: its result and the world after it. -/
+def rolled : Result (Wallet × List (Nat × RefreshedTransfer)) × World :=
+  (bobQ1.1.refreshStep none []).exec q2LateE.2.1
+-- it added the transfer and accepted it
+#guard (rolled.1.map fun x => (x.1.db.batchByTxid? q2Late.2.txid true).map (·.status))
+  == .ok (some .waitingConfirmations)
+-- the transfer stays pending on the proxy: its release waits for the changes to be saved
+#guard ((proxyOf rolled.2).transferList iidQ).map (·.map (·.2)) == .ok [.retrieved, .pending]
+def bobAfterRollback : Refreshed := refreshed bobQ1.1 rolled.2 bobO
+-- Bob's next refresh discovers it again, accepts it, then releases it
+#guard outcomes bobAfterRollback == [⟨none, none⟩, ⟨some .waitingConfirmations, none⟩] &&
+  (bobAfterRollback.1.db.transfers.filter (·.invoiceIdx.isSome)).length == 2 &&
+  ((proxyOf bobAfterRollback.2.1).transferList iidQ).map (·.map (·.2))
+    == .ok [.retrieved, .retrieved]
 
 /-! ## Receives replaced before confirming -/
 
