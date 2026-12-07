@@ -347,10 +347,17 @@ def bobRecorded : Refreshed := refreshed rcvRl.1
 /-- Alice's mint rights, in the order a selection meets them. -/
 def rightsRl : List Opout :=
   (onRl.1.stock.allocs.filter (·.opout.ty == Schemas.osMint)).map (·.opout)
+/-- Alice's mint to Bob with the list contract holding `es`, finalized at block 45. -/
+def mintWith (es : List RejectListRecord) : Result (Wallet × World × Wallet.MintBeginResult) :=
+  onRl.1.mintBegin (withLedger rcvRl.2.1 (ledgerRl 50 45 es)) onRl.2.1 bfaRl.2.id
+    (toMint rcvRl.2.2 500) 80 1 1 endpoint
 /-- Alice's mint to Bob with the list contract rejecting `os`, not finalized yet. -/
 def mintRejecting (os : List Opout) : Result (Wallet × World × Wallet.MintBeginResult) :=
-  onRl.1.mintBegin (withLedger rcvRl.2.1 (ledgerRl 50 45 (os.map (⟨·, true, 46⟩)))) onRl.2.1
-    bfaRl.2.id (toMint rcvRl.2.2 500) 80 1 1 endpoint
+  mintWith (os.map (⟨·, true, 46⟩))
+/-- The outputs of the mint rights a mint spends. -/
+def mintSpends (es : List RejectListRecord) : Result (List UInt32) :=
+  (mintWith es).map (·.2.2.op.spent.map (·.2.1.vout))
+def right1 : Opout := rightsRl.headD default
 
 -- with every mint right rejected Alice cannot mint
 #guard (mintRejecting rightsRl).map (·.2.2.opid)
@@ -361,6 +368,10 @@ def mintRejecting (os : List Opout) : Result (Wallet × World × Wallet.MintBegi
     (r.2.2.op.spent.map (·.2.1.vout),
      r.2.2.op.extra.map fun e => (e.2.1.vout, e.2.2.2.map (·.vout))))
   == .ok ([4], [(2, none), (3, some 0)])
+-- on the list contract an allow after a reject counts once finalized, a reject at once
+#guard mintSpends [⟨right1, true, 40⟩, ⟨right1, false, 46⟩] == .ok [3] &&
+  mintSpends [⟨right1, true, 40⟩, ⟨right1, false, 44⟩] == .ok [2] &&
+  mintSpends [⟨right1, true, 40⟩, ⟨right1, false, 42⟩, ⟨right1, true, 47⟩] == .ok [3]
 
 -- the list on a chain Alice has no RPC URL for: her send of a mint right fails
 #guard spentOf (bfaRl.1.sendBegin wRl0 aliceO

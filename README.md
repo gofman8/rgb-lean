@@ -262,7 +262,8 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
   address) failing the refresh of the transfer, which waits; an RPC URL on another
   chain refused going online; sends from a received allocation with its history
   rejected, allowed or beside a rejected one; a BFA mint refused when checked,
-  accepted once checked, once its lock is recorded or first seen finalized.
+  accepted once checked, once its lock is recorded or first seen finalized; on a
+  list contract, an allow after a reject counting once finalized.
 - `Invoice`: amounts and allocations as text, the test invoices of
   rgb-invoicing read back unchanged, every parse error and which one wins,
   the builder, the assignment each schema accepts.
