@@ -122,6 +122,23 @@ def setupBdk (dir : String) (stored : Wallet) (data : WalletData) (keys : Single
   onFs (read.forM fun p => modify (·.remove p))
   return w
 
+/-- `migrate_rgb_fs_to_db`: without a legacy store, what an interrupted run left retired is
+removed. Otherwise the store's three files are migrated into the stash and committed, the legacy
+consignment files are converted, and the store is retired (renamed), then removed. -/
+def migrateRgbFs (dir : String) (w : Wallet) : Net Wallet := do
+  let rgbDir := join dir rgbRuntimeDir
+  let retired := join dir rgbRuntimeDeletingDir
+  if !(← get).fs.exists_ rgbDir then
+    modify fun world => { world with fs := world.fs.remove retired }
+    return w
+  let (stash, state, index) ← Net.ofResult (Upgrade.loadLegacyStore (← get).fs rgbDir)
+  let stock ← Net.ofResult (Upgrade.migrateLegacyStash stash state index w.stock)
+  let w := { w with stock }
+  writeDb dir w
+  onFs (Upgrade.migrateLegacyRgbFiles dir)
+  modify fun world => { world with fs := (world.fs.move rgbDir retired).remove retired }
+  return w
+
 /-- `new_locked`: the steps of `Wallet::new` after the directory lock, which a failure releases;
 the files written before it stay. The settings fixed at creation are checked before any reaches
 the database; a wallet without a manifest but with a database predates manifests and was created
@@ -143,7 +160,7 @@ def newLocked (data : WalletData) (keys : SinglesigKeys) (dir : String) : Net Wa
         throw (.walletSettingMismatch "address_reuse_vanilla" "false" "true")
       if data.addressReuseColoredAuto then
         throw (.walletSettingMismatch "address_reuse_colored_auto" "false" "true")
-  let base ← setupBdk dir (← setupDb dir data keys) data keys
+  let base ← migrateRgbFs dir (← setupBdk dir (← setupDb dir data keys) data keys)
   -- `setup_rgb`
   if data.supportedSchemas.isEmpty then throw .noSupportedSchemas
   if data.bitcoinNetwork == .mainnet && !data.allowRecklessSchemas then

@@ -275,4 +275,162 @@ def checkChangeset (c : BdkChangeset) (network : BitcoinNetwork) (expected : Wal
   if c.internal != some expected.vanilla then
     throw (descriptorMismatch "Internal" i expected.vanilla)
 
+/-! ## The legacy filesystem stash -/
+
+/-- `l` with `x` in place of the element of its key, or with `x` appended (an upsert). -/
+def upsert {α κ : Type} [BEq κ] (key : α → κ) (x : α) (l : List α) : List α :=
+  if l.any (key · == key x) then l.map fun y => if key y == key x then x else y else l ++ [x]
+
+/-- `l` with `x` appended unless it holds it. -/
+def insertNew {α : Type} [BEq α] (x : α) (l : List α) : List α :=
+  if l.contains x then l else l ++ [x]
+
+/-- `LegacyFsStore::load_*_v0` of `rgb/<name>.dat`: `strict_deserialize_from_file`'s text when
+the file is missing or does not decode. -/
+def readV0 (fs : Fs) (path : String) : Except String StrictData :=
+  match fs.get? path with
+  | none => .error Backup.notFound
+  | some .dir => .error Backup.isADirectory
+  | some (.rgb f _) => f.deserialize
+  | some _ => .error ContainerFile.undecodable
+
+/-- The legacy store of `rgbDir`: the stash, then its state, then its indexes. -/
+def loadLegacyStore (fs : Fs) (rgbDir : String) :
+    Result (MemStashV0 × MemStateV0 × MemIndexV0) := do
+  let fail (what e : String) : Error := .internal s!"cannot load legacy RGB {what}: {e}"
+  let stash ← match readV0 fs (join rgbDir "stash.dat") with
+    | .ok (.stashV0 s) => pure s
+    | .ok _ => throw (fail "stash" ContainerFile.undecodable)
+    | .error e => throw (fail "stash" e)
+  let state ← match readV0 fs (join rgbDir "state.dat") with
+    | .ok (.stateV0 s) => pure s
+    | .ok _ => throw (fail "state" ContainerFile.undecodable)
+    | .error e => throw (fail "state" e)
+  let index ← match readV0 fs (join rgbDir "index.dat") with
+    | .ok (.indexV0 i) => pure i
+    | .ok _ => throw (fail "index" ContainerFile.undecodable)
+    | .error e => throw (fail "index" e)
+  return (stash, state, index)
+
+/-- `migrate_assignment`: the seal as defined, on the witness when it names the witness of the
+assignment, explicit otherwise. -/
+def allocRow (cid : ContractId) (oa : OutputAssignment) : AllocRow :=
+  { contractId := cid, opout := oa.opout, vout := oa.outpoint.vout, bundleId := oa.bundleId
+    state := oa.state
+    sealTxid := if oa.witness == some oa.outpoint.txid then none else some oa.outpoint.txid }
+
+/-- The contract of an opout in the legacy index: through its operation's bundle, else as the
+genesis' own. -/
+def contractOfOpout (stash : MemStashV0) (index : MemIndexV0) (o : Opout) : Option ContractId :=
+  ((index.opBundle.lookup o.op).bind fun b => index.bundleContract.lookup b) <|>
+    (stash.geneses.find? (·.2.id == o.op)).map (·.1)
+
+/-- `migrate_rgb_fs_to_db`'s writes into the stash, in rgb-lib's order: geneses, bundles,
+witnesses (a bare txid cannot be resolved while opening), secret seals, witness statuses,
+invalid operations, each contract's globals (a transition's through its bundle) and allocations,
+outpoint and secret-seal opouts, operation bundles, inputs, bundle contracts and witnesses. -/
+def migrateLegacyStash (stash : MemStashV0) (state : MemStateV0) (index : MemIndexV0)
+    (s : Stock) : Result Stock := do
+  let mut s := s
+  for (_, g) in stash.geneses do
+    s := { s with geneses := upsert (·.contractId) g s.geneses }
+  for b in stash.bundles do
+    s := { s with bundles := upsert (·.1) b s.bundles }
+  for (t, w) in stash.witnesses do
+    match w.intoV1 none with
+    | .ok w => s := { s with witnesses := upsert (·.tx.txid) w s.witnesses }
+    | .error e => throw (.internal s!"cannot migrate legacy RGB witness {t}: {e.text}")
+  for g in stash.secretSeals do
+    s := s.storeSecretSeal g
+  for o in state.witnesses do
+    s := { s with ords := upsert (·.1) o s.ords }
+  for o in state.invalidOps do
+    s := { s with invalidOps := insertNew o s.invalidOps }
+  for (cid, cs) in state.contracts do
+    for (ty, e) in cs.globals do
+      let bundleId ← match e.ord.opOrd with
+        | .genesis => pure none
+        | .transition _ _ opid => match index.opBundle.lookup opid with
+          | some b => pure (some b)
+          | none => throw (.internal
+              s!"legacy RGB index has no bundle for operation {opid} of contract {cid}")
+      let row : GlobalRow := { contractId := cid, ty, ord := e.ord, value := e.value, bundleId }
+      s := { s with globals := upsert (fun r => (r.contractId, r.ty, r.ord)) row s.globals }
+    for oa in cs.rights ++ cs.fungibles ++ cs.data do
+      let row := allocRow cid oa
+      s := { s with allocs := upsert (fun r => (r.contractId, r.opout, r.sealTxid, r.vout)) row
+                                s.allocs }
+  for (cid, outs) in index.outpointOpouts do
+    for (o, opouts) in outs do
+      for op in opouts do
+        s := { s with outpointOpouts := insertNew (cid, o, op) s.outpointOpouts }
+  for (secret, opouts) in index.terminals do
+    for op in opouts do
+      let some cid := contractOfOpout stash index op
+        | throw (.internal
+            s!"legacy RGB index has no contract for operation {op.op} of secret seal {secret}")
+      s := { s with secretOpouts := insertNew (cid, secret, op) s.secretOpouts }
+  for ob in index.opBundle do
+    s := { s with opBundle := upsert (·.1) ob s.opBundle }
+  for (bid, b) in stash.bundles do
+    for kt in b.knownTransitions do
+      for i in kt.transition.inputs.toList do
+        s := { s with opInputs := insertNew (i, kt.opid, bid) s.opInputs }
+  for bc in index.bundleContract do
+    s := { s with bundleContract := upsert (·.1) bc s.bundleContract }
+  for (bid, ts) in index.bundleWitness do
+    for t in ts do
+      s := { s with bundleWitnesses := insertNew (bid, t) s.bundleWitnesses }
+  return s
+
+/-! ## Legacy consignment files -/
+
+/-- The first byte of a container file's body: the version of a strict-encoded consignment. -/
+def versionByte (f : ContainerFile) : Option UInt8 :=
+  if f.head.length > 7 then f.head[7]? else match f.data with
+    | .consignmentV0 _ => some 0
+    | .other b => b.head?
+    | _ => some 1
+
+/-- `migrate_legacy_rgb_file` of a container file: a validated transfer is removed; a transfer,
+a contract or a validated contract of the V0 layout is converted and saved as a plain V1 one;
+anything else stays. -/
+def migrateLegacyRgbFile (path : String) : FsM Unit := do
+  -- a fascia saved as JSON is converted by rgb-lib; the model keeps no fascia file
+  if baseName path == fasciaFile then return
+  let some (.rgb f size) := (← get).get? path | return
+  if f.head.take 4 != rgbFilePrefix || f.head.length < 7 then return
+  let magic := (f.head.drop 4).take 3
+  if magic == Bytes.ofString "VTF" then
+    modify (·.remove path)
+    return
+  let transfer := magic == Bytes.ofString "TFR"
+  if !transfer && magic != Bytes.ofString "CON" && magic != Bytes.ofString "VCO" then return
+  if versionByte f != some 0 then return
+  let some c := (if f.head.length > 7 then none else match f.data with
+      | .consignmentV0 c => some c
+      | _ => none)
+    | throw (.internal
+        s!"cannot decode legacy RGB consignment {path}: {ContainerFile.undecodable}")
+  match c.intoV1 none with
+  | .ok c => modify (·.write path (.rgb (c.save transfer) size))
+  | .error e => throw (.internal s!"cannot convert legacy RGB consignment {path}: {e.text}")
+
+/-- `visit_files` with `migrate_legacy_rgb_file` on each file below `dir`, in path order; an entry
+past the first `maxEntries` is an internal error. -/
+def migrateLegacyRgbFilesIn (dir : String) (maxEntries : Nat) : FsM Unit := do
+  let mut visited := 0
+  for (p, n) in (← get).below dir do
+    visited := visited + 1
+    if visited > maxEntries then
+      throw (.internal
+        s!"cannot migrate legacy RGB files: more than {maxEntries} entries found under {dir}")
+    if n != .dir then migrateLegacyRgbFile p
+
+/-- `migrate_legacy_rgb_files`: the consignment files below `assets` and `transfers`. -/
+def migrateLegacyRgbFiles (walletDir : String) : FsM Unit := do
+  for d in [assetsDir, transfersDir] do
+    let dir := join walletDir d
+    if (← get).isDir dir then migrateLegacyRgbFilesIn dir maxLegacyEntries
+
 end Rgb.Lib.Upgrade

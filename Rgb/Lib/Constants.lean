@@ -64,6 +64,9 @@ def droppedTxWatchSecs : Nat := 14 * 24 * 60 * 60
 
 /-- Log file of a wallet directory, left out of backups (`LOG_FILE`). -/
 def logFile : String := "log"
+/-- The legacy filesystem RGB store, which opening a wallet migrates into its database
+(`RGB_RUNTIME_DIR`). -/
+def rgbRuntimeDir : String := "rgb"
 /-- Directory an interrupted RGB store migration leaves, left out of backups. -/
 def rgbRuntimeDeletingDir : String := "rgb.deleting"
 /-- Lock file an open wallet instance holds (`WALLET_LOCK_FILE`), left out of backups. -/
@@ -96,6 +99,9 @@ def legacyConsignmentFile : String := "consignment_out"
 /-- The BDK file store of a wallet from before BDK's data moved into the database, and its magic
 bytes (`BDK_DB_NAME`); the watch-only wallet's store adds `_watch_only`. -/
 def bdkDbName : String := "bdk_db"
+/-- Most entries the migration of the legacy consignment files walks in one directory tree
+(`MAX_LEGACY_ENTRIES`). -/
+def maxLegacyEntries : Nat := 100000
 
 /-! ## Key derivation -/
 

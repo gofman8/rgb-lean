@@ -73,6 +73,67 @@ def ConsignmentV0.intoV1 (c : ConsignmentV0) (r : Option Resolver) :
     return ({ tx, anchor := b.anchor, bundle := b.bundle } : WitnessBundle)
   return { transfer := c.transfer, genesis := c.genesis, bundles }
 
+/-- `IntoV1Error`'s text. -/
+def IntoV1Error.text : IntoV1Error → String
+  | .noResolver t => s!"no resolver provided for bare Txid {t}"
+  | .unresolved t => s!"witness {t} could not be resolved"
+  | .resolver e => reprStr e
+
+/-! ## The legacy V0 store
+
+Before the SQLite store, the stash, its state and its indexes were kept in three strict-encoded
+files (`persistence/legacy.rs`), which are only read to migrate them. -/
+
+/-- A V0 seal witness (`SealWitnessV0`): the witness as a txid or a transaction, the MPC block
+and the DBC proof. -/
+structure SealWitnessV0 where
+  pubWitness : PubWitness
+  merkleBlock : Mpc.MerkleBlock
+  dbcProof : DbcProof
+  deriving DecidableEq, Repr, Inhabited
+
+/-- `SealWitnessV0::into_v1`: a bare txid is resolved; no SPV proof. -/
+def SealWitnessV0.intoV1 (w : SealWitnessV0) (r : Option Resolver) :
+    Except IntoV1Error SealWitness := do
+  return { tx := ← w.pubWitness.intoV1 r, mpcBlock := w.merkleBlock, dbcProof := w.dbcProof }
+
+/-- `stash.dat` (`MemStashV0`), by contract, bundle and txid; its schemata, AluVM libraries and
+type system are left out. -/
+structure MemStashV0 where
+  geneses : List (ContractId × Genesis) := []
+  bundles : List (BundleId × TransitionBundle) := []
+  witnesses : List (Txid × SealWitnessV0) := []
+  secretSeals : List GraphSeal := []
+  deriving DecidableEq, Repr, Inhabited
+
+/-- The state of a contract in `state.dat` (`UnfilteredContractState`): its global values with
+their operation's order, and its rights, fungible and structured allocations, each with its
+seal resolved. -/
+structure ContractStateV0 where
+  globals : List (GlobalStateType × GlobalEntry) := []
+  rights : List OutputAssignment := []
+  fungibles : List OutputAssignment := []
+  data : List OutputAssignment := []
+  deriving DecidableEq, Repr, Inhabited
+
+/-- `state.dat` (`MemStateV0`). -/
+structure MemStateV0 where
+  witnesses : List (Txid × WitnessOrd) := []
+  invalidOps : List OpId := []
+  contracts : List (ContractId × ContractStateV0) := []
+  deriving DecidableEq, Repr, Inhabited
+
+/-- `index.dat` (`MemIndexV0`): operations to bundles, bundles to contracts and witnesses, the
+opouts on each output by contract, and the opouts of each secret seal (`terminal_index`); the
+children index and the public opouts are left out. -/
+structure MemIndexV0 where
+  opBundle : List (OpId × BundleId) := []
+  bundleContract : List (BundleId × ContractId) := []
+  bundleWitness : List (BundleId × List Txid) := []
+  outpointOpouts : List (ContractId × List (Outpoint × List Opout)) := []
+  terminals : List (SecretSeal × List Opout) := []
+  deriving DecidableEq, Repr, Inhabited
+
 /-! ## Files -/
 
 /-- What strict-encoded data decodes to. -/
@@ -80,6 +141,10 @@ inductive StrictData where
   | schemaDef (d : SchemaDefinition)
   | consignment (c : Consignment)
   | consignmentV0 (c : ConsignmentV0)
+  /-- The files of the legacy V0 store. -/
+  | stashV0 (s : MemStashV0)
+  | stateV0 (s : MemStateV0)
+  | indexV0 (i : MemIndexV0)
   /-- Bytes that decode as no container. -/
   | other (b : Bytes)
   deriving DecidableEq, Repr, Inhabited
@@ -314,6 +379,19 @@ def loadConsignment (f : ContainerFile) (transfer : Bool) : Except LoadError Con
 def loadConsignmentV0 (f : ContainerFile) (transfer : Bool) : Except LoadError ConsignmentV0 := do
   let .consignmentV0 c ← f.read (if transfer then .transfer else .contract) | throw .decode
   return c
+
+/-- `strict_deserialize_from_file`'s text for bytes after the data. -/
+def notEntirelyConsumed : String :=
+  "data are not entirely consumed during strict deserialize operation"
+
+/-- Model text of strict decoding failing: the bytes are not of the type read. -/
+def undecodable : String := "data do not decode as the type read"
+
+/-- `strict_deserialize_from_file`: a file of the data alone, without the container's head. -/
+def deserialize (f : ContainerFile) : Except String StrictData :=
+  if !f.head.isEmpty then .error undecodable
+  else if f.status.isSome then .error notEntirelyConsumed
+  else .ok f.data
 
 /-- `ValidConsignment::load_file`: the consignment, then its JSON status. -/
 def loadValid (f : ContainerFile) (transfer : Bool) : Except LoadError ValidConsignment := do

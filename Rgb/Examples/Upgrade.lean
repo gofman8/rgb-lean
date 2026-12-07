@@ -302,4 +302,182 @@ def coloredOnly (k : SinglesigKeys) : World :=
 #guard ((Wallet.new dataOf k1).exec (beforeBdk [(bdkPath, storeText ["network=Testnet"])])).2.fs
   |>.exists_ bdkPath
 
+/-! ## The legacy filesystem stash -/
+
+/-- `l` grouped by `key`, in the order keys first appear. -/
+def grouped {α κ β : Type} [BEq κ] (l : List α) (key : α → κ) (val : α → β) :
+    List (κ × List β) :=
+  l.foldl (init := []) fun acc x =>
+    if acc.any (·.1 == key x) then
+      acc.map fun (k, vs) => if k == key x then (k, vs ++ [val x]) else (k, vs)
+    else acc ++ [(key x, [val x])]
+/-- The legacy stash holding what `s` holds, its witnesses with their transactions. -/
+def dumpStash (s : Stock) : MemStashV0 :=
+  { geneses := s.geneses.map fun g => (g.contractId, g), bundles := s.bundles
+    witnesses := s.witnesses.map fun w =>
+      (w.tx.txid, { pubWitness := .tx w.tx, merkleBlock := w.mpcBlock, dbcProof := w.dbcProof })
+    secretSeals := s.secretSeals.map (·.2) }
+/-- The legacy state of `s`: each allocation with its seal resolved on its bundle's first
+witness. -/
+def dumpState (s : Stock) : MemStateV0 :=
+  let witness (r : AllocRow) : Option Txid := r.bundleId.bind fun b => (s.witnessIdsOf b).head?
+  let assignment (r : AllocRow) : OutputAssignment :=
+    { opout := r.opout, outpoint := ⟨r.sealTxid.getD ((witness r).getD default), r.vout⟩
+      state := r.state, witness := witness r, bundleId := r.bundleId }
+  let isData (r : AllocRow) : Bool := match r.state with
+    | .data _ => true
+    | _ => false
+  let contract (cid : ContractId) : ContractStateV0 :=
+    let rows := s.allocs.filter (·.contractId == cid)
+    { globals := (s.globals.filter (·.contractId == cid)).map fun r =>
+        (r.ty, { ord := r.ord, value := r.value, witness := none })
+      rights := (rows.filter (·.state == .void)).map assignment
+      fungibles := (rows.filter (·.state.amount?.isSome)).map assignment
+      data := (rows.filter isData).map assignment }
+  { witnesses := s.ords, invalidOps := s.invalidOps
+    contracts := s.geneses.map fun g => (g.contractId, contract g.contractId) }
+/-- The legacy indexes of `s`. -/
+def dumpIndex (s : Stock) : MemIndexV0 :=
+  { opBundle := s.opBundle, bundleContract := s.bundleContract
+    bundleWitness := grouped s.bundleWitnesses (·.1) (·.2)
+    outpointOpouts := (grouped s.outpointOpouts (·.1) (·.2)).map fun (c, l) =>
+      (c, grouped l (·.1) (·.2))
+    terminals := grouped s.secretOpouts (·.2.1) (·.2.2) }
+/-- A `.dat` file of the legacy store. -/
+def datFile (d : StrictData) : Backup.Node := .rgb ⟨[], d, none⟩ 0
+def rgbDirS : String := Backup.join aliceDir rgbRuntimeDir
+def retiredS : String := Backup.join aliceDir rgbRuntimeDeletingDir
+/-- Alice's closed wallet taken back to before the RGB storage tables, with the legacy store of
+the three files. -/
+def withStore (stash : MemStashV0) (state : MemStateV0) (index : MemIndexV0) : World :=
+  let world :=
+    rewriteDb closedS aliceDir (recorded (before "m20261020_141856_add_rgb_storage_tables"))
+  [("stash.dat", StrictData.stashV0 stash), ("state.dat", .stateV0 state),
+    ("index.dat", .indexV0 index)].foldl
+    (fun w (n, d) => { w with fs := w.fs.write (Backup.join rgbDirS n) (datFile d) }) world
+def stashS : MemStashV0 := dumpStash aliceS.stock
+def stateS : MemStateV0 := dumpState aliceS.stock
+def indexS : MemIndexV0 := dumpIndex aliceS.stock
+def legacyStash : World := withStore stashS stateS indexS
+def openS (world : World) : Wallet × World := opened (Wallet.new aliceS.data aliceS.keys) world
+def errS (world : World) : Option Error := errorOf (Wallet.new aliceS.data aliceS.keys) world
+-- opened, the wallet has its stash back: the assets, balances and transfers of the wallet whose
+-- stash stayed in the database
+def fromStash : Wallet × World := openS legacyStash
+#guard fromStash.1.listAssets == upgradedS.1.listAssets
+#guard fromStash.1.assetBalance ifaId == upgradedS.1.assetBalance ifaId
+#guard (fromStash.1.assetBalance ifaId).toOption.any (·.settled > 0)
+#guard kinds fromStash.1 fromStash.2 == kinds upgradedS.1 upgradedS.2
+#guard (storedIn fromStash.2 aliceDir).map (·.stock.geneses.length) ==
+  some aliceS.stock.geneses.length
+-- the legacy store is removed, nothing retired is left
+#guard !fromStash.2.fs.exists_ rgbDirS && !fromStash.2.fs.exists_ retiredS
+-- opened again, nothing runs but the removal of a retired store left behind
+def leftover : World :=
+  let world := fromStash.1.close fromStash.2
+  { world with fs := world.fs.write (Backup.join retiredS "stash.dat") (.file "leftover") }
+#guard !(openS leftover).2.fs.exists_ retiredS
+#guard (openS leftover).1.assetBalance ifaId == fromStash.1.assetBalance ifaId
+-- the files of the store: missing, not of their type, or followed by more bytes
+/-- The legacy store with `n` holding `node`, or missing. -/
+def storeWith (n : String) (node : Option Backup.Node) : World :=
+  let p := Backup.join rgbDirS n
+  { legacyStash with fs := match node with
+      | some x => legacyStash.fs.write p x
+      | none => legacyStash.fs.remove p }
+#guard errS (storeWith "state.dat" none) ==
+  some (.internal s!"cannot load legacy RGB state: {Backup.notFound}")
+#guard errS (withFile legacyStash (Backup.join rgbDirS "stash.dat") "text") ==
+  some (.internal s!"cannot load legacy RGB stash: {ContainerFile.undecodable}")
+#guard errS (storeWith "index.dat" (some (datFile (.stateV0 stateS)))) ==
+  some (.internal s!"cannot load legacy RGB index: {ContainerFile.undecodable}")
+#guard errS (storeWith "index.dat" (some (.rgb ⟨[], .indexV0 indexS, some default⟩ 0))) ==
+  some (.internal s!"cannot load legacy RGB index: {ContainerFile.notEntirelyConsumed}")
+-- a witness holding only its txid cannot be resolved while opening
+def bareTxid : Txid := (stashS.witnesses.head?.map (·.1)).getD default
+def bareStash : MemStashV0 :=
+  let bare (t : Txid) (w : SealWitnessV0) : SealWitnessV0 := { w with pubWitness := .txid t }
+  { stashS with witnesses := stashS.witnesses.map fun (t, w) => (t, bare t w) }
+#guard errS (withStore bareStash stateS indexS) == some (.internal
+  s!"cannot migrate legacy RGB witness {bareTxid}: no resolver provided for bare Txid {bareTxid}")
+-- a transition's global value, or a secret seal's opout, the index places in no bundle
+def strayOp : OpId := default
+/-- A global value of a transition, the operation `strayOp`. -/
+def strayEntry : GlobalEntry :=
+  { ord := { opOrd := .transition default 0 strayOp, idx := 0 }, value := default, witness := none }
+def strayGlobal : MemStateV0 :=
+  let add (cs : ContractStateV0) : ContractStateV0 :=
+    { cs with globals := cs.globals ++ [(default, strayEntry)] }
+  { stateS with contracts := stateS.contracts.map fun (c, cs) => (c, add cs) }
+def cidS : ContractId := (stateS.contracts.head?.map (·.1)).getD default
+#guard errS (withStore stashS strayGlobal indexS) == some (.internal
+  s!"legacy RGB index has no bundle for operation {strayOp} of contract {cidS}")
+def straySecret : SecretSeal := default
+#guard errS (withStore stashS stateS
+    { indexS with terminals := indexS.terminals ++ [(straySecret, [⟨strayOp, default, 0⟩])] })
+  ==
+  some (.internal
+    s!"legacy RGB index has no contract for operation {strayOp} of secret seal {straySecret}")
+-- a failed migration commits nothing and keeps the store; the next open migrates it
+def failedS : World :=
+  ((Wallet.new aliceS.data aliceS.keys).exec (withStore bareStash stateS indexS)).2
+#guard failedS.fs.exists_ rgbDirS
+#guard (storedIn failedS aliceDir).map (·.stock.geneses.isEmpty) == some true
+def retried : World := { failedS with
+  fs := failedS.fs.write (Backup.join rgbDirS "stash.dat") (datFile (.stashV0 stashS)) }
+#guard (openS retried).1.assetBalance ifaId == fromStash.1.assetBalance ifaId
+
+/-! ## Legacy consignment files converted -/
+
+def gS : Genesis := (aliceS.stock.geneses.head?).getD default
+def bS : TransitionBundle := (aliceS.stock.bundles.head?.map (·.2)).getD default
+def conV0 : ConsignmentV0 := { transfer := false, genesis := gS, schema := default }
+def tfrV0 (w : PubWitness) : ConsignmentV0 :=
+  { transfer := true, genesis := gS, schema := default
+    bundles := [{ pubWitness := w, anchor := default, bundle := bS }] }
+def conV1 : Consignment := { transfer := false, genesis := gS }
+def tfrV1 : Consignment :=
+  { transfer := true, genesis := gS
+    bundles := [{ tx := default, anchor := default, bundle := bS }] }
+def assetsS : String := Backup.join aliceDir assetsDir
+def rcvS : String := Backup.join (Backup.join aliceDir transfersDir) "rid"
+def v0 (k : FileKind) (c : ConsignmentV0) : Backup.Node := .rgb (.of k (.consignmentV0 c)) 9
+/-- The legacy store with V0 consignment files and others below `assets` and `transfers`. -/
+def withFiles (files : List (String × Backup.Node)) : World :=
+  { legacyStash with fs := files.foldl (fun fs (p, n) => fs.write p n) legacyStash.fs }
+def filesS : List (String × Backup.Node) :=
+  [ (Backup.join assetsS "c1.rgb", v0 .contract conV0),
+    (Backup.join assetsS "c2.rgb", v0 .validContract conV0),
+    (Backup.join assetsS "c3.rgb", .rgb (conV1.save false) 9),
+    (Backup.join rcvS "rcv_compose.rgb", v0 .transfer (tfrV0 (.tx default))),
+    (Backup.join rcvS "rcv_compose.valid.rgb", v0 .validTransfer (tfrV0 (.tx default))),
+    (Backup.join rcvS "rcv_compose.meta.json", .file "{}") ]
+def converted : World := (openS (withFiles filesS)).2
+def loadedAt (world : World) (p : String) (transfer : Bool) : Option Consignment :=
+  match world.fs.get? p with
+  | some (.rgb f _) => (f.loadConsignment transfer).toOption
+  | _ => none
+-- contracts, validated contracts and transfers of the V0 layout are saved as plain V1 ones
+#guard loadedAt converted (Backup.join assetsS "c1.rgb") false == some conV1
+#guard loadedAt converted (Backup.join assetsS "c2.rgb") false == some conV1
+#guard loadedAt converted (Backup.join rcvS "rcv_compose.rgb") true == some tfrV1
+-- a validated transfer is removed; V1 and other files stay as they are
+#guard !converted.fs.exists_ (Backup.join rcvS "rcv_compose.valid.rgb")
+#guard [Backup.join assetsS "c3.rgb", Backup.join rcvS "rcv_compose.meta.json"].all fun p =>
+  converted.fs.get? p == (withFiles filesS).fs.get? p
+-- a transfer whose witness is a bare txid does not convert; data that does not decode as a V0
+-- consignment are refused
+def badTfr : String := Backup.join rcvS "rcv_compose.rgb"
+#guard errS (withFiles [(badTfr, v0 .transfer (tfrV0 (.txid default)))]) == some (.internal
+  (s!"cannot convert legacy RGB consignment {badTfr}: " ++
+    s!"no resolver provided for bare Txid {(default : Txid)}"))
+#guard errS (withFiles [(badTfr, .rgb (.of .transfer (.other [0, 7])) 9)]) == some (.internal
+  s!"cannot decode legacy RGB consignment {badTfr}: {ContainerFile.undecodable}")
+-- the walk of a tree is capped: an entry past the cap is refused
+def capFs : Backup.Fs :=
+  ["/t/a/b", "/t/a/c", "/t/d"].foldl (fun fs p => fs.write p (.file "")) {}
+#guard ((Upgrade.migrateLegacyRgbFilesIn "/t" 4).exec capFs).1 == .ok ()
+#guard ((Upgrade.migrateLegacyRgbFilesIn "/t" 3).exec capFs).1 ==
+  .error (.internal "cannot migrate legacy RGB files: more than 3 entries found under /t")
+
 end Rgb.Examples.UpgradeScenario
