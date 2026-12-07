@@ -39,6 +39,9 @@ import Rgb.Examples.Schemas
 import Rgb.Examples.AluVm
 import Rgb.Ops.Stock
 import Rgb.Examples.Stock
+import Rgb.Ops.ContractData
+import Rgb.Schemas.Wrappers
+import Rgb.Examples.ContractData
 import Rgb.Ops.Builder
 import Rgb.Examples.Builder
 import Rgb.Lib.SchemaMap
