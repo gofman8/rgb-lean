@@ -203,6 +203,25 @@ structure Unspent where
   pendingBlinded : Nat
   deriving DecidableEq, Repr, Inhabited
 
+/-- Height and time of the block that confirms a transaction (`BlockTime`). -/
+structure BlockTime where
+  height : Nat
+  timestamp : Int
+  deriving DecidableEq, Repr, Inhabited
+
+/-- A transaction of the wallet as `list_transactions` shows it (`Transaction`). -/
+structure Transaction where
+  transactionType : TransactionType
+  txid : Txid
+  /-- Sats of its outputs to the wallet's scripts. -/
+  received : Nat
+  /-- Sats of the wallet's outputs it spends. -/
+  sent : Nat
+  fee : Nat
+  /-- Its block, none while unconfirmed. -/
+  confirmationTime : Option BlockTime
+  deriving DecidableEq, Repr, Inhabited
+
 /-- An allocation the wallet tracks (`LocalRgbAllocation`). -/
 structure LocalRgbAllocation where
   assetId : Option String

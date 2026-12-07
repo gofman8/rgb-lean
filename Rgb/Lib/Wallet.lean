@@ -474,6 +474,34 @@ def listUnspents (w : Wallet) (c : Chain) (settledOnly : Bool := false)
         w.db.pendingBlinded t now⟩
   colored ++ (w.vanillaUtxos c).map fun (op, v) => ⟨⟨op, v, false, true⟩, [], 0⟩
 
+/-- `list_transactions`: the chain's transactions paying or spending the wallet's scripts, newest
+first: the mempool's from the last, then each block's from the highest block, a block's
+transactions from the last. The type is the first that matches: a drain, a create-UTXOs, the TXID
+of a batch transfer (an incoming one too), a send-BTC, else incoming. A coinbase pays no fee. -/
+def listTransactions (w : Wallet) (c : Chain) : List Transaction :=
+  let mine (s : Script) : Bool := w.isVanilla s || w.isColored s
+  let spent (o : Outpoint) : Option Nat :=
+    (c.output? o).bind fun out => if mine out.script then some out.value.toNat else none
+  let rows (t : WalletTransactionType) : List Txid :=
+    (w.db.walletTransactions.filter (·.type == t)).map (·.txid)
+  let batchTxids := w.db.batchTransfers.filterMap (·.txid)
+  let kind (t : Txid) : TransactionType :=
+    if (rows .drain).contains t then .drain
+    else if (rows .createUtxos).contains t then .createUtxos
+    else if batchTxids.contains t then .rgbSend
+    else if (rows .sendBtc).contains t then .sendBtc
+    else .incoming
+  let newest : List (Tx × Option BlockTime) := c.mempool.reverse.map (·, none) ++
+    c.blocks.reverse.flatMap fun b => b.txs.reverse.map (·, some ⟨b.height, b.timestamp⟩)
+  newest.filterMap fun (tx, time) =>
+    let sentSats := tx.inputs.filterMap (spent ·.prevout)
+    let ownOuts := tx.outputs.filter (mine ·.script)
+    if sentSats.isEmpty && ownOuts.isEmpty then none
+    else some { transactionType := kind tx.txid, txid := tx.txid
+                received := (ownOuts.map (·.value.toNat)).sum, sent := sentSats.sum
+                fee := if tx.isCoinbase then 0 else c.inputValue tx - tx.totalOut
+                confirmationTime := time }
+
 /-- Kind of a transfer as `list_transfers` shows it: an incoming one by its recipient type, an
 outgoing one by the transition its operation recorded. -/
 def transferKind (w : Wallet) (t : DbTransfer) : TransferKind :=

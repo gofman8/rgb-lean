@@ -5,7 +5,8 @@ import Rgb.Examples.Transfer
 # Vanilla scenarios: sending bitcoin and draining
 
 `send_btc` and `drain_to`, begun and ended: the inputs a begin reserves, dry runs, BDK's coin
-selection, drains that spend reserved inputs, ends that refuse another operation's PSBT.
+selection, drains that spend reserved inputs, ends that refuse another operation's PSBT; the
+wallet's transactions as `list_transactions` shows them.
 -/
 
 namespace Rgb.Examples.VanillaScenario
@@ -54,7 +55,8 @@ def sb : Wallet × Tx := (alice2.sendBtcBegin later onl payee 1000 1).toOption.g
 #guard (sb.1.btcBalance later.chain).vanilla == ⟨100000, 100000, 0⟩
 #guard lastOp sb.1 == later.now
 /-- The same begin as a dry run: nothing reserved, no row, no backup required, the same PSBT. -/
-def sbDry : Wallet × Tx := (alice2.sendBtcBegin later onl payee 1000 1 (dryRun := true)).toOption.get!
+def sbDry : Wallet × Tx :=
+  (alice2.sendBtcBegin later onl payee 1000 1 (dryRun := true)).toOption.get!
 #guard sbDry.1.db.reserved == [] && sbDry.1.db.walletTransactions == []
 #guard lastOp sbDry.1 == lastOp alice2 && sbDry.2.txid == sb.2.txid
 -- a begin needs no keys
@@ -205,5 +207,39 @@ def bobDrain : Wallet × World × Txid :=
 #guard ((bobDrain.2.1.chain.findTx? bobDrain.2.2).map (·.outputs.map (·.value)))
   == some [50213]
 #guard bobDrain.1.listUnspents bobDrain.2.1.chain == []
+
+/-! ## list_transactions -/
+
+/-- Type, received, sent, fee and confirmation height of each listed transaction. -/
+def listed (w : Wallet) (c : Chain) : List (TransactionType × Nat × Nat × Nat × Option Nat) :=
+  (w.listTransactions c).map fun t =>
+    (t.transactionType, t.received, t.sent, t.fee, t.confirmationTime.map (·.height))
+
+-- a funding transaction without inputs pays no fee
+#guard listed alice2 world0.chain == [(.incoming, 100000, 0, 0, some 1)]
+-- newest first: an unconfirmed transaction has no confirmation time
+#guard listed alice3 created.2.1.chain
+  == [(.createUtxos, 99673, 100000, 327, none), (.incoming, 100000, 0, 0, some 1)]
+#guard (alice3.listTransactions world1.chain).map (·.confirmationTime)
+  == [some ⟨2, (world1.chain.blocks[1]?.map (·.timestamp)).getD 0⟩,
+      some ⟨1, (world1.chain.blocks[0]?.map (·.timestamp)).getD 0⟩]
+-- an RGB send, a send-BTC and a drain by their rows
+#guard listed TransferScenario.aliceDone.1 TransferScenario.world3.chain
+  == [(.rgbSend, 1787, 2000, 213, some 5), (.createUtxos, 99673, 100000, 327, some 2),
+      (.incoming, 100000, 0, 0, some 1)]
+#guard listed sbEnd.1 sbEnd.2.1.chain
+  == [(.sendBtc, 98845, 100000, 155, none), (.incoming, 100000, 0, 0, some 1)]
+#guard (listed d1End.1 d1End.2.1.chain).map (·.1)
+  == [.drain, .incoming, .incoming, .incoming]
+-- a witness receive's transaction pays the receiver: an RGB send by its batch transfer
+#guard listed TransferScenario.bobWitDone.1 TransferScenario.witWorld.chain
+  == [(.rgbSend, 1000, 0, 256, some 5), (.createUtxos, 49673, 50000, 327, some 4),
+      (.incoming, 50000, 0, 0, some 3)]
+-- a blind receive's transaction neither pays nor spends the receiver's scripts: not listed
+#guard (listed TransferScenario.bobDone.1 TransferScenario.world3.chain).map (·.1)
+  == [.createUtxos, .incoming]
+-- a coinbase pays no fee
+#guard listed cbAddr.2 cbMined.1
+  == [(.incoming, 50000, 0, 0, some 2), (.incoming, 100000, 0, 0, some 1)]
 
 end Rgb.Examples.VanillaScenario
