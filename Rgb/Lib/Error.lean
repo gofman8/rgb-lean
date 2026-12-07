@@ -44,6 +44,8 @@ inductive Error where
   /-- A reject list rejects these opouts of the consignment's history. -/
   | consignmentRejected (opouts : List String)
   | consignmentValidationFailed (details : String)
+  /-- A statement the wallet database refuses (sea-orm's `DbErr`): opening a wallet, a backup;
+  a reservation repeating an outpoint. -/
   | database (details : String)
   | duplicateProxyAuthKey (details : String)
   | emptyFile (filePath : String)
@@ -173,6 +175,7 @@ inductive Error where
   | recipientIdAlreadyUsed
   | recipientIdDuplicated
   | rejectListService (details : String)
+  /-- reqwest cannot build the HTTP client of a proxy call. -/
   | restClientBuild (details : String)
   | rgbInspection (details : String)
   | signedTxCleared

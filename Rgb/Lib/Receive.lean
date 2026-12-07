@@ -83,7 +83,9 @@ before it keep the reservation (rgb-lib does not undo a call). -/
 def reserveOnProxies (w : Wallet) (urls : List String) (invoiceId : String) (expiration : Nat)
     (pk : String) (quota : Nat) : Net Nat := do
   let world ← get
-  let servers := urls.filterMap fun u => world.proxies.lookup u
+  -- `check_proxy` skips each proxy when no client can be built
+  let servers := if world.clientBuildError.isSome then [] else
+    urls.filterMap fun u => world.proxies.lookup u
   let (servers, deadline) :=
     Proxy.reserveInvoice servers invoiceId expiration pk quota w.proxyAuthKeys
   let keep (u : String) (s : Proxy.Server) : Proxy.Server := (servers.find? (·.url == u)).getD s

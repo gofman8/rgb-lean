@@ -188,6 +188,11 @@ structure World where
   databases : List Wallet := []
   /-- The HTTP status and body each reject list URL serves; any other URL gets no answer. -/
   rejectListServers : List (String × Nat × String) := []
+  /-- Wallet directories whose database refuses every statement, with sea-orm's error text. -/
+  brokenDatabases : List (String × String) := []
+  /-- reqwest's error text when it cannot build an HTTP client (`ClientBuilder::build`): every
+  proxy client the wallets build fails. -/
+  clientBuildError : Option String := none
   /-- The indexer answering at each URL, rgb-lib's test Electrum server by default. -/
   indexers : List (String × IndexerServer) := [(defaultIndexerUrl, .electrs .bitcoinRegtest)]
   deriving Repr, Inhabited

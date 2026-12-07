@@ -97,6 +97,7 @@ import Rgb.Examples.Mint
 import Rgb.Examples.ListTransfers
 import Rgb.Examples.OperationResults
 import Rgb.Examples.Addresses
+import Rgb.Examples.OwnFailures
 import Rgb.Lib.Upgrade
 import Rgb.Lib.Lifecycle
 import Rgb.Examples.Lifecycle

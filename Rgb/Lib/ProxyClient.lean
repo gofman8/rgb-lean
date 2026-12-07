@@ -55,9 +55,12 @@ namespace ProxyClient
 client's text, which names the URL). -/
 def unreachable (url : String) : Error := .proxy s!"error sending request for url ({url})"
 
-/-- The proxy at `url`; the transport error when none answers there. -/
+/-- The proxy at `url`: a client that cannot be built fails first (`RestClientBuild`), then the
+transport error when none answers there. -/
 def proxyAt (url : String) : Net Server := do
-  match (← get).proxies.lookup url with
+  let world ← get
+  if let some e := world.clientBuildError then throw (.restClientBuild e)
+  match world.proxies.lookup url with
   | some s => pure s
   | none => throw (unreachable url)
 
@@ -68,9 +71,10 @@ def storeProxy (url : String) (s : Server) : Net Unit :=
 /-- `check_proxy(url)` in a world: the proxy's information, if it answers and speaks the
 supported protocol. -/
 def checkProxyIn (world : World) (url : String) : Result ServerInfo :=
-  match world.proxies.lookup url with
-  | some s => s.checkProxy
-  | none => .error (unreachable url)
+  match world.clientBuildError, world.proxies.lookup url with
+  | some e, _ => .error (.restClientBuild e)
+  | none, some s => s.checkProxy
+  | none, none => .error (unreachable url)
 
 /-- `sender_proxy_retention_grace(url)`. -/
 def senderRetentionGrace (url : String) : Net Nat := do
@@ -93,6 +97,7 @@ def signAndPostAck (senderProxy transferId : String) (ack : Bool) (consignmentHa
 
 /-- `get_consignment`: every failure reads as no consignment. -/
 def getConsignment (url transferId : String) : Net (Result ConsignmentGetResult) := do
+  if let some e := (← get).clientBuildError then throw (.restClientBuild e)
   return match (← get).proxies.lookup url with
     | none => .error .noConsignment
     | some s => s.consignmentGet transferId
