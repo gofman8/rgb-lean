@@ -218,6 +218,13 @@ def reservedTxoTaken : String :=
   "Execution Error: error returned from database: (code: 2067) UNIQUE constraint failed: " ++
   "reserved_txo.txid, reserved_txo.vout"
 
+/-- Outcome of refreshing one transfer (`RefreshedTransfer`): the updated status, or the error
+its refresh failed with. -/
+structure RefreshedTransfer where
+  updatedStatus : Option TransferStatus
+  failure : Option Error := none
+  deriving DecidableEq, Repr, Inhabited
+
 /-- `BitcoinNetwork::try_from(ChainNet)`: a Liquid chain net fails with its layer 1. -/
 def BitcoinNetwork.ofChainNet (c : ChainNet) : Result BitcoinNetwork :=
   match c with

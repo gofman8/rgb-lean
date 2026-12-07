@@ -1183,7 +1183,7 @@ def refreshStep (w : Wallet) (assetId : Option String) (filter : List RefreshFil
     | .ok (w', st) =>
       w := w'
       out := out ++ [(b.idx, ⟨st, none⟩)]
-    | .error e => out := out ++ [(b.idx, ⟨none, some (reprStr e)⟩)]
+    | .error e => out := out ++ [(b.idx, ⟨none, some e⟩)]
   return (w, out)
 
 /-- Refresh every waiting transfer (`refresh`): `refreshStep`, then its changes are saved and the

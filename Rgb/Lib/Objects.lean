@@ -283,12 +283,6 @@ def held (a : LocalRgbAllocation) : Bool := a.incoming && !a.txoSpent && a.statu
 
 end LocalRgbAllocation
 
-/-- Outcome of refreshing one transfer (`RefreshedTransfer`). -/
-structure RefreshedTransfer where
-  updatedStatus : Option TransferStatus
-  failure : Option String := none
-  deriving DecidableEq, Repr, Inhabited
-
 /-- `refresh` filter entry: a status and a direction. -/
 structure RefreshFilter where
   status : RefreshTransferStatus

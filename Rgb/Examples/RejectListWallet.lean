@@ -260,7 +260,7 @@ def noList : World := { endedRp.2.1 with rejectListServers := [] }
 /-- The error of a read of the list at `rlUrl` while it is not served. -/
 def unserved : Error := .rejectListService s!"error sending request for url ({rlUrl})"
 -- a list Bob cannot read fails his refresh of the transfer, which waits
-#guard reported (refreshed rpRl.1 noList bobO) rpIdx == some ⟨none, some (reprStr unserved)⟩
+#guard reported (refreshed rpRl.1 noList bobO) rpIdx == some ⟨none, some unserved⟩
 -- failing it before it expires refreshes it first: the error stands
 #guard (rpRl.1.failTransfers noList bobO (some rpIdx)).2.2 == .error unserved
 
@@ -324,7 +324,7 @@ def bobRefuses : Refreshed :=
 -- fails and the mint waits, unchecked
 def bobNoCode : Refreshed := refreshed rcvRl.1 (withLedger mRl.2.1 (ledgerAt 50 45)) bobMO
 def noCode : Error := .network s!"no contract at the reject list address {rlHex}"
-#guard reported bobNoCode bobIdx == some ⟨none, some (reprStr noCode)⟩ &&
+#guard reported bobNoCode bobIdx == some ⟨none, some noCode⟩ &&
   (bobNoCode.1.getReceivedMint rcvRl.2.2.recipientId).isEmpty
 -- a mint he checked before the list rejected it completes: its lock may have been made
 def bobChecks : Refreshed := refreshed rcvRl.1 (withLedger mRl.2.1 (ledgerRl 50 45 [])) bobMO
@@ -385,7 +385,7 @@ def bobUrl : Wallet × Online × Result Unit :=
 
 -- Bob cannot read the list of a mint right Alice sends him: his refresh fails, the transfer waits
 #guard reported bobNoUrl bobMr.2.2.batchTransferIdx
-  == some ⟨none, some (reprStr (Error.noEvmRpcUrl 1))⟩
+  == some ⟨none, some (.noEvmRpcUrl 1)⟩
 -- online with the chain, he accepts it
 #guard reported (refreshed bobUrl.1 bobNoUrl.2.1 bobUrl.2.1) bobMr.2.2.batchTransferIdx
   == some ⟨some .waitingConfirmations, none⟩

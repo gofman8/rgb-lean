@@ -625,7 +625,7 @@ def begunF : Wallet × PendingOp :=
   (alice5.sendBegin wF aliceO [(usdt, [toBobP])] false 3 1 opExp (some endpoint)).toOption.get!
 def endedF : Wallet × World × List (String × Consignment) := aliceEnd begunF wF
 def feeFailure : RefreshedTransfer :=
-  ⟨none, some (reprStr (Error.maxFeeExceeded (toString begunF.2.txid)))⟩
+  ⟨none, some (.maxFeeExceeded (toString begunF.2.txid))⟩
 def bobF : Refreshed := refreshed bobR endedF.2.1 bobO
 def aliceF : Refreshed := refreshed endedF.1 bobF.2.1 aliceO
 -- Bob's ACK releases the transaction and the node refuses his broadcast; Alice reads the ACK
@@ -739,7 +739,7 @@ def forgedAck : World :=
 def aliceForged : Refreshed := refreshed aliceP forgedAck aliceO
 -- the signature is not Bob's: the send keeps no ACK, broadcasts nothing and reports it
 #guard reported aliceForged sendIdx
-    == some ⟨none, some (reprStr Error.invalidContentSignature)⟩ &&
+    == some ⟨none, some .invalidContentSignature⟩ &&
   (aliceForged.1.db.transfersOfBatch sendIdx).map (·.ack) == [none] &&
   (aliceForged.2.1.chain.findMempool? begunP.2.txid).isNone
 -- nor can it be failed: the proxy may have released the transaction
@@ -750,7 +750,7 @@ def aliceForged : Refreshed := refreshed aliceP forgedAck aliceO
 def lostNoAck : World := wS.setTime (opExp + 86400 + 1)
 -- never ACKed, it waits, reporting the lost operation, and cannot be failed
 #guard reported (refreshed aliceP lostNoAck aliceO) sendIdx
-    == some ⟨none, some (reprStr Error.operationNotFound)⟩ &&
+    == some ⟨none, some .operationNotFound⟩ &&
   (aliceP.failTransfers lostNoAck aliceO (some sendIdx)).2.2 == .error .cannotFailBatchTransfer
 -- past its broadcast deadline and the clock skew margin it fails
 #guard reported (refreshed aliceP (wS.setTime (opExp + 86400 + 301)) aliceO) sendIdx
@@ -877,7 +877,7 @@ def without (w : World) (u : String) : World := { w with proxies := w.proxies.fi
 def bobNoSender : Refreshed := refreshed bobR (without endedS.2.1 sndUrl) bobO
 -- Bob downloads and validates, then cannot reach the sender proxy: the refresh fails
 #guard reported bobNoSender inv1.batchTransferIdx
-  == some ⟨none, some (reprStr (ProxyClient.unreachable sndUrl))⟩
+  == some ⟨none, some (ProxyClient.unreachable sndUrl)⟩
 /-- The sender proxy back, the recipient proxy gone. -/
 def senderBack : World :=
   let w := without bobNoSender.2.1 url
