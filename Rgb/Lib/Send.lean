@@ -1136,6 +1136,8 @@ def sendEndStep (w : Wallet) (p : Psbt) : Net (Wallet × OperationResult) := do
       (some spv)).mapError stockError)
     stock := stock.storeSpvProofs proofs
     cons := cons ++ [(assetId, c)]
+  -- the files stay when a later step fails
+  w.modifyFiles (·.writeSent txid cons)
   let w := { w with stock }
   let some seed := op.operationSecretKey | throw (.internal "missing operation secret key")
   let sender : ProxyCrypto.SecretKey := ⟨seed⟩
@@ -1150,7 +1152,7 @@ def sendEndStep (w : Wallet) (p : Psbt) : Net (Wallet × OperationResult) := do
         w.assetMedias x (if x.schema == .uda then w.getAssetToken x.idx else none)).getD []
       return (a, ← postTransferData ls c medias sender op.senderTransportEndpoint
         ((hashes.lookup a).getD "") batch)
-  let op : PendingOp := { op with consignments := cons, recipients, signedTx := some signed }
+  let op : PendingOp := { op with recipients, signedTx := some signed }
   let now ← Net.now
   let w : Wallet :=
     { w with pending := w.pending.map fun (p : PendingOp) => if p.txid == txid then op else p }
@@ -1168,7 +1170,7 @@ def sendEndStep (w : Wallet) (p : Psbt) : Net (Wallet × OperationResult) := do
   return ({ w with db }, ⟨txid, bi, op.entropy⟩)
 
 /-- End a send with its signed PSBT (`send_end`): online, the PSBT read, then `sendEndStep`; the
-consignments it writes are in the operation's directory. -/
+consignments it writes are in the operation's directory, kept when a later step fails. -/
 def sendEnd (w : Wallet) (world : World) (o : Online) (psbt : Except String Psbt) :
     Result (Wallet × World × OperationResult) := do
   w.checkOnline o

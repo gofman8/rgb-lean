@@ -152,6 +152,13 @@ def broadcastDeadline (expiresAt : Option String) (grace : Nat) (invoiceExpirati
 
 end ProxyClient
 
+/-- The wallet's files in the world. -/
+def Wallet.files (w : Wallet) : Net WalletFiles := do return (← get).filesOf w.fingerprint
+
+/-- Change the wallet's files in the world: the change stays when the step fails afterwards. -/
+def Wallet.modifyFiles (w : Wallet) (f : WalletFiles → WalletFiles) : Net Unit :=
+  modify fun world => world.setFiles w.fingerprint (f (world.filesOf w.fingerprint))
+
 /-- `broadcast_tx` through the wallet's indexer (`Wallet.broadcastOn`). -/
 def broadcastTx (w : Wallet) (tx : Tx) : Net Unit := do
   let c ← Net.ofResult (w.broadcastOn (← get) tx)

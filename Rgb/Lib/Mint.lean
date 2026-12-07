@@ -79,12 +79,14 @@ def mintBegin (w : Wallet) (world : World) (o : Online) (assetId : String) (reci
     (some (w.spvResolver world))).mapError stockError
   let w := { w with stock := w.stock.storeSpvProofs proofs }
   let hash := (ProxyCrypto.Payload.consignment c).hash
+  -- the consignment file, then the post
+  let world := world.setFiles w.fingerprint
+    ((world.filesOf w.fingerprint).writeSent op.txid [(assetId, c)])
   -- the media of the contract terms only
   let medias := ((w.db.asset? assetId).map (w.assetMedias · none)).getD []
   let (posted, world) :=
     (postTransferData [lr] c medias opKey (some senderEndpoint) hash false).exec world
   discard posted
-  let op := { op with consignments := [(assetId, c)] }
   let some b := w.db.batchByTxid? op.txid false | throw (.internal "missing batch transfer")
   let some opid := mintOpid? fascia cid | throw (.internal "mint transition missing from fascia")
   let info := { w.db.backupInfo with lastOperationTimestamp := now }
@@ -113,7 +115,8 @@ def mintEndStep (w : Wallet) (p : Psbt) : Net (Wallet × OperationResult) := do
     | .evm c => Evm.readCirculatingSupply node c.address
   let w := w.setKnownSupply (toString m.contractId) supply
   -- the consignment was posted by the begin; the `used` flags of its endpoints are not written
-  let hashes := op.consignments.map fun (a, c) => (a, (ProxyCrypto.Payload.consignment c).hash)
+  let hashes := ((← w.files).sentConsignments txid).map fun (a, c) =>
+    (a, (ProxyCrypto.Payload.consignment c).hash)
   let w := w.updateOrSaveTransfers op .waitingConfirmations hashes world.now (syncUsed := false)
   let some b := w.db.batchByTxid? txid false | throw (.internal "missing batch transfer")
   let w ← w.broadcastSigned b.idx signed op.fascia

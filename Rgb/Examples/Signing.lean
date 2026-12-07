@@ -206,7 +206,7 @@ def absurdError : Error :=
 #guard (burnBegun.1.burnEnd w1 o (.ok absurdBurn)).map (·.2.2) == .error absurdError
 #guard (a2.burnEnd w1 o (.ok absurdBurn)).map (·.2.2) == .error absurdError
 -- a burn's consignment carries its signed transaction
-#guard (burnEnded.map fun (w, _, _) => (keptOf w burnBegun.2.txid).all fun x =>
+#guard (burnEnded.map fun (w, world, _) => (keptOf w world burnBegun.2.txid).all fun x =>
   x.2.bundles.any fun b => b.witnessId == burnBegun.2.txid && b.tx.fullySigned) == .ok true
 end
 

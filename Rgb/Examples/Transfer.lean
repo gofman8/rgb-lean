@@ -87,20 +87,32 @@ def twoChanges : Wallet :=
 
 /-- Bob checks the consignment and ACKs (out of band). -/
 def bobGot : Wallet × World × List (Nat × RefreshedTransfer) :=
-  (bob2.provideOutOfBandConsignment world2 bobO consignment).toOption.get!
+  (bob2.provideOutOfBandConsignment (handOver world2 consignment) bobO oobPath).toOption.get!
 /-- Alice's consignment with an SPV proof at height 0, out of the bounds of its type. -/
 def unboundedCons : Consignment :=
   { consignment with bundles := consignment.bundles.map ({ · with spvProof := some default }) }
 
 -- a consignment that does not load within the bounds of its types is refused
-#guard (bob2.provideOutOfBandConsignment world2 bobO unboundedCons).map (·.2.2)
-  == .ok [(invoice.batchTransferIdx, ⟨some .failed, none⟩)]
+#guard (bob2.provideOutOfBandConsignment (handOver world2 unboundedCons) bobO oobPath).map (·.2.2)
+  == .error (.invalidFilePath oobPath)
 /-- The error of a call to the session's indexer once nothing answers at its URL. -/
 def indexerGone : Error :=
   .indexer (IndexerProtocol.electrum.indexerError IndexerProtocol.electrum.noAnswer)
 -- the receive takes its safe height and its witnesses from the session's indexer
-#guard (bob2.provideOutOfBandConsignment (world2.dropIndexer defaultIndexerUrl) bobO
-    consignment).map (·.2.2) == .error indexerGone
+#guard (bob2.provideOutOfBandConsignment
+    (handOver (world2.dropIndexer defaultIndexerUrl) consignment) bobO oobPath).map (·.2.2)
+  == .error indexerGone
+/-- That handover as a step: its result and the world it leaves. -/
+def goneStep : Result (Wallet × List (Nat × RefreshedTransfer)) × World :=
+  (bob2.provideOutOfBandConsignmentStep oobPath).run
+    (handOver (world2.dropIndexer defaultIndexerUrl) consignment)
+/-- The consignment paths `list_transfers` gives Bob's transfers in `world`. -/
+def bobPaths (world : World) : Result (List (Option String)) :=
+  (bob2.listTransfers world .anyOrNone).map (·.map (·.consignmentPath))
+-- the copy at the receive's path stays, where `list_transfers` finds it
+#guard goneStep.1.map (·.2) == .error indexerGone && bobPaths world2 == .ok [none] &&
+  bobPaths goneStep.2 ==
+    .ok [bob2.db.transfers.head?.map bob2.receiveConsignmentPath]
 def bob3 : Wallet := bobGot.1
 
 #guard bobGot.2.2 == [(invoice.batchTransferIdx, ⟨some .waitingBroadcast, none⟩)]
@@ -203,7 +215,8 @@ def donEnded : Wallet × World × OperationResult :=
 #guard donEnded.1.transferStatuses usdt |>.map (·.2.1) |>.contains .waitingConfirmations
 #guard (donEnded.2.1.chain.witnessOrd donBegun.2.txid) == .tentative
 -- the receiver sees the witness already on chain: no ACK round
-#guard ((donRecv.1.provideOutOfBandConsignment donEnded.2.1 bobO (sentOf donEnded)).map (·.2.2))
+#guard ((donRecv.1.provideOutOfBandConsignment (handOver donEnded.2.1 (sentOf donEnded)) bobO
+    oobPath).map (·.2.2))
   == .ok [(donRecv.2.batchTransferIdx, ⟨some .waitingConfirmations, none⟩)]
 def donIdx : Nat := ((donEnded.1.db.batchByTxid? donBegun.2.txid false).map (·.idx)).getD 0
 /-- Alice after a block confirms the donation. -/
@@ -211,6 +224,45 @@ def donDone : Wallet × World × List (Nat × RefreshedTransfer) :=
   (donEnded.1.refresh { donEnded.2.1 with chain := donEnded.2.1.chain.mine } aliceO).toOption.get!
 -- one confirmation settles it
 #guard donDone.2.2.lookup donIdx == some ⟨some .settled, none⟩
+
+/-! ## A donation its receiver broadcasts -/
+
+/-- A second indexer of the chain, Alice's session going online with it. -/
+def aliceIdxUrl : String := "ssl://alice.indexer:50002"
+def wAI : World := world2.withIndexer aliceIdxUrl (.electrs .bitcoinRegtest)
+def aliceAI : Wallet × Online × Result Unit := alice5.goOnline wAI (indexer := .electrum aliceIdxUrl)
+def lostRecv : Wallet × ReceiveData :=
+  received (bob1.blindReceive wAI none (.fungible 100) (wAI.now + 86400))
+/-- Alice's donation to Bob, begun. -/
+def lostBegun : Wallet × SendBeginResult :=
+  (aliceAI.1.sendBegin wAI aliceAI.2.1
+    [(usdt, [{ toBob with recipientId := lostRecv.2.recipientId, assignment := .fungible 100 }])]
+    true 1 1 (wAI.now + 3600)).toOption.get!
+def lostTx : Txid := lostBegun.2.psbt.txid
+/-- Its end once Alice's indexer is gone: the step's result and the world it leaves. -/
+def lostEnd : Result (Wallet × OperationResult) × World :=
+  (lostBegun.1.sendEndStep (lostBegun.1.signed lostBegun.2.psbt).toOption.get!).run
+    (wAI.dropIndexer aliceIdxUrl)
+/-- The consignment the failed end kept in its directory. -/
+def kept : Option Consignment := (lostEnd.2.filesOf alice5.fingerprint).sentConsignmentAt? usdt lostTx
+/-- The consignment path `list_transfers` gives for the donation in `world`. -/
+def lostPath (world : World) : Option (Option String) :=
+  ((lostBegun.1.listTransfers world (.id usdt)).toOption.bind fun l =>
+    l.find? (·.txid == some lostTx)).map (·.consignmentPath)
+
+-- the end fails broadcasting; the consignment it wrote stays in the operation's directory, where
+-- `list_transfers` finds it, and the donation is not on chain
+#guard lostEnd.1.map (·.2) == .error indexerGone
+#guard kept.isSome && lostPath wAI == some none &&
+  lostPath lostEnd.2 == some (some (lostBegun.1.sendConsignmentPath usdt lostTx))
+#guard lostEnd.2.chain.witnessOrd lostTx == .archived
+/-- Bob, on his own indexer, takes the kept consignment out of band. -/
+def lostGot : Wallet × World × List (Nat × RefreshedTransfer) :=
+  (lostRecv.1.provideOutOfBandConsignment (handOver lostEnd.2 kept.get!) bobO
+    oobPath).toOption.get!
+-- he broadcasts the donation's transaction from the consignment: it waits for confirmations
+#guard lostGot.2.2 == [(lostRecv.2.batchTransferIdx, ⟨some .waitingConfirmations, none⟩)] &&
+  lostGot.2.1.chain.witnessOrd lostTx == .tentative
 
 /-! ## Witness receive -/
 
@@ -223,7 +275,8 @@ def witBegun : Wallet × SendBeginResult :=
 def witEnded : Wallet × World × OperationResult :=
   (witBegun.1.sendEnd world2 aliceO (witBegun.1.signed witBegun.2.psbt)).toOption.get!
 def bobWit : Wallet × World × List (Nat × RefreshedTransfer) :=
-  (witRecv.1.provideOutOfBandConsignment witEnded.2.1 bobO (sentOf witEnded)).toOption.get!
+  (witRecv.1.provideOutOfBandConsignment (handOver witEnded.2.1 (sentOf witEnded)) bobO
+    oobPath).toOption.get!
 
 -- the witness transaction pays Bob's address at output 1 (output 0 is the commitment)
 #guard (witBegun.2.psbt.tx.outputs.map (·.value)).take 2 == [0, 1000]
@@ -250,7 +303,7 @@ def twoEnded : Wallet × World × OperationResult :=
   (twoBegun.1.sendEnd world2 aliceO (twoBegun.1.signed twoBegun.2.psbt)).toOption.get!
 def twoGot : Wallet × World × List (Nat × RefreshedTransfer) :=
   let c := (sentOf twoEnded)
-  (twoB.1.provideOutOfBandConsignment twoEnded.2.1 bobO c).toOption.get!
+  (twoB.1.provideOutOfBandConsignment (handOver twoEnded.2.1 c) bobO oobPath).toOption.get!
 /-- The outputs of the transaction that wait for their receive. -/
 def waitingOuts (w : Wallet) : List UInt32 :=
   (w.db.txos.filter fun t => t.outpoint.txid == twoBegun.2.txid && t.pendingWitness).map
@@ -287,7 +340,7 @@ def confEnded : Wallet × World × OperationResult :=
   (confBegun.1.sendEnd world2 aliceO (confBegun.1.signed confBegun.2.psbt)).toOption.get!
 def confGot : Wallet × World × List (Nat × RefreshedTransfer) :=
   let c := (sentOf confEnded)
-  (conf3.1.provideOutOfBandConsignment confEnded.2.1 bobO c).toOption.get!
+  (conf3.1.provideOutOfBandConsignment (handOver confEnded.2.1 c) bobO oobPath).toOption.get!
 def confDone : Wallet × World × List (Nat × RefreshedTransfer) :=
   (confGot.1.refresh { confGot.2.1 with chain := confGot.2.1.chain.mine } bobO).toOption.get!
 -- both outputs wait for their receives
@@ -330,7 +383,7 @@ def carolWorld : World := { carolEnded.2.1 with chain := carolEnded.2.1.chain.mi
 -- Carol takes the consignment and refreshes: the donation settles on the unspent output
 def carolGot : Wallet × World × List (Nat × RefreshedTransfer) :=
   let c := (sentOf carolEnded)
-  (carolRecv.1.provideOutOfBandConsignment carolWorld carolO c).toOption.get!
+  (carolRecv.1.provideOutOfBandConsignment (handOver carolWorld c) carolO oobPath).toOption.get!
 def carolDone : Wallet × World × List (Nat × RefreshedTransfer) :=
   (carolGot.1.refresh carolGot.2.1 carolO).toOption.get!
 #guard carolDone.2.2 == [(carolRecv.2.batchTransferIdx, ⟨some .settled, none⟩)]

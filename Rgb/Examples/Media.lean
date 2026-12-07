@@ -12,7 +12,7 @@ given with an out-of-band consignment, and the consistency check of going online
 namespace Rgb.Examples.MediaScenario
 
 open Rgb Rgb.Lib
-open WalletScenario (alice2 alice3 sentOf)
+open WalletScenario (alice2 alice3 sentOf handOver oobPath)
 open TransferScenario (alice5 aliceO bob1 bobO world2 received)
 open ProxyTransferScenario (wp endpoint opExp refreshed reported proxyOf url Refreshed)
 
@@ -201,7 +201,8 @@ def consO : Consignment :=
   sentOf r.toOption.get!
 /-- The statuses Bob's provision of it gives, with the media files given. -/
 def providedO (paths : List String) : Result (List (Nat × RefreshedTransfer) × Backup.Fs) :=
-  (rO.1.provideOutOfBandConsignment wU bobO consO paths).map fun (_, world, out) => (out, world.fs)
+  (rO.1.provideOutOfBandConsignment (handOver wU consO) bobO oobPath paths).map
+    fun (_, world, out) => (out, world.fs)
 -- the files given are read first: a missing one fails the provision
 #guard (providedO ["/src/none"]).map (·.1) == .error (.io "No such file or directory (os error 2)")
 -- without its media the consignment is refused, failing the receive; with it, it is accepted

@@ -211,7 +211,8 @@ def eveI2 : Wallet := failThenSync eveI1 eveP2.2.2.batchTransferIdx
 
 /-- Eve takes the donation's consignment once it is mined. -/
 def eveGot : Wallet × World × List (Nat × RefreshedTransfer) :=
-  (eveRecv.1.provideOutOfBandConsignment wDonated eveO (sentOf donated)).toOption.get!
+  (eveRecv.1.provideOutOfBandConsignment (handOver wDonated (sentOf donated)) eveO
+    oobPath).toOption.get!
 def eveSettled : Wallet :=
   (eveGot.1.refresh (mined eveGot.2.1) eveO (skipSync := true)).toOption.get!.1
 -- skipping the sync, it settles with its TXO not existing, no longer waiting

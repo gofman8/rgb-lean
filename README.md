@@ -187,7 +187,10 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
   listing, failing and deleting transfers; input selection shared by the assets
   of a send, the state it moves along, change slots, UTXOs reserved by another
   operation; a transition's and a genesis's assignments sorted by seal; a received consignment out of the
-  bounds of its types refused; a receive and a refresh without the session's indexer; unspents (with their derivation indexes), transfers and assets as the listings show them; vanilla
+  bounds of its types refused; a receive and a refresh without the session's indexer, the
+  out-of-band copy kept after the receive fails; a donation whose sender's broadcast fails, the
+  consignment its end kept handed over out of band and its transaction broadcast by the
+  receiver; unspents (with their derivation indexes), transfers and assets as the listings show them; vanilla
   transactions ended twice; fee rates a node refuses; drains BDK refuses; an immature
   coinbase output in the balances and out of the coin selection; a donated
   witness output `send_btc` does not spend before its receive is refreshed; the
@@ -515,9 +518,10 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
   maps in no set order, and its random draws (the MPC entropy and the seal blindings without a
   static blinding) come from an `entropy` argument. A PSBT it colors carries no RGB data, and
   the parse-back check of a stripped PSBT never fails; `load_fascia` reads no size bound.
-- Transfer files are outside the file system: an operation's directory is its `PendingOp` and a
-  receive's consignment is in `World.files`; `list_transfers` gives their paths in the wallet
-  directory. A consignment an `_end` writes, and the copy `provide_out_of_band_consignment` makes,
-  are kept only when the call succeeds, where rgb-lib keeps them when a later step fails.
+- Transfer files are outside the file system: an operation's directory is its `PendingOp`, but
+  for the consignments it writes, which are in `World.files` with a receive's; `list_transfers`
+  gives their paths in the wallet directory. A call that fails gives no world: the consignments an
+  `_end` writes and the copy `provide_out_of_band_consignment` makes before a later step fails
+  are in the world its step leaves (`sendEndStep`, `provideOutOfBandConsignmentStep`).
 
 [rgb-lib]: https://github.com/RGB-Tools/rgb-lib

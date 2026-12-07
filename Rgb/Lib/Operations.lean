@@ -240,8 +240,8 @@ def operationEndStep (w : Wallet) (p : Psbt) (kind : TypeOfTransition) :
         (some spv)).mapError stockError)
       stock := stock.storeSpvProofs proofs
       cons := cons ++ [(assetId, c)]
+  if !cons.isEmpty then w.modifyFiles (·.writeSent txid cons)
   let hashes := cons.map fun (a, c) => (a, (ProxyCrypto.Payload.consignment c).hash)
-  let op := { op with consignments := cons }
   let now ← Net.now
   let w : Wallet :=
     { w with stock, pending := w.pending.map fun p => if p.txid == txid then op else p }

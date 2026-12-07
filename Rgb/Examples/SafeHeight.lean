@@ -34,7 +34,8 @@ def toCarolEnd : Wallet × World × OperationResult :=
   (toCarol.1.sendEnd wC1 aliceOnC.2.1 (toCarol.1.signed toCarol.2.psbt)).toOption.get!
 def wC2 : World := toCarolEnd.2.1
 def carolGot : Wallet × World × List (Nat × RefreshedTransfer) :=
-  (carolRecv.1.provideOutOfBandConsignment wC2 carolO (sentOf toCarolEnd)).toOption.get!
+  (carolRecv.1.provideOutOfBandConsignment (handOver wC2 (sentOf toCarolEnd)) carolO
+    oobPath).toOption.get!
 def carolSettled : Wallet := (carolGot.1.refresh wC2 carolO).toOption.get!.1
 
 -- with zero confirmations a transaction in the mempool settles
@@ -51,7 +52,8 @@ def toBobEnd : Wallet × World × OperationResult :=
   (toBob.1.sendEnd wC2 carolO (toBob.1.signed toBob.2.psbt)).toOption.get!
 def wC3 : World := toBobEnd.2.1
 def bobGot : Wallet × World × List (Nat × RefreshedTransfer) :=
-  (bobRecv.1.provideOutOfBandConsignment wC3 bobO (sentOf toBobEnd)).toOption.get!
+  (bobRecv.1.provideOutOfBandConsignment (handOver wC3 (sentOf toBobEnd)) bobO
+    oobPath).toOption.get!
 
 -- the consignment carries Alice's unconfirmed transfer to Carol: unsafe history
 #guard (sentOf toBobEnd).bundles.length == 2

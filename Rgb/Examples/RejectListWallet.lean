@@ -110,7 +110,7 @@ def wk : World := rlW0.withRejectList rkUrl
 the burn keeps. -/
 def burnMined (n : Nat) (body : String) : World × Consignment :=
   let r := (aliceRl.burn (wr body) aliceO rj n).toOption.get!
-  let kept := ((r.1.pending.find? (·.txid == r.2.2.txid)).map (·.consignments)).getD []
+  let kept := (r.2.1.filesOf r.1.fingerprint).sentConsignments r.2.2.txid
   (mined r.2.1, (kept.headD default).2)
 /-- The 30 burned in full. -/
 def burnFull : World × Consignment := burnMined 30 ""
@@ -191,7 +191,8 @@ def paid : Opout := ((rlCons.bundles.flatMap (·.bundle.knownTransitions)).find?
   |>.getD default
 /-- Bob's out-of-band receive with the list serving `body`: the status of his receive. -/
 def bobGets (body : String) : Result (List (Option TransferStatus)) :=
-  (bobRl.1.provideOutOfBandConsignment (rlEnded.2.1.withRejectList rlUrl body) bobO rlCons).map
+  (bobRl.1.provideOutOfBandConsignment (handOver (rlEnded.2.1.withRejectList rlUrl body) rlCons)
+    bobO oobPath).map
     fun r => r.2.2.map (·.2.updatedStatus)
 
 -- nothing rejected: accepted, waiting for the broadcast
@@ -206,8 +207,8 @@ def bobGets (body : String) : Result (List (Option TransferStatus)) :=
 #guard bobGets s!"{o100}\n!{o100}" == .ok [some .waitingBroadcast]
 #guard bobGets s!"{o100}\n!{paid}" == .ok [some .waitingBroadcast]
 -- a list that cannot be read is an error: the receive stays waiting
-#guard (bobRl.1.provideOutOfBandConsignment { rlEnded.2.1 with rejectListServers := [] } bobO
-    rlCons).map (fun _ => ())
+#guard (bobRl.1.provideOutOfBandConsignment
+    (handOver { rlEnded.2.1 with rejectListServers := [] } rlCons) bobO oobPath).map (fun _ => ())
   == .error (.rejectListService s!"error sending request for url ({rlUrl})")
 /-- The operations DAG of Bob's consignment, as phase 1 builds it for a receive. -/
 def rlDag : Option (List Rgb.DagNode) :=

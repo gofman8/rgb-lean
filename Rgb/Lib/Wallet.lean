@@ -59,7 +59,24 @@ structure WalletFiles where
   /-- Consignments handed over out of band, copied to their receive's path, by transfer index
   (`rcv_compose.rgb`). -/
   provided : List (Nat × Consignment) := []
+  /-- The consignments each operation wrote, by txid, then asset (`consignment_out` in the
+  operation's directory). -/
+  sent : List (Txid × List (String × Consignment)) := []
   deriving Repr, Inhabited
+
+/-- The consignments the operation of `txid` wrote, by asset. -/
+def WalletFiles.sentConsignments (f : WalletFiles) (txid : Txid) : List (String × Consignment) :=
+  (f.sent.lookup txid).getD []
+
+/-- The consignment the operation of `txid` wrote for `assetId`. -/
+def WalletFiles.sentConsignmentAt? (f : WalletFiles) (assetId : String) (txid : Txid) :
+    Option Consignment :=
+  (f.sentConsignments txid).lookup assetId
+
+/-- The files with the consignments the operation of `txid` writes, over those it wrote. -/
+def WalletFiles.writeSent (f : WalletFiles) (txid : Txid) (cons : List (String × Consignment)) :
+    WalletFiles :=
+  { f with sent := (f.sent.filter (·.1 != txid)) ++ [(txid, cons)] }
 
 /-- The handle `go_online` returns; it must match the wallet's online session. -/
 structure Online where
@@ -374,14 +391,6 @@ def operation? (w : Wallet) (txid : Txid) : Option PendingOp := w.pending.find? 
 
 /-- The directory of the operation of `txid` holds its unsigned PSBT: every begin writes it. -/
 def psbtOnDisk (w : Wallet) (txid : Txid) : Bool := w.pending.any (·.txid == txid)
-
-/-- The consignments the operation of `txid` wrote, by asset. -/
-def sentConsignments (w : Wallet) (txid : Txid) : List (String × Consignment) :=
-  ((w.operation? txid).map (·.consignments)).getD []
-
-/-- The consignment the operation of `txid` wrote for `assetId`. -/
-def sentConsignmentAt? (w : Wallet) (assetId : String) (txid : Txid) : Option Consignment :=
-  (w.pending.find? (·.txid == txid)).bind (·.consignments.lookup assetId)
 
 /-- A received consignment is at `path`: one downloaded or handed over out of band for a
 transfer whose receive path it is. -/
@@ -791,7 +800,8 @@ def transferView (w : Wallet) (files : WalletFiles) (t : DbTransfer) (a : DbAsse
     | .send | .burn | .link | .mint => do
       let txid ← b.txid
       let id ← a.assetId
-      if (w.sentConsignmentAt? id txid).isSome then some (w.sendConsignmentPath id txid) else none
+      if (files.sentConsignmentAt? id txid).isSome then some (w.sendConsignmentPath id txid)
+      else none
     | .inflation => none
     | .receiveBlind | .receiveWitness =>
       let p := w.receiveConsignmentPath t

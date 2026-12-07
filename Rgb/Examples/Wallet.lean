@@ -372,10 +372,17 @@ def stolenWorld : World :=
 #guard (alice3.goOnline stolenWorld).2.2 matches .error (.inconsistency _)
 #guard !registers stolenWorld && (alice3.goOnline stolenWorld).1.checkOnline onl == .ok ()
 
+/-- Where a receiver keeps a consignment handed over out of band. -/
+def oobPath : String := "/oob/consignment.rgb"
+
+/-- The world with consignment `c` handed over out of band as the file at `oobPath`. -/
+def handOver (w : World) (c : Consignment) : World :=
+  { w with fs := w.fs.write oobPath (.rgb (c.save true) 1000) }
+
 /-- The consignment of the first asset of the operation an end reports, read back from the
 operation's directory. -/
 def sentOf (e : Wallet × World × OperationResult) : Consignment :=
-  ((e.1.sentConsignments e.2.2.txid).headD default).2
+  (((e.2.1.filesOf e.1.fingerprint).sentConsignments e.2.2.txid).headD default).2
 
 /-- The operation of `t` that wallet `w` prepared, read back from its directory. -/
 def opOf (w : Wallet) (t : Txid) : PendingOp := (w.operation? t).getD default

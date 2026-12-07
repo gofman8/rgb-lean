@@ -286,14 +286,17 @@ def donTx : Txid := donBegun.2.psbt.txid
 def donIdx : Nat := donBegun.2.batchTransferIdx.get!
 def aliceDF : Wallet :=
   (consumeFascia donBegun.1 (opOf donBegun.1 donTx).fascia.get! none).toOption.get!
-def aliceDC : Wallet := (createConsignments aliceDF world2 (.ok donBegun.2.psbt)).toOption.get!
+def createdD : Wallet × World :=
+  (createConsignments aliceDF world2 (.ok donBegun.2.psbt)).toOption.get!
+def aliceDC : Wallet := createdD.1
 def signedD : Except String Psbt := aliceDC.signed donBegun.2.psbt
 def donEnded : Result (Wallet × World × OperationResult) :=
-  sendEndDbUpdateOnly aliceDC world2 aliceO signedD
+  sendEndDbUpdateOnly aliceDC createdD.2 aliceO signedD
 
 #guard aliceDF.stock.ord? donTx == some .tentative
-#guard (donBegun.1.sentConsignmentAt? usdt donTx).isNone
-#guard (aliceDC.sentConsignmentAt? usdt donTx).map (·.bundles.map (·.witnessId)) == some [donTx]
+#guard ((world2.filesOf alice5.fingerprint).sentConsignmentAt? usdt donTx).isNone
+#guard ((createdD.2.filesOf alice5.fingerprint).sentConsignmentAt? usdt donTx).map
+    (·.bundles.map (·.witnessId)) == some [donTx]
 -- broadcast, waiting for confirmations, with the begin's batch and entropy
 #guard donEnded.map (·.2.2) == .ok ⟨donTx, donIdx, donBegun.2.details.entropy⟩
 #guard donEnded.map (fun (w, wd, _) => (statusOf w donIdx, (wd.chain.findMempool? donTx).isSome))
@@ -314,13 +317,13 @@ def donEnded : Result (Wallet × World × OperationResult) :=
 #guard (sendEndDbUpdateOnly aliceDC world2 aliceO (.error "bad")).map (·.2.2) ==
   .error (.invalidPsbt "bad")
 -- `create_consignments` refusals: the PSBT, another wallet's, inputs without values
-#guard (createConsignments aliceDF world2 (.error "bad")).map (·.pending.length) ==
+#guard (createConsignments aliceDF world2 (.error "bad")).map (·.1.pending.length) ==
   .error (.invalidPsbt "bad")
-#guard (createConsignments bob1 world2 (.ok donBegun.2.psbt)).map (·.pending.length) ==
+#guard (createConsignments bob1 world2 (.ok donBegun.2.psbt)).map (·.1.pending.length) ==
   .error (.unknownTransfer (toString donTx))
 #guard (createConsignments aliceDF world2
     (.ok { donBegun.2.psbt with inputs := donBegun.2.psbt.inputs.map fun _ => {} })).map
-    (·.pending.length) ==
+    (·.1.pending.length) ==
   .error (.internal ("Error from bdk extracting TX: One of the inputs lacked value information " ++
     "(witness_utxo or non_witness_utxo)"))
 

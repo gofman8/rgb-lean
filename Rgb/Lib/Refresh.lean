@@ -323,13 +323,6 @@ inductive ReceiveMode where
   | proxy (d : ProxyReceiveData)
   deriving DecidableEq, Repr, Inhabited
 
-/-- The wallet's files in the world. -/
-def files (w : Wallet) : Net WalletFiles := do return (← get).filesOf w.fingerprint
-
-/-- Change the wallet's files in the world: the change stays when the step fails afterwards. -/
-def modifyFiles (w : Wallet) (f : WalletFiles → WalletFiles) : Net Unit :=
-  modify fun world => world.setFiles w.fingerprint (f (world.filesOf w.fingerprint))
-
 /-- What a recipient saves of a downloaded transfer (`record_received_consignment`): its rows,
 and the consignment with its metadata in its files. -/
 def recordReceived (w : Wallet) (tr : DbTransfer) (d : ProxyReceiveData) (file : Payload) :
@@ -792,38 +785,49 @@ def processReceived (w : Wallet) (b : DbBatchTransfer) (file : Payload) (mode : 
     return (w.setStatus bi .waitingSafeHeight now, some .waitingSafeHeight)
   w.ackConsignment b tr mode (payingTx.filter Tx.fullySigned) (mint := payingClaim.isSome)
 
-/-- Hand over a consignment received out of band (`provide_out_of_band_consignment`):
-every pending out-of-band receive it pays is processed with the media files given, reported as
-`refresh` reports it. -/
-def provideOutOfBandConsignment (w : Wallet) (world : World) (o : Online) (c : Consignment)
-    (mediaFilePaths : List String := []) :
-    Result (Wallet × World × List (Nat × RefreshedTransfer)) := do
-  w.checkOnline o
-  let now := world.now
+/-- `provide_out_of_band_consignment` as a step: the file at `consignmentPath` must load as a
+transfer consignment within the bounds of its types (`invalidFilePath` for a missing file, bytes
+that do not decode, a bound broken or a contract) before any receive is matched; every pending
+out-of-band receive it pays is then processed with the media files given, reported as `refresh`
+reports it, after the file is copied to the receive's path, where the copy stays when a later
+step fails. -/
+def provideOutOfBandConsignmentStep (w : Wallet) (consignmentPath : String)
+    (mediaFilePaths : List String := []) : Net (Wallet × List (Nat × RefreshedTransfer)) := do
+  let world ← get
+  let some c := (match world.fs.get? consignmentPath with
+      | some (.rgb f _) =>
+        (f.loadConsignment true).toOption.bind fun c =>
+          (UncheckedConsignment.mk c).intoChecked.toOption
+      | _ => none) | throw (.invalidFilePath consignmentPath)
   let cands := w.db.batchTransfers.filter fun b =>
     b.incoming && b.status == .waitingCounterparty &&
     (w.db.assetTransfersOf b.idx).any fun at_ =>
       (at_.assetId.isNone || at_.assetId == some (toString c.contractId)) &&
       (w.db.transfersOf at_.idx).any fun t =>
-        w.db.usesOutOfBand t &&
-        (t.recipientId.bind fun r => (Beneficiary.parse r).toOption).any fun (_, b) => !(findPayments c b).isEmpty
-  if cands.isEmpty then
-    throw (.cannotProvideOutOfBandConsignment "no pending receive transfer matches the provided consignment")
-  let step : Net (Wallet × List (Nat × RefreshedTransfer)) := do
-    let mut w := w
-    let mut out : List (Nat × RefreshedTransfer) := []
-    for b in cands do
-      -- the copy at the receive's path, where the later refresh steps read it
-      if let some (_, tr) := w.db.incomingTransfer? b.idx then
-        w.modifyFiles fun f =>
-          { f with provided := (f.provided.filter (·.1 != tr.idx)) ++ [(tr.idx, c)] }
-      let (w', st) ← w.processReceived b (.consignment c) (.outOfBand mediaFilePaths)
-      w := w'
-      out := out ++ [(b.idx, ⟨st, none⟩)]
-    return (w, out)
-  let (r, world) := step.exec world
+        w.db.usesOutOfBand t && (t.recipientId.bind fun r => (Beneficiary.parse r).toOption).any
+          fun (_, b) => !(findPayments c b).isEmpty
+  if cands.isEmpty then throw (.cannotProvideOutOfBandConsignment
+    "no pending receive transfer matches the provided consignment")
+  let mut w := w
+  let mut out : List (Nat × RefreshedTransfer) := []
+  for b in cands do
+    -- the copy at the receive's path, where the later refresh steps read it
+    if let some (_, tr) := w.db.incomingTransfer? b.idx then
+      w.modifyFiles fun f =>
+        { f with provided := (f.provided.filter (·.1 != tr.idx)) ++ [(tr.idx, c)] }
+    let (w', st) ← w.processReceived b (.consignment c) (.outOfBand mediaFilePaths)
+    w := w'
+    out := out ++ [(b.idx, ⟨st, none⟩)]
+  return (w.updateBackupInfo world.now, out)
+
+/-- `provide_out_of_band_consignment`: online, then `provideOutOfBandConsignmentStep`. -/
+def provideOutOfBandConsignment (w : Wallet) (world : World) (o : Online)
+    (consignmentPath : String) (mediaFilePaths : List String := []) :
+    Result (Wallet × World × List (Nat × RefreshedTransfer)) := do
+  w.checkOnline o
+  let (r, world) := (w.provideOutOfBandConsignmentStep consignmentPath mediaFilePaths).exec world
   let (w, out) ← r
-  return (w.updateBackupInfo now, world, out)
+  return (w, world, out)
 
 /-- `save_received_consignment`: decrypt a downloaded consignment, check its hash and keep it
 with its metadata; one that fails is refused, and its proxy may drop it. -/

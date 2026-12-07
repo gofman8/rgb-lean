@@ -298,8 +298,8 @@ def bobToAlice : Wallet × World × OperationResult :=
   let b := (bobDoneM.1.sendBegin wm4 bobMO [(bfa, [r])] false 1 1 (wm4.now + 3600)).toOption.get!
   (b.1.sendEnd wm4 bobMO (b.1.signed b.2.psbt)).toOption.get!
 -- the mint's lock cannot be checked without an RPC URL: the receive waits, its status unchanged
-#guard ((aliceRcv.1.provideOutOfBandConsignment bobToAlice.2.1 aliceNoChains.2.1
-    (sentOf bobToAlice)).map (·.2.2))
+#guard ((aliceRcv.1.provideOutOfBandConsignment (handOver bobToAlice.2.1 (sentOf bobToAlice))
+    aliceNoChains.2.1 oobPath).map (·.2.2))
   == .ok [(aliceRcv.2.batchTransferIdx, ⟨none, none⟩)]
 
 /-! ## An expired lock -/
@@ -513,7 +513,8 @@ def give (w : Wallet) (world : World) (id : String) (a : Assignment) (d : Receiv
 def gave1 : Wallet × World × OperationResult :=
   give aliceD.1 wD1 everyBfa .mintRight danR1.2
 def danGot1 : Wallet × World × List (Nat × RefreshedTransfer) :=
-  (danR1.1.provideOutOfBandConsignment gave1.2.1 danO (sentOf gave1)).toOption.get!
+  (danR1.1.provideOutOfBandConsignment (handOver gave1.2.1 (sentOf gave1)) danO
+    oobPath).toOption.get!
 /-- Dan's second receive, on the UTXO due to hold the mint right. -/
 def wD2 : World := gave1.2.1.setTime (gave1.2.1.now + 10)
 def danR2 : Wallet × ReceiveData :=
@@ -521,7 +522,7 @@ def danR2 : Wallet × ReceiveData :=
 /-- What Dan's second receive reports for a donation of `a` of asset `id`. -/
 def danSecond (id : String) (a : Assignment) : Result (List (Nat × RefreshedTransfer)) :=
   let g := give gave1.1 wD2 id a danR2.2
-  (danR2.1.provideOutOfBandConsignment g.2.1 danO (sentOf g)).map (·.2.2)
+  (danR2.1.provideOutOfBandConsignment (handOver g.2.1 (sentOf g)) danO oobPath).map (·.2.2)
 -- the first mint right is accepted
 #guard danGot1.2.2 == [(danR1.2.batchTransferIdx, ⟨some .waitingConfirmations, none⟩)]
 -- a second one to the UTXO due to hold the first is refused; an amount of another asset is not

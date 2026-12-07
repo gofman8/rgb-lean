@@ -370,13 +370,12 @@ def genConsignments (w : Wallet) (world : World) (op : PendingOp) (fascia : Fasc
 /-- `create_consignments` of a begin's PSBT: the PSBT read, the operation's end data, then its
 consignments into its directory; no kind or donation check. -/
 def createConsignments (w : Wallet) (world : World) (psbt : Except String Psbt) :
-    Result Wallet := do
+    Result (Wallet × World) := do
   let p ← readPsbt psbt
   let (op, fascia) ← transferEndData w p
   let (stock, cons) ← genConsignments w world op fascia
-  let set (q : PendingOp) : PendingOp := if q.txid == op.txid then { q with consignments := cons }
-    else q
-  return { w with stock, pending := w.pending.map set }
+  let files := (world.filesOf w.fingerprint).writeSent op.txid cons
+  return ({ w with stock }, world.setFiles w.fingerprint files)
 
 /-- `send_end_db_update_only` as a step on the signed PSBT: an operation saved by a begin ends only
 while initiated (`cannotEndTransfer`); its end data; a donation send only (`wrongOperation`);
@@ -393,7 +392,9 @@ def sendEndDbUpdateOnlyStep (w : Wallet) (p : Psbt) : Net (Wallet × OperationRe
   broadcastTx w signed
   let now ← Net.now
   let w := w.afterBroadcast signed now
-  let hashes ← Net.ofResult (op.recipients.mapM fun (a, _) => match op.consignments.lookup a with
+  let files ← w.files
+  let hashes ← Net.ofResult (op.recipients.mapM fun (a, _) =>
+    match files.sentConsignmentAt? a txid with
     | some c => .ok (a, (ProxyCrypto.Payload.consignment c).hash)
     | none => .error (.io Backup.notFound))
   let w := w.updateOrSaveTransfers op .waitingConfirmations hashes now

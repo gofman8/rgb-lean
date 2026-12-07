@@ -91,7 +91,7 @@ def oobWorld : World :=
   { world2 with fs := fs.write "/in/notes.txt" (.file "hello") }
 /-- What providing the file at `p` to Bob's wallet `w` reports, or its error. -/
 def provided (w : Wallet) (o : Online) (p : String) : Result (List (Nat × RefreshedTransfer)) :=
-  (w.provideOutOfBandConsignmentFile oobWorld o p).map (·.2.2)
+  (w.provideOutOfBandConsignment oobWorld o p).map (·.2.2)
 -- from a file, the receive goes as with the consignment itself
 #guard provided bob2 bobO "/in/transfer.rgb" == .ok bobGot.2.2
 -- online first; then a file that loads as a transfer consignment: not a missing file, a
@@ -247,7 +247,7 @@ def got130 (w : Wallet) : Wallet × World × ReceiveData × Wallet :=
   let b :=
     (aliceInf.1.sendBegin wInf aliceO [(ifaId, [to])] false 1 1 (wInf.now + 3600)).toOption.get!
   let e := (b.1.sendEnd wInf aliceO (b.1.signed b.2.psbt)).toOption.get!
-  let g := (r.1.provideOutOfBandConsignment e.2.1 bobO (sentOf e)).toOption.get!
+  let g := (r.1.provideOutOfBandConsignment (handOver e.2.1 (sentOf e)) bobO oobPath).toOption.get!
   (g.1, e.2.1, r.2, e.1)
 /-- The known circulating supply of the asset in a wallet. -/
 def knownSupply (w : Wallet) : Option Nat := (w.db.asset? ifaId).bind (·.knownCirculatingSupply)

@@ -57,7 +57,7 @@ def ifaPaid (asked paid : Assignment) (donation : Bool := false) :
   let to : Recipient := { recipientId := r.2.recipientId, assignment := paid }
   let (a, op) ← aliceInf.1.sendBegin wInf aliceO [(ifaId, [to])] donation 1 1 (wInf.now + 3600)
   let e ← a.sendEnd wInf aliceO (a.signed op.psbt)
-  let (w, _, out) ← r.1.provideOutOfBandConsignment e.2.1 bobO (sentOf e)
+  let (w, _, out) ← r.1.provideOutOfBandConsignment (handOver e.2.1 (sentOf e)) bobO oobPath
   return (w, out)
 /-- The statuses a handover reports. -/
 def handover (r : Result (Wallet × List (Nat × RefreshedTransfer))) :

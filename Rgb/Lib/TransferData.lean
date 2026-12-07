@@ -44,8 +44,6 @@ structure PendingOp where
   donation : Bool := false
   minConfirmations : Nat := 1
   expiration : Option Nat := none
-  /-- Consignment per asset, written at `_end`. -/
-  consignments : List (String × Consignment) := []
   /-- Recipients per asset, in asset id order: one entry per asset of the operation. -/
   recipients : List (String × List LocalRecipient) := []
   /-- Where proxy recipients post their ACK (`rpc://` text, as given). -/

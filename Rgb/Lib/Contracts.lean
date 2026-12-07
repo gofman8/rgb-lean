@@ -4,11 +4,10 @@ import Rgb.Lib.Refresh
 # Contracts, fees and PSBTs
 
 `import_contract` adds a contract the wallet holds no state of from a contract file (validated
-with the wallet's network, refused when already known), `export_contract` writes the
-genesis-only consignment of a known asset to a file in a directory, and
-`provide_out_of_band_consignment` takes a transfer consignment file. `get_fee_estimation` reads the
-session's indexer's estimate for a target in blocks, in sat/vB, as an exact rational where rgb-lib
-computes an `f64`.
+with the wallet's network, refused when already known), and `export_contract` writes the
+genesis-only consignment of a known asset to a file in a directory. `get_fee_estimation` reads
+the session's indexer's estimate for a target in blocks, in sat/vB, as an exact rational where
+rgb-lib computes an `f64`.
 -/
 
 namespace Rgb.Lib
@@ -79,21 +78,6 @@ def exportContract (w : Wallet) (world : World) (assetId destinationDir : String
   if world.fs.exists_ path then throw (.fileAlreadyExists path)
   let fs := world.fs.write path (.rgb (c.save false) (contractFileSize c))
   return ({ world with fs }, path)
-
-/-- `provide_out_of_band_consignment` of the file at `consignmentPath`: online, then the file
-must load as a transfer consignment within the bounds of its types (`invalidFilePath` for a
-missing file, bytes that do not decode, a bound broken or a contract), before any receive is
-matched; then `provideOutOfBandConsignment` with the media files given. -/
-def provideOutOfBandConsignmentFile (w : Wallet) (world : World) (o : Online)
-    (consignmentPath : String) (mediaFilePaths : List String := []) :
-    Result (Wallet × World × List (Nat × RefreshedTransfer)) := do
-  w.checkOnline o
-  let some c := (match world.fs.get? consignmentPath with
-      | some (.rgb f _) =>
-        (f.loadConsignment true).toOption.bind fun c =>
-          (UncheckedConsignment.mk c).intoChecked.toOption
-      | _ => none) | throw (.invalidFilePath consignmentPath)
-  w.provideOutOfBandConsignment world o c mediaFilePaths
 
 /-- `inspect_fascia` of a wallet: the PSBT, then the fascia file; every PSBT input must carry the
 output it spends and pay the wallet. Each bundle's inputs resolve from the allocations the stash

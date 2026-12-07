@@ -87,9 +87,9 @@ def burnIdx : Nat := batchOf burned.1 burned.2.2.txid
   == [(true, [(.input, .fungible 30), (.input, .fungible 100), (.change, .fungible 90)])]
 #guard ((burned.1.listTransfers burned.2.1 (.id inf)).map fun l =>
     (l.filter (·.kind == .burn)).map (·.assignments)) == .ok [[.fungible 90]]
-/-- The consignments wallet `w` keeps with the operation of transaction `t`. -/
-def keptOf (w : Wallet) (t : Txid) : List (String × Consignment) :=
-  ((w.pending.find? (·.txid == t)).map (·.consignments)).getD []
+/-- The consignments wallet `w` keeps in `world` with the operation of transaction `t`. -/
+def keptOf (w : Wallet) (world : World) (t : Txid) : List (String × Consignment) :=
+  (world.filesOf w.fingerprint).sentConsignments t
 /-- The hash of each consignment, as a transfer row records it. -/
 def hashesOf (cs : List (String × Consignment)) : List (Option String) :=
   cs.map fun (_, c) => some (ProxyCrypto.Payload.consignment c).hash
@@ -97,7 +97,7 @@ def hashesOf (cs : List (String × Consignment)) : List (Option String) :=
 def validOn (cs : List (String × Consignment)) (world : World) : List Bool :=
   cs.map fun (_, c) => (c.validate true Schemas.ifaRules (world.chain.resolver .bitcoinRegtest)
     { chainNet := .bitcoinRegtest }) matches .ok _
-def burnCons : List (String × Consignment) := keptOf burned.1 burned.2.2.txid
+def burnCons : List (String × Consignment) := keptOf burned.1 burned.2.1 burned.2.2.txid
 -- its end builds the consignment proving it, carrying the burn, valid once the burn is mined;
 -- its hash is on the burn's row
 #guard burnCons.map (fun (a, c) => (a, c.bundles.any fun wb =>
@@ -173,10 +173,10 @@ def burnEnded : Result (Wallet × World × OperationResult) :=
 #guard statusOf burnBegun.1 burnBegunIdx == some .initiated &&
   burnBegun.1.db.reservedColored == burnBegun.2.psbt.tx.inputs.map (·.prevout)
 -- its end also gives the burn's row the hash of the consignment it keeps
-#guard burnEnded.map (fun (w, _, r) => (r.batchTransferIdx == burnBegunIdx,
+#guard burnEnded.map (fun (w, world, r) => (r.batchTransferIdx == burnBegunIdx,
     statusOf w burnBegunIdx, w.db.reservedColored,
     (w.db.transfersOfBatch burnBegunIdx).map (·.consignmentHash)
-      == hashesOf (keptOf w burnBegun.2.txid)))
+      == hashesOf (keptOf w world burnBegun.2.txid)))
   == .ok (true, some .waitingConfirmations, [], true)
 /-- What an end gives. -/
 def endOf (r : Result (Wallet × World × OperationResult)) : Result OperationResult :=
@@ -201,8 +201,8 @@ def linkDryEnded : Result (Wallet × World × OperationResult) :=
 #guard linkDryEnded.map (fun (w, world, r) =>
     (statusOf w r.batchTransferIdx, (w.db.asset? inf).bind (·.linkedToContract),
       (w.db.transfersOfBatch r.batchTransferIdx).map (·.consignmentHash)
-        == hashesOf (keptOf w linkDry.2.txid),
-      validOn (keptOf w linkDry.2.txid) { world with chain := world.chain.mine }))
+        == hashesOf (keptOf w world linkDry.2.txid),
+      validOn (keptOf w world linkDry.2.txid) { world with chain := world.chain.mine }))
   == .ok (some .waitingConfirmations, some "rgb:other", true, [true])
 -- a contract the wallet does not know is linked by a contract id holding its text, which the
 -- child does not link from
