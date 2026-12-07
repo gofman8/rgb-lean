@@ -629,12 +629,14 @@ def zipDir (fs : Fs) (walletDir : String) : List Entry :=
   if base == rgbRuntimeDeletingDir then [] else { name := base ++ "/" } :: kept.filterMap entry
 
 /-- `backup_raw`: the archive of the wallet directory, encrypted to `backupPath`. `salt` and
-`nonce` stand for the random alphanumeric characters rgb-lib draws. -/
+`nonce` stand for the random alphanumeric characters rgb-lib draws; a missing wallet directory
+is walkdir's error. -/
 def backupRaw (fs : Fs) (walletDir backupPath password : String) (salt nonce : String)
     (scryptParams : ScryptParams := {}) : Result Fs := do
   if fs.exists_ backupPath then throw (.fileAlreadyExists backupPath)
   let some dir := parent? backupPath | throw (.io "provided file path has no parent")
   let fs := if dir == "" then fs else fs.mkdirAll dir
+  if !fs.isDir walletDir then throw (.io s!"IO error for operation on {walletDir}: {notFound}")
   let pub : PubData := { scryptParams, salt, nonce }
   let key ← deriveKey password pub
   let some pfx := pub.noncePrefix? | throw (.internal shortNonce)

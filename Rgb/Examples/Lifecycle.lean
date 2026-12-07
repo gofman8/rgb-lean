@@ -287,6 +287,9 @@ def restoredDir : String := "/restored/" ++ fp1
 def reloaded : Wallet × World := opened (Wallet.load "/restored" fp1 k1.mnemonic) restored
 #guard reloaded.1.walletDir == restoredDir && reloaded.1.data.dataDir == "/restored"
 #guard reloaded.1.keys == k1 && reloaded.2.fs.locks == [restoredDir]
+-- the archive of a missing directory fails
+#guard Backup.backupRaw disk.fs "/data/missing" "/bak/m.rgb" "pw" salt nonce
+  == .error (.io s!"IO error for operation on /data/missing: {Backup.notFound}")
 -- custom scrypt parameters (`backup_customize`) are kept in the backup
 def custom : Backup.ScryptParams := { logN := 18, r := 9, p := 2 }
 def bakCustom : World :=

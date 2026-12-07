@@ -297,6 +297,7 @@ that the model does not check (see Model simplifications).
   a trailing `/` is dropped (no symbolic links), a restore stages in `.tmp` where rgb-lib draws a
   random name, and concurrent opens are shown one after the other. The files of `World.files`
   stay apart from the file system: backups leave them out and a wallet's restored copy shares
-  them.
+  them. A multisig wallet's directory holds no database: its state is a `Multisig.Party`.
+  Databases from an older rgb-lib are not modelled: no migration runs when a wallet opens.
 
 [rgb-lib]: https://github.com/RGB-Tools/rgb-lib
