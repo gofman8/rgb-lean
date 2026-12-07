@@ -186,8 +186,8 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
   id), their begin and end and their
   listing, failing and deleting transfers; input selection shared by the assets
   of a send, the state it moves along, change slots, UTXOs reserved by another
-  operation; a transition's and a genesis's assignments sorted by seal; a received consignment out of the
-  bounds of its types refused; a receive and a refresh without the session's indexer, the
+  operation; a transition's and a genesis's assignments sorted by seal; a receive and a refresh
+  without the session's indexer, the
   out-of-band copy kept after the receive fails; a donation whose sender's broadcast fails, the
   consignment its end kept handed over out of band and its transaction broadcast by the
   receiver; unspents (with their derivation indexes), transfers and assets as the listings show them; vanilla
@@ -507,7 +507,8 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
   the network (standing for its genesis), the descriptors and the last revealed indices; its
   transactions and local chain are left out, a sync finds them again. The model knows only the
   zip signature of a backup file at a store's path. BDK's crash-recovery file of changes not
-  committed (`bdk_pending.json`) is not modelled. A legacy store file holds the data it decodes
+  committed (`bdk_pending.json`) is not modelled: rgb-lib reads it only after a crash or a
+  statement failing within a call, which the model does not have. A legacy store file holds the data it decodes
   to, with a model text for data that do not; the stash's schemata, AluVM libraries, type system,
   children index and public opouts, which the migration does not read, are left out. Fascia files
   saved as JSON are not modelled: the model keeps an operation's fascia outside the file system.
