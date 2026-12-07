@@ -174,7 +174,8 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
   attachments and a proof of reserves, read from the stash only when its row flags them; media
   rows shared by digest; an import refused without the media its contract defines, leaving none
   behind; a received contract in the stash from its acceptance.
-- `Media`: media types read from files; UDA and CFA issuance with media files and every file
+- `Media`: media types read from files (signatures, markers, text in UTF-8 within its line and
+  byte limits); UDA and CFA issuance with media files and every file
   error in rgb-lib's order; a UDA with media sent through a proxy (the media posted, a proxy
   accepting too few media refused, one not telling skipped) and received (fetched and saved;
   missing, undecryptable or forged media refused or failing the refresh); an out-of-band
@@ -472,9 +473,10 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
 - A proxy answers every call at once; a call to a URL where no proxy answers
   fails with the transport error. The model's size of an exported contract file is its
   genesis' encoding and the container's head.
-- A file's media type is read from its text, each char standing for a byte: the signatures of PNG,
-  JPEG, GIF and PDF, then plain text, where `file-format` knows many more formats and reads at most
-  64 KiB. rgb-lib saves a token's attachments in no fixed order; the model saves them in id order,
+- A file's media type is read from its bytes (a char below 256 standing for a byte, any other for
+  its UTF-8) as `file-format` reads the formats the model knows: APNG, PNG, JPEG, GIF, PDF and
+  Adobe Illustrator by their signatures and markers, then plain text in the first 16 lines and
+  64 KiB; any format of the many more `file-format` knows reads as text or binary. rgb-lib saves a token's attachments in no fixed order; the model saves them in id order,
   which only matters when two attachments share a digest with different media types.
 - Whether a wallet accepts received mints (a multisig wallet does not) is a field of the wallet.
 - A multisig sync applies the failures cosigners registered on the hub to the transfers waiting

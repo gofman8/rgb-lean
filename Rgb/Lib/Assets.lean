@@ -152,21 +152,38 @@ def hashFile (fs : Fs) (p : String) : Result String :=
   | .ok none => .error (.io Backup.notFound)
   | .error _ => .ok (ProxyCrypto.sha256Hex "")
 
-/-- `FileFormat::from_file(..).media_type()` on a file's text, a char standing for a byte: the
-signatures of PNG, JPEG, GIF and PDF, then plain text (no control character but whitespace in the
-first 16 lines), else `application/octet-stream`. -/
-def fileMediaType (bytes : String) : String :=
-  let sigs : List (String × String) :=
-    [("\x89PNG\r\n\x1a\n", "image/png"), ("\xff\xd8\xff", "image/jpeg"), ("GIF87a", "image/gif"),
-     ("GIF89a", "image/gif"), ("%PDF-", "application/pdf")]
-  match sigs.find? (bytes.startsWith ·.1) with
-  | some (_, m) => m
-  | none =>
+/-- The bytes of a file's text: a char below 256 stands for a byte, any other for its UTF-8. -/
+def fileBytes (text : String) : List UInt8 :=
+  text.toList.flatMap fun c =>
+    if c.toNat < 0x100 then [c.toNat.toUInt8] else (String.singleton c).toUTF8.toList
+
+/-- `FileFormat::from_file(..).media_type()` for the formats the model knows, on a file's bytes:
+the signatures of APNG (a PNG with `acTL` at offset 37), PNG, JPEG, GIF and PDF (an Adobe
+Illustrator file when `AIPrivateData` is in its first 32 MiB after the signature); else plain
+text when the first 16 lines of the first 64 KiB are UTF-8 with no control character but
+whitespace; else `application/octet-stream`. -/
+def fileMediaType (text : String) : String :=
+  let bytes := fileBytes text
+  let at_ (off : Nat) (sig : String) : Bool := sig.toUTF8.toList.isPrefixOf (bytes.drop off)
+  let holds (l : List UInt8) (sig : String) : Bool :=
+    (List.range l.length).any fun i => sig.toUTF8.toList.isPrefixOf (l.drop i)
+  let png := "\x89PNG\r\n\x1a\n".toList.map (·.toNat.toUInt8)
+  if png.isPrefixOf bytes then
+    if at_ 37 "acTL" then "image/apng" else "image/png"
+  else if [0xff, 0xd8, 0xff].isPrefixOf bytes then "image/jpeg"
+  else if at_ 0 "GIF87a" || at_ 0 "GIF89a" then "image/gif"
+  else if at_ 0 "%PDF-" then
+    if holds ((bytes.drop 5).take 33554432) "AIPrivateData" then
+      "application/vnd.adobe.illustrator"
+    else "application/pdf"
+  else
     let control (c : Char) : Bool := c.toNat < 0x20 || (0x7f ≤ c.toNat && c.toNat ≤ 0x9f)
     let space (c : Char) : Bool := (9 ≤ c.toNat && c.toNat ≤ 13) || c.toNat == 0x85
-    if ((bytes.splitOn "\n").take 16).any (·.any fun c => control c && !space c) then
-      "application/octet-stream"
-    else "text/plain"
+    let lines := ((bytes.take 65536).splitOn 10).take 16
+    let text? (l : List UInt8) : Bool := match String.fromUTF8? ⟨l.toArray⟩ with
+      | some s => !s.any fun c => control c && !space c
+      | none => false
+    if lines.all text? then "text/plain" else "application/octet-stream"
 
 /-- `file_details`: the attachment and media of the file at `path`, named by its digest in the
 media directory `dir`, with its bytes; a missing path is `InvalidFilePath`, an unreadable one
