@@ -163,4 +163,116 @@ def renameLegacyConsignmentFiles (walletDir : String) : FsM Unit := do
       renameFiles ad fun p =>
         if baseName p == legacyConsignmentFile then some (join ad consignmentFile) else none
 
+/-! ## The legacy BDK file store -/
+
+/-- A BDK changeset as a legacy file store keeps it: the network (which stands for its genesis
+block too), the public descriptors and the last revealed index of each keychain. -/
+structure BdkChangeset where
+  network : Option BitcoinNetwork := none
+  external : Option String := none
+  internal : Option String := none
+  lastRevealedExternal : Option Nat := none
+  lastRevealedInternal : Option Nat := none
+  deriving DecidableEq, Repr, Inhabited
+
+namespace BdkChangeset
+
+/-- `ChangeSet::merge`: a later network or descriptor replaces an earlier one; a last revealed
+index only grows. -/
+def merge (a b : BdkChangeset) : BdkChangeset :=
+  let top : Option Nat → Option Nat → Option Nat
+    | some x, some y => some (max x y)
+    | x, y => x <|> y
+  { network := b.network <|> a.network, external := b.external <|> a.external
+    internal := b.internal <|> a.internal
+    lastRevealedExternal := top a.lastRevealedExternal b.lastRevealedExternal
+    lastRevealedInternal := top a.lastRevealedInternal b.lastRevealedInternal }
+
+/-- An entry in the model's text form: `key=value` items separated by spaces, with the keys
+`network`, `external`, `internal`, `last_revealed_external`, `last_revealed_internal`. -/
+def parse? (line : String) : Option BdkChangeset :=
+  let networks : List BitcoinNetwork := [.mainnet, .testnet, .testnet4, .signet, .regtest,
+    .signetCustom]
+  ((line.splitOn " ").filter (· != "")).foldlM (init := ({} : BdkChangeset)) fun c item =>
+    match item.splitOn "=" with
+    | ["network", n] =>
+      (networks.find? (Backup.networkName · == n)).map fun v => { c with network := some v }
+    | ["external", d] => some { c with external := some d }
+    | ["internal", d] => some { c with internal := some d }
+    | ["last_revealed_external", i] => i.toNat?.map ({ c with lastRevealedExternal := some · })
+    | ["last_revealed_internal", i] => i.toNat?.map ({ c with lastRevealedInternal := some · })
+    | _ => none
+
+end BdkChangeset
+
+/-- The magic bytes rgb-lib gives its BDK file stores: the store's name (`BDK_DB_NAME`). -/
+def bdkMagic : Bytes := Bytes.ofString bdkDbName
+
+/-- The bytes a zip archive starts with, all the model knows of a backup file's. -/
+def zipSignature : Bytes := [80, 75, 3, 4]
+
+/-- `StoreError::InvalidMagicBytes`'s text for a file starting with `got`. -/
+def invalidMagic (got : Bytes) : String :=
+  s!"file has invalid magic bytes: expected={bdkMagic} got={got}"
+
+/-- `read_exact`'s text for a file that ends before the bytes it reads. -/
+def shortRead : String := "failed to fill whole buffer"
+
+/-- `Store::load` of a store's text: its magic bytes, then the aggregate of its entries, one per
+line; a torn entry ends the dump with bincode's error and the aggregate of the entries before. -/
+def loadStore (text : String) : Except (Option BdkChangeset × String) (Option BdkChangeset) := do
+  let bytes := Bytes.ofString text
+  if bytes.length < bdkMagic.length then
+    throw (none, s!"io error trying to read file: {shortRead}")
+  if bytes.take bdkMagic.length != bdkMagic then
+    throw (none, invalidMagic (bytes.take bdkMagic.length))
+  let lines := ((text.drop bdkMagic.length).toString.splitOn "\n").filter (· != "")
+  let mut acc : Option BdkChangeset := none
+  for l in lines do
+    let some c := BdkChangeset.parse? l
+      | throw (acc, s!"bincode error while reading entry io error: {shortRead}")
+    acc := some ((acc.map (·.merge c)).getD c)
+  return acc
+
+/-- `import_legacy_bdk_store`: the changesets of the legacy stores of `dir` that exist, the
+signing wallet's then the watch-only one's, merged, and the stores read in full, which are
+removed once the import is committed; a torn store gives the entries before the tear and
+stays, one failing before any entry is an internal error. -/
+def importLegacyBdkStore (dir : String) : FsM (Option BdkChangeset × List String) := do
+  let mut acc : Option BdkChangeset := none
+  let mut complete : List String := []
+  for name in [bdkDbName, bdkDbName ++ "_watch_only"] do
+    let path := join dir name
+    let some node := (← get).get? path | continue
+    let loaded : Except (Option BdkChangeset × String) (Option BdkChangeset) := match node with
+      | .file t => loadStore t
+      | .dir => .error (none, s!"io error trying to read file: {Backup.isADirectory}")
+      | .rgb f _ => .error (none, invalidMagic (f.head.take bdkMagic.length))
+      | .backup _ _ => .error (none, invalidMagic zipSignature)
+    let (cs, read) ← match loaded with
+      | .ok cs => pure (cs, true)
+      | .error (some cs, _) => pure (some cs, false)
+      | .error (none, e) => throw (.internal s!"cannot read legacy BDK store \"{path}\": {e}")
+    if let some c := cs then acc := some ((acc.map (·.merge c)).getD c)
+    if read then complete := complete ++ [path]
+  return (acc, complete)
+
+/-- `Descriptor mismatch` of BDK's load for a keychain: the loaded and the expected descriptors. -/
+def descriptorMismatch (keychain loaded expected : String) : Error :=
+  .internal s!"Descriptor mismatch for {keychain} keychain: loaded {loaded}, expected {expected}"
+
+/-- `load_wallet_no_persist` of a changeset that is not empty: its network, whose genesis must be
+the wallet's (`BitcoinNetworkMismatch`), then the colored (external) descriptor, then the
+vanilla (internal) one. -/
+def checkChangeset (c : BdkChangeset) (network : BitcoinNetwork) (expected : WalletDescriptors) :
+    Result Unit := do
+  let some n := c.network | throw (.internal "loaded data is missing network type")
+  if n != network then throw .bitcoinNetworkMismatch
+  let some e := c.external
+    | throw (.internal "loaded data is missing descriptor for External keychain")
+  if e != expected.colored then throw (descriptorMismatch "External" e expected.colored)
+  let i := c.internal.getD "None"
+  if c.internal != some expected.vanilla then
+    throw (descriptorMismatch "Internal" i expected.vanilla)
+
 end Rgb.Lib.Upgrade

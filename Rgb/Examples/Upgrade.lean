@@ -220,4 +220,86 @@ def blocked : World :=
     (recorded (migrationNames.erase Upgrade.consignmentExtension))
 #guard errorOf (Wallet.new dataOf k1) blocked == some (.io Backup.isADirectory)
 
+/-! ## The legacy BDK file store -/
+
+def bdkPath : String := Backup.join dir1 bdkDbName
+def woPath : String := Backup.join dir1 (bdkDbName ++ "_watch_only")
+/-- A store's text: the magic bytes, then one entry per line. -/
+def storeText (entries : List String) : String := "\n".intercalate (bdkDbName :: entries)
+/-- The entry of the wallet's network and public descriptors. -/
+def walletEntry : String :=
+  s!"network=Regtest external={(pubDesc k1).colored} internal={(pubDesc k1).vanilla}"
+/-- `closed1` taken back to before BDK's data moved into the database, with the files `files`. -/
+def beforeBdk (files : List (String × String)) : World :=
+  files.foldl (fun w (p, t) => withFile w p t)
+    (rewriteDb closed1 dir1 (recorded (before "m20260727_115821_add_bdk_tables")))
+def newErr (world : World) : Option Error := errorOf (Wallet.new dataOf k1) world
+def storeErr (path e : String) : Option Error :=
+  some (.internal s!"cannot read legacy BDK store \"{path}\": {e}")
+-- both stores imported: the highest last revealed index of each keychain wins, so no address
+-- handed out before is handed out again
+def bothStores : World :=
+  beforeBdk
+    [(bdkPath, storeText [walletEntry, "last_revealed_external=3 last_revealed_internal=1"]),
+    (woPath, storeText [walletEntry, "last_revealed_external=5"])]
+def imported : Wallet × World := opened (Wallet.new dataOf k1) bothStores
+#guard (imported.1.coloredNext, imported.1.vanillaNext) == (6, 2)
+#guard (imported.1.getAddress imported.2.now).1 == imported.1.vanillaScript 2
+-- committed to the database, the stores read in full are removed
+#guard (storedIn imported.2 dir1).map (fun w => (w.db.hasBdkChangeset, w.coloredNext)) ==
+  some (true, 6)
+#guard !imported.2.fs.exists_ bdkPath && !imported.2.fs.exists_ woPath
+-- no store: BDK's data is made, nothing revealed
+def noStore : Wallet × World := opened (Wallet.new dataOf k1) (beforeBdk [])
+#guard (noStore.1.coloredNext, noStore.1.vanillaNext, noStore.1.db.hasBdkChangeset) == (0, 0, true)
+-- a store whose entries are all empty, read in full: nothing imported, the store removed
+def emptyStore : Wallet × World :=
+  opened (Wallet.new dataOf k1) (beforeBdk [(bdkPath, storeText [])])
+#guard emptyStore.1.coloredNext == 0 && !emptyStore.2.fs.exists_ bdkPath
+-- a torn store: the entries before the tear are imported and the store stays, read no more
+def tornText : String := storeText [walletEntry, "last_revealed_external=3", "last_revealed_ext"]
+def torn : Wallet × World := opened (Wallet.new dataOf k1) (beforeBdk [(bdkPath, tornText)])
+#guard torn.1.coloredNext == 4 && torn.2.fs.exists_ bdkPath
+def tornAgain : World :=
+  withFile (torn.1.close torn.2) bdkPath (storeText [walletEntry, "last_revealed_external=9"])
+#guard (opened (Wallet.new dataOf k1) tornAgain).1.coloredNext == 4
+-- a database holding a changeset reads no store
+#guard (opened (Wallet.new dataOf k1) (withFile closed1 bdkPath tornText)).1.coloredNext ==
+  w1.coloredNext
+-- a store failing before its first entry, too short for the magic bytes or of other magic
+-- bytes, or a directory
+#guard newErr (beforeBdk [(bdkPath, storeText ["garbage"])]) ==
+  storeErr bdkPath "bincode error while reading entry io error: failed to fill whole buffer"
+#guard newErr (beforeBdk [(bdkPath, "bdk")]) ==
+  storeErr bdkPath "io error trying to read file: failed to fill whole buffer"
+#guard newErr (beforeBdk [(bdkPath, "bdk_xx\nnetwork=Regtest")]) == storeErr bdkPath
+  ("file has invalid magic bytes: expected=[98, 100, 107, 95, 100, 98] " ++
+    "got=[98, 100, 107, 95, 120, 120]")
+#guard newErr { (beforeBdk []) with fs := (beforeBdk []).fs.mkdirAll woPath } ==
+  storeErr woPath "io error trying to read file: Is a directory (os error 21)"
+-- the migrations stay applied, the store stays and the database holds no changeset: the store
+-- is read again at the next open
+def unreadable : World := ((Wallet.new dataOf k1).exec (beforeBdk [(bdkPath, "bdk")])).2
+#guard (storedIn unreadable dir1).map (fun w => (w.db.migrations.length, w.db.hasBdkChangeset)) ==
+  some (migrationNames.length, false)
+#guard (opened (Wallet.new dataOf k1) (withFile unreadable bdkPath (storeText [walletEntry,
+  "last_revealed_internal=7"]))).1.vanillaNext == 8
+-- BDK's load of the changeset: the network, its genesis, then the descriptors, the external
+-- one first
+#guard newErr (beforeBdk [(bdkPath, storeText ["last_revealed_external=1"])]) ==
+  some (.internal "loaded data is missing network type")
+#guard newErr (beforeBdk [(bdkPath, storeText ["network=Testnet"])]) == some .bitcoinNetworkMismatch
+#guard newErr (beforeBdk [(bdkPath, storeText ["network=Regtest"])]) ==
+  some (.internal "loaded data is missing descriptor for External keychain")
+/-- A store of one entry: the regtest network and the colored descriptor of `k`. -/
+def coloredOnly (k : SinglesigKeys) : World :=
+  beforeBdk [(bdkPath, storeText [s!"network=Regtest external={(pubDesc k).colored}"])]
+#guard newErr (coloredOnly k2)
+  == some (Upgrade.descriptorMismatch "External" (pubDesc k2).colored (pubDesc k1).colored)
+#guard newErr (coloredOnly k1)
+  == some (Upgrade.descriptorMismatch "Internal" "None" (pubDesc k1).vanilla)
+-- a refused changeset is not committed: the store stays
+#guard ((Wallet.new dataOf k1).exec (beforeBdk [(bdkPath, storeText ["network=Testnet"])])).2.fs
+  |>.exists_ bdkPath
+
 end Rgb.Examples.UpgradeScenario

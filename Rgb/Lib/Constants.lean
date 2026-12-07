@@ -93,6 +93,9 @@ def hubOpsDir : String := "hub_ops"
 def legacyRgbBinExtension : String := "rgbc"
 /-- The name sent consignments had before `consignmentFile` (`LEGACY_CONSIGNMENT_FILE`). -/
 def legacyConsignmentFile : String := "consignment_out"
+/-- The BDK file store of a wallet from before BDK's data moved into the database, and its magic
+bytes (`BDK_DB_NAME`); the watch-only wallet's store adds `_watch_only`. -/
+def bdkDbName : String := "bdk_db"
 
 /-! ## Key derivation -/
 

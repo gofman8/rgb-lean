@@ -70,20 +70,20 @@ def readDb (dir : String) : Net (Option Wallet) := do
   | some _, some w => return some w
   | some _, none => throw (.database notADatabase)
 
+/-- The public descriptors of a wallet's keys, which BDK stores. -/
+def publicDescriptors (k : SinglesigKeys) (network : BitcoinNetwork) : Result WalletDescriptors :=
+  (SinglesigKeys.buildDescriptors { k with mnemonic := none } network).map (·.1)
+
 /-- `setup_bdk` on a stored wallet: BDK's genesis check, then the public descriptors it stored,
 the colored (external) one first. -/
 def checkBdk (stored : Wallet) (data : WalletData) (keys : SinglesigKeys) : Result Unit := do
   if stored.data.bitcoinNetwork != data.bitcoinNetwork then throw .bitcoinNetworkMismatch
-  let pub (k : SinglesigKeys) : Result WalletDescriptors :=
-    (SinglesigKeys.buildDescriptors { k with mnemonic := none } data.bitcoinNetwork).map (·.1)
-  let loaded ← pub stored.keys
-  let expected ← pub keys
-  let mismatch (keychain l e : String) : Error :=
-    .internal s!"Descriptor mismatch for {keychain} keychain: loaded {l}, expected {e}"
+  let loaded ← publicDescriptors stored.keys data.bitcoinNetwork
+  let expected ← publicDescriptors keys data.bitcoinNetwork
   if loaded.colored != expected.colored then
-    throw (mismatch "External" loaded.colored expected.colored)
+    throw (Upgrade.descriptorMismatch "External" loaded.colored expected.colored)
   if loaded.vanilla != expected.vanilla then
-    throw (mismatch "Internal" loaded.vanilla expected.vanilla)
+    throw (Upgrade.descriptorMismatch "Internal" loaded.vanilla expected.vanilla)
 
 /-- `setup_db`: the wallet the database file of `dir` holds, an empty database when there is
 none, with the migrations it lacks applied and committed; the legacy consignment files are
@@ -99,15 +99,27 @@ def setupDb (dir : String) (data : WalletData) (keys : SinglesigKeys) : Net Wall
   if !pending.isEmpty then writeDb dir migrated
   return migrated
 
-/-- `setup_bdk`: a stored changeset is checked against the network and descriptors; without one
-the wallet's BDK data is made and committed. -/
+/-- `setup_bdk`: a stored changeset is checked against the network and descriptors. Without one,
+the legacy stores are imported and checked when they hold a changeset, else the wallet's BDK
+data is made; it is committed, then the stores read in full are removed. -/
 def setupBdk (dir : String) (stored : Wallet) (data : WalletData) (keys : SinglesigKeys) :
     Net Wallet := do
   if stored.db.hasBdkChangeset then
     Net.ofResult (checkBdk stored data keys)
     return stored
+  let (imported, read) ← onFs (Upgrade.importLegacyBdkStore dir)
   let w := { stored with data, keys, db := { stored.db with hasBdkChangeset := true } }
+  let w ← match imported with
+    | some c =>
+      if c == {} then pure w
+      else do
+        let expected ← Net.ofResult (publicDescriptors keys data.bitcoinNetwork)
+        Net.ofResult (Upgrade.checkChangeset c data.bitcoinNetwork expected)
+        pure { w with coloredNext := (c.lastRevealedExternal.map (· + 1)).getD 0
+                      vanillaNext := (c.lastRevealedInternal.map (· + 1)).getD 0 }
+    | none => pure w
   writeDb dir w
+  onFs (read.forM fun p => modify (·.remove p))
   return w
 
 /-- `new_locked`: the steps of `Wallet::new` after the directory lock, which a failure releases;
