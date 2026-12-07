@@ -11,8 +11,8 @@ of the wallet's unconfirmed spends; vanilla: the last ones). Every request also 
 unconfirmed transactions paying the wallet from outside, evicting those no longer reported, and
 a fast sync watches the scripts of recently dropped transactions.
 
-The model's indexer answers every request from the world's chain, so a sync gives no `indexer` or
-`failedBdkSync` error.
+A sync asks the session's indexer (`Lib.Indexer`) and fails with its error when it does not
+answer; its updates always connect, so a sync gives no `failedBdkSync` error.
 -/
 
 namespace Rgb.Lib
