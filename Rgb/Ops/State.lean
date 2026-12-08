@@ -152,6 +152,19 @@ inductive MergeRevealError where
   | contractMismatch
   deriving DecidableEq, Repr
 
+/-- The Display text of a merge-reveal error. -/
+def MergeRevealError.message : MergeRevealError → String
+  | .operationMismatch a b => s!"operations {a} and {b} have different commitment ids and can't " ++
+    "be merge-revealed. This usually means internal application business logic error which " ++
+    "should be reported to the software vendor."
+  | .signatureMismatch o => s!"operations with ID {o} have different signatures and can't be " ++
+    "merge-revealed. This usually means internal application business logic error which should " ++
+    "be reported to the software vendor."
+  | .txidMismatch a b => s!"mismatching transaction id for merge-revealed: {a} and {b}."
+  | .assignmentsDifferentKeys => "assignments have different keys."
+  | .contractMismatch =>
+    "contract id provided for the merge-reveal operation doesn't match multiprotocol commitment."
+
 /-- Merge the assignments of a second copy into the first (`MergeReveal for Assignments`): every
 type of the second must be in the first; position by position, a revealed seal of the second
 replaces the first's. -/

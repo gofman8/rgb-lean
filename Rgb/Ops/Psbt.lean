@@ -105,6 +105,78 @@ inductive CommitError where
   | panic (msg : String)
   deriving DecidableEq, Repr
 
+/-! ## Error texts (Display) -/
+
+def MpcPsbtError.message : MpcPsbtError → String
+  | .invalidKeyValue => "the key contains invalid value."
+  | .messageMapTooLarge .. => "message map produced from PSBT inputs exceeds maximum size bounds."
+  | .keyAlreadyPresent => "key is already present."
+  | .outputAlreadyHasCommitment => singleCommitment
+  | .mpc e => e.message
+  | .finalized => "multi-protocol commitment is already finalized."
+where singleCommitment :=
+  "output already contains commitment; there must be a single commitment per output."
+
+def OpretKeyError.message : OpretKeyError → String
+  | .outputAlreadyHasCommitment => MpcPsbtError.message.singleCommitment
+  | .opretProhibited => "the output is not marked to host opret commitments. Please first set " ++
+    "PSBT_OUT_OPRET_HOST flag."
+  | .nonOpReturnOutput =>
+    "the output can't host a commitment since it does not contain OP_RETURN script"
+  | .noCommitment => "the output contains no valid opret commitment."
+  | .invalidCommitment => "the value of opret commitment has invalid length."
+  | .invalidOpReturnScript => "the script format doesn't match requirements for opret commitment."
+
+def TapretKeyError.message : TapretKeyError → String
+  | .outputAlreadyHasCommitment => MpcPsbtError.message.singleCommitment
+  | .tapretProhibited => "the output is not marked to host tapret commitments. Please first " ++
+    "set PSBT_OUT_TAPRET_HOST flag."
+  | .notTaprootOutput =>
+    "the provided output is not a taproot output and can't host a tapret commitment."
+  | .noCommitment => "the output contains no valid tapret commitment."
+  | .invalidCommitment => "the value of tapret commitment has invalid length."
+  | .tapTreeNonEmpty => "use of taproot script descriptors is not yet supported."
+  | .noInternalKey => "taproot output doesn't specify internal key."
+
+/-- `invalidTransition` carries the decoder's error, a model text here. -/
+def RgbPsbtError.message : RgbPsbtError → String
+  | .doubleSpend => "the opout is already signalled as spent by a different opid"
+  | .unrelatedTransitions a b _ => s!"state transition {a} already present in PSBT is not " ++
+    s!"related to the state transition {b} which has to be added to RGB"
+  | .noContracts => "PSBT contains no contract information"
+  | .noContractConsumers => "PSBT contains no contract consumers information"
+  | .invalidTransitionsNumber c n =>
+    s!"contract {c} listed in the PSBT has an invalid number of known transitions {n}."
+  | .invalidInputsNumber n => s!"inputs listed in the PSBT have an invalid number {n}."
+  | .invalidContractId => "invalid contract id data."
+  | .invalidOpoutAndOpidsData m => s!"invalid opout and opids data: {m}."
+  | .knownTransitionsInconsistency => "data inconsistency in bundle's known transitions"
+  | .noCloseMethod => "PSBT doesn't provide information about close method."
+  | .invalidCloseMethod => "PSBT provides invalid close method information."
+  | .noHostOutput m => s!"PSBT doesn't specify an output which can host {m} commitment."
+  | .tooManyContracts => "PSBT contains too many contracts."
+  | .tooManyTransitionsInBundle => "PSBT contains too many state transitions for a bundle."
+  | .transitionTooBig o => s!"the transition with opid {o} is too big."
+  | .invalidTransition =>
+    "state transition data in PSBT are invalid. Details: data do not decode as the type read"
+  | .mpc e => e.message
+
+def DbcPsbtError.message : DbcPsbtError → String
+  | .noHostOutput =>
+    "the first output valid for a DBC commitment is not marked as a commitment host."
+  | .noProperOutput m => s!"the transactions contains no output valid for {m} DBC commitment."
+  | .alreadyPresent => "DBC commitment is already present."
+  | .txOutputsModifiable => "transaction outputs are marked as modifiable, thus deterministic " ++
+    "bitcoin commitment can't be created."
+  | .mpc e => e.message
+  | .tapret e => e.message
+  | .opret e => e.message
+
+def CommitError.message : CommitError → String
+  | .rgb e => e.message
+  | .dbc e => e.message
+  | .panic m => m
+
 /-! ## Keys and outputs -/
 
 /-- A proprietary value: what this library writes, or bytes another tool wrote. -/

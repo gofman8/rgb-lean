@@ -154,7 +154,7 @@ def coloredOpret : Result Fascia := (colorPsbt alice5 withOpret info).map (·.2.
   == .ok fascia
 -- an entropy on the host other than the static blinding; the same one
 #guard (colorPsbt alice5 withOpret info (rgbData := some (carrying withOpret 1 5))).map (·.2.1) ==
-  .error (.internal s!"RGB PSBT error: {reprStr MpcPsbtError.invalidKeyValue}")
+  .error (.internal "RGB PSBT error: the key contains invalid value.")
 #guard (colorPsbt alice5 withOpret info (rgbData := some (carrying withOpret 1 777))).map (·.2.1)
   == coloredOpret
 -- the transition the coloring makes, carried already; one spending its input otherwise
@@ -162,7 +162,13 @@ def coloredOpret : Result Fascia := (colorPsbt alice5 withOpret info).map (·.2.
     (rgbData := some (carrying withOpret 1 777 (transitionsOf fascia)))).map (·.2.1) == coloredOpret
 #guard (colorPsbt alice5 withOpret (info (m := [(0, 500)]))
     (rgbData := some (carrying withOpret 1 777 (transitionsOf fascia)))).map (·.2.1) ==
-  .error (.internal s!"RGB PSBT error: {reprStr RgbPsbtError.doubleSpend}")
+  .error (.internal
+    "RGB PSBT error: the opout is already signalled as spent by a different opid")
+-- a host output that carries an opret commitment already: the commit fails
+#guard (colorPsbt alice5 withOpret info (rgbData := some ((carrying withOpret 1 777).updateOutput 1
+    fun o => { o with opretCommitment := some (Digest.of "c" []) }))).map (·.2.1) ==
+  .error (.internal ("Error creating RGB commitment: output already contains commitment; " ++
+    "there must be a single commitment per output."))
 
 /-! ## Consuming, and the consignment for Bob -/
 
@@ -282,10 +288,14 @@ def aliceMined : Wallet := ((updateWitnesses aliceF worldB aliceO 0 []).toOption
 def worldB2 : World := { worldB with chain := worldB.chain.mine }
 #guard (updateWitnesses aliceMined worldB2 aliceO 6 []).map (·.2) == .ok ⟨0, []⟩
 #guard (updateWitnesses aliceMined worldB2 aliceO 5 []).map (·.2) == .ok ⟨1, []⟩
--- an indexer that does not answer: the witness keeps its status and is reported
+-- an indexer that does not answer: the witness keeps its status and is reported with the
+-- resolver's text of the client's error
 def worldX : World := worldB.dropIndexer defaultIndexerUrl
+def refused : String := "Connection refused (os error 111)"
 #guard (updateWitnesses aliceF worldX aliceO 0 []).map (fun (w, r) =>
-    (r.succeeded, r.failed.map (·.1), w.stock.ord? txidC)) == .ok (0, [txidC], some .tentative)
+    (r.succeeded, r.failed, w.stock.ord? txidC)) == .ok (0, [(txidC, s!"witness {txidC} can't " ++
+      s!"be resolved: unable to retrieve information from the resolver (TXID: Some({txidC})), " ++
+      refused)], some .tentative)
 #guard (updateWitnesses bob0 world2 ⟨0⟩ 0 []).map (·.2) == .error .offline
 
 -- heights: mined, in the mempool, unknown
@@ -296,7 +306,8 @@ def utxoTx : Txid := o600.txid
 #guard getTxHeight alice5 world2 aliceO (toString txidC) == .ok none
 #guard getTxHeight bob0 world2 ⟨0⟩ (toString utxoTx) == .error .offline
 #guard getTxHeight alice5 world2 aliceO "invalidTxid" == .error .invalidTxid
-#guard getTxHeight alice5 worldX aliceO (toString utxoTx) matches .error (.network _)
+#guard getTxHeight alice5 worldX aliceO (toString utxoTx) == .error (.network
+  s!"unable to retrieve information from the resolver (TXID: Some({utxoTx})), {refused}")
 
 /-! ## A donation ended in the database only -/
 

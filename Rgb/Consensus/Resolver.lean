@@ -30,6 +30,19 @@ inductive WitnessResolverError where
   | notSupported
   deriving DecidableEq, Repr
 
+/-- `ResolverIssue`'s Display text, the txid's text in its `Option`'s `Debug`. -/
+def resolverIssueText (txid : Option String) (m : String) : String :=
+  let t := txid.elim "None" (s!"Some({·})")
+  s!"unable to retrieve information from the resolver (TXID: {t}), {m}"
+
+/-- The Display text of a resolver error. -/
+def WitnessResolverError.message : WitnessResolverError → String
+  | .idMismatch a e => s!"actual witness id {a} doesn't match expected id {e}."
+  | .resolverIssue t m => resolverIssueText (t.map toString) m
+  | .invalidResolverData => "resolver returned invalid data"
+  | .wrongChainNet => "resolver is for another chain-network pair"
+  | .notSupported => "operation is not supported by this resolver"
+
 /-- A layer-1 resolver (`ResolveWitness` + `ResolveSpvProof`). -/
 structure Resolver where
   resolveWitness : Txid → Except WitnessResolverError WitnessStatus

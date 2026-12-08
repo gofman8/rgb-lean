@@ -82,7 +82,7 @@ sealed with (`Lib.ProxyCrypto`, `Lib.Backup`); secrecy is assumed, not modelled.
 | Proxies | `Lib.ProxyCrypto`, `Lib.Proxy`, `Lib.ProxyClient` | proxy protocol 1.0, a proxy server, the wallet through proxies |
 | EVM | `Lib.Evm` | the JSON-RPC reads rgb-lib makes (bridge lock records, circulating supply, reject-list contracts in pages), retries, ABI decoding, mint lock statuses, the lock check of a sent mint, claim resolvers, the EVM chain checks of `go_online` |
 | No-wallet API | `Lib.NoWallet` | `validate_consignment` and `validate_consignment_with_resolver` in rgb-lib's check order (expected asset, offchain witness, phase 1, claims confirmed on the pending consignment by the claim resolvers of `Lib.Evm`, phase 2, reject lists), consignment and fascia inspection, `fill_spv_proofs` |
-| Rust-only API | `Lib.RustOnly` | the methods RGB Lightning nodes use (`rust_only.rs`), each in rgb-lib's check order: `color_psbt` (one `transfer` transition per contract of the coloring info spending its visible allocations on the inputs, the output map's amounts on vouts shifted past an `OP_RETURN` put first when an output is taproot, static blindings, the nonce, every `InvalidColoringInfo` and panic; the opret commitment, the PSBT made again from its transaction when it had no `OP_RETURN`), `color_psbt_and_consume`, `consume_fascia` with a witness status (`ignored` for off-chain transactions), `upsert_witness`, `update_witnesses` with forced witnesses, `get_tx_height`, `accept_transfer_consignment` (an off-chain transfer validated as a received consignment, checked against the reject list, into the stash without an asset row), `save_new_asset`, `create_consignments` and `send_end_db_update_only` for a begun donation, `list_unspents_vanilla`, `is_asset_known`, `list_asset_media`, `get_send_consignment_path`, `check_proxy_url`, `load_fascia` |
+| Rust-only API | `Lib.RustOnly` | the methods RGB Lightning nodes use (`rust_only.rs`), each in rgb-lib's check order: `color_psbt` (one `transfer` transition per contract of the coloring info spending its visible allocations on the inputs, the output map's amounts on vouts shifted past an `OP_RETURN` put first when an output is taproot, static blindings, the nonce, every `InvalidColoringInfo` and panic; the opret commitment, the PSBT made again from its transaction when it had no `OP_RETURN`), `color_psbt_and_consume`, `consume_fascia` with a witness status (`ignored` for off-chain transactions), `upsert_witness`, `update_witnesses` with forced witnesses (each failure with rgb-ops' text of the resolver's error), `get_tx_height` (an indexer that does not answer reported with the resolver's text), `accept_transfer_consignment` (an off-chain transfer validated as a received consignment, checked against the reject list, into the stash without an asset row), `save_new_asset`, `create_consignments` and `send_end_db_update_only` for a begun donation, `list_unspents_vanilla`, `is_asset_known`, `list_asset_media`, `get_send_consignment_path`, `check_proxy_url`, `load_fascia` |
 
 ## Bounds at a glance
 
@@ -393,12 +393,12 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   the vouts; a UDA on P2WPKH outputs with a nonce; an `OP_RETURN` already there; two contracts in
   one commitment; RGB data the PSBT carries: dropped with a PSBT made again, its MPC entropy and
   transitions kept, merged or conflicting, another contract's transition committed too), every
-  refusal
-  in rgb-lib's order; consumed, and its consignment accepted off-chain by Bob (a vout paying
+  refusal in rgb-lib's order, the RGB PSBT and commitment errors with rgb-psbt-utils' texts; consumed, and its consignment accepted off-chain by Bob (a vout paying
   nothing, the offline, txid, file, schema and validation refusals, the reject list on what he
   receives) and saved as an asset (a known one breaking the unique index); the fascia of a
   commitment kept as ignored, archived and restored by hand, forced through `update_witnesses`,
-  mined; transaction heights; a donation whose consignments `create_consignments` writes, ended in
+  mined, and reported with the resolver's text when the indexer does not answer; transaction
+  heights, and the resolver's text of an indexer that does not answer; a donation whose consignments `create_consignments` writes, ended in
   the database only; vanilla unspents, media, proxies and fascia files.
 
 ## Theorems (`Rgb/Properties`, `Rgb/Lib/StateMachine`, `Rgb/Lib/ProxyCrypto`)

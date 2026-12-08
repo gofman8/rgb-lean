@@ -104,13 +104,17 @@ def witnessOf? (c : Consignment) (t : String) : Option Txid :=
   (c.bundles.find? (toString ·.witnessId == t)).map (·.witnessId)
 
 /-- The wallet's blockchain resolver (`blockchain_resolver`): the session indexer's chain; every
-question fails as the indexer does when it does not answer. -/
+question fails with the client's text when the indexer does not answer. A wallet that is not
+online has none (rgb-lib unwraps it after `check_online`). -/
 def blockchainResolver (w : Wallet) (world : World) : Resolver :=
-  match w.indexerView world with
-  | .ok ix => ix.chain.resolver w.chainNet
-  | .error e =>
-    { resolveWitness := fun t => .error (.resolverIssue (some t) (reprStr e))
-      checkChainNet := fun _ => .error (.resolverIssue none (reprStr e)) }
+  let failing (m : String) : Resolver :=
+    { resolveWitness := fun t => .error (.resolverIssue (some t) m)
+      getBlockHeader := fun _ => .error (.resolverIssue none m)
+      checkChainNet := fun _ => .error (.resolverIssue none m) }
+  match w.indexer.map world.indexerNet.reach with
+  | some (.ok ix) => ix.chain.resolver w.chainNet
+  | some (.error m) => failing m
+  | none => failing unwrapNone
 
 /-! ## Coloring -/
 
@@ -186,7 +190,7 @@ def colorPsbt (w : Wallet) (psbt : Psbt) (info : ColoringInfo) (entropy : UInt64
     if let some n := info.nonce then b := b.setNonce n
     transitions := transitions ++ [← Wallet.built b.completeTransition]
     beneficiaries := beneficiaries ++ [(cid, seals)]
-  let rgbPsbtError {α : Type} (e : α) [Repr α] : Error := .internal s!"RGB PSBT error: {reprStr e}"
+  let rgbPsbtError (m : String) : Error := .internal s!"RGB PSBT error: {m}"
   let host := (psbt.tx.outputs.findIdx? (·.script.isOpReturn)).getD 0
   let base : RgbPsbt := match carried with
     | some r => { r with tx := psbt.tx }
@@ -195,14 +199,14 @@ def colorPsbt (w : Wallet) (psbt : Psbt) (info : ColoringInfo) (entropy : UInt64
   if let some e := info.staticBlinding then
     match rp.setMpcEntropy host e with
     | .ok (q, _) => rp := q
-    | .error err => throw (rgbPsbtError err)
+    | .error err => throw (rgbPsbtError err.message)
   for t in transitions do
     match rp.pushTransition t with
     | .ok (q, _) => rp := q
-    | .error err => throw (rgbPsbtError err)
+    | .error err => throw (rgbPsbtError err.message)
   match ((rp.setRgbCloseMethod .opretFirst).setAsUnmodifiable).commit entropy with
   | .ok (q, fascia) => return ({ psbt with tx := q.tx }, fascia, beneficiaries)
-  | .error e => throw (.internal s!"Error creating RGB commitment: {reprStr e}")
+  | .error e => throw (.internal s!"Error creating RGB commitment: {e.message}")
 
 /-- `color_psbt_and_consume`: `colorPsbt`, the fascia consumed as tentative, then per contract
 the transfer consignment of its seals on the witness, under that witness, with the SPV proofs
@@ -232,6 +236,12 @@ def consumeFascia (w : Wallet) (f : Fascia) (o : Option WitnessOrd) : Result Wal
 def upsertWitness (w : Wallet) (t : Txid) (o : WitnessOrd) : Wallet :=
   { w with stock := w.stock.upsertWitness t o }
 
+/-- `StockError`'s Display text of a witness that cannot be resolved, the one failure an update
+reports. -/
+def updateFailure : StockError → String
+  | .witnessUnresolved t e => s!"witness {t} can't be resolved: {e.message}"
+  | e => reprStr e
+
 /-- `update_witnesses`: online, then the stash's witnesses re-resolved with the session's indexer,
 from `afterHeight` and with the stored ones of `force`. -/
 def updateWitnesses (w : Wallet) (world : World) (o : Online) (afterHeight : Nat)
@@ -239,7 +249,7 @@ def updateWitnesses (w : Wallet) (world : World) (o : Online) (afterHeight : Nat
   w.checkOnline o
   let (stock, succeeded, failed) :=
     w.stock.updateWitnessesWith (blockchainResolver w world) afterHeight force
-  return ({ w with stock }, ⟨succeeded, failed.map fun (t, e) => (t, reprStr e)⟩)
+  return ({ w with stock }, ⟨succeeded, failed.map fun (t, e) => (t, updateFailure e)⟩)
 
 /-- `get_tx_height`: online, the txid text, then the session indexer's answer: the height of a
 mined transaction, none for one unmined or unknown; a failing resolver is a `network` error. -/
@@ -247,12 +257,13 @@ def getTxHeight (w : Wallet) (world : World) (o : Online) (txid : String) :
     Result (Option Nat) := do
   w.checkOnline o
   let some t := NoWallet.idText? txid | throw .invalidTxid
-  let ix ← match w.indexerView world with
-    | .ok ix => pure ix
-    | .error e => throw (.network (reprStr (WitnessResolverError.resolverIssue none (reprStr e))))
+  let ix ← match w.indexer.map world.indexerNet.reach with
+    | some (.ok ix) => pure ix
+    | some (.error m) => throw (.network (resolverIssueText (some t) m))
+    | none => throw .offline
   let some tx := ix.chain.allTxs.find? (toString ·.txid == t) | return none
   match (ix.chain.resolver w.chainNet).resolveWitness tx.txid with
-  | .error e => throw (.network (reprStr e))
+  | .error e => throw (.network e.message)
   | .ok (.resolved _ (.mined pos)) => return some pos.height
   | .ok _ => return none
 

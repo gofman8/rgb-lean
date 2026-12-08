@@ -88,6 +88,14 @@ inductive MpcError where
   | cantFitInMaxSlots (n : Nat)
   deriving DecidableEq, Repr
 
+/-- The Display text of an MPC error. -/
+def MpcError.message : MpcError → String
+  | .empty => "can't create commitment for an empty message list and zero tree depth."
+  | .tooManyMessages n =>
+    s!"number of messages ({n}) for LNPBP-4 commitment which exceeds the protocol limit of 2^16"
+  | .cantFitInMaxSlots n => s!"the provided number of messages ({n}) can't fit LNPBP-4 " ++
+    "commitment size limits for a given set of protocol ids."
+
 /-- A full commitment tree (`MerkleTree`): one leaf per contract. -/
 structure MerkleTree where
   depth : Nat
