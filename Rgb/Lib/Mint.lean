@@ -79,7 +79,6 @@ def mintBegin (w : Wallet) (world : World) (o : Online) (assetId : String) (reci
     (some (w.spvResolver world))).mapError stockError
   let w := { w with stock := w.stock.storeSpvProofs proofs }
   let hash := (ProxyCrypto.Payload.consignment c).hash
-  -- the consignment file, then the post
   let world := world.setFiles w.fingerprint
     ((world.filesOf w.fingerprint).writeSent op.txid [(assetId, c)])
   -- the media of the contract terms only
@@ -98,8 +97,8 @@ def mintBegin (w : Wallet) (world : World) (o : Online) (assetId : String) (reci
 
 /-- `mint_end` as a step on the signed PSBT: an initiated mint whose lock the bridge records as
 of a finalized block, included in time, has its signed transaction broadcast with the fascia of
-its begin; the known circulating supply becomes the bridge's. A mint that ended or failed cannot
-end again. -/
+its begin; the known circulating supply becomes the bridge's, then the consignment files the
+begin wrote are hashed. A mint that ended or failed cannot end again. -/
 def mintEndStep (w : Wallet) (p : Psbt) : Net (Wallet × OperationResult) := do
   let txid := p.tx.txid
   if let some b := w.db.batchByTxid? txid false then
@@ -114,9 +113,13 @@ def mintEndStep (w : Wallet) (p : Psbt) : Net (Wallet × OperationResult) := do
   let supply := match m.bridgeLocation with
     | .evm c => Evm.readCirculatingSupply node c.address
   let w := w.setKnownSupply (toString m.contractId) supply
-  -- the consignment was posted by the begin; the `used` flags of its endpoints are not written
-  let hashes := ((← w.files).sentConsignments txid).map fun (a, c) =>
-    (a, (ProxyCrypto.Payload.consignment c).hash)
+  -- the hashes of the consignment files the begin wrote (a missing one is an `io` error); the
+  -- `used` flags of its endpoints are not written
+  let files ← w.files
+  let hashes ← Net.ofResult (op.recipients.mapM fun (a, _) =>
+    match files.sentConsignmentAt? a txid with
+    | some c => .ok (a, (ProxyCrypto.Payload.consignment c).hash)
+    | none => .error (.io Backup.notFound))
   let w := w.updateOrSaveTransfers op .waitingConfirmations hashes world.now (syncUsed := false)
   let some b := w.db.batchByTxid? txid false | throw (.internal "missing batch transfer")
   let w ← w.broadcastSigned b.idx signed op.fascia

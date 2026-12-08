@@ -545,7 +545,9 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   complexity limit, runs it forever. Library ids are symbolic: call targets are ordered by their
   text, where AluVM orders them by hash.
 - An issuance whose name or reject list URL holds an ASCII control character returns an
-  `internal` error where rgb-lib's contract builder panics.
+  `internal` error where rgb-lib's contract builder panics. A reject list URL is read by its
+  scheme only, where rgb-lib parses the whole URL first (`RejectListService` with the parser's
+  text for an empty host or an invalid port).
 - PSBT keys are typed, so `InvalidContractId` never arises; bytes another tool wrote never
   decode as a transition, and stored transition data past 16 MiB is not pinned by a scenario. A commit draws no entropy: the
   caller passes the one it takes (`fresh`). A minimum MPC depth over 31, on which
@@ -626,8 +628,10 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   the network (standing for its genesis), the descriptors and the last revealed indices; its
   transactions and local chain are left out, a sync finds them again. The model knows only the
   zip signature of a backup file at a store's path. BDK's crash-recovery file of changes not
-  committed (`bdk_pending.json`) is not modelled: rgb-lib reads it only after a crash or a
-  statement failing within a call, which the model does not have. A legacy store file holds the data it decodes
+  committed (`bdk_pending.json`) is not modelled: rgb-lib writes it after a broadcast, deletes
+  it when the call's changes commit and reads it when the wallet opens, so it outlives only a
+  crash or a call failing after its broadcast (`send_end_db_update_only` missing a consignment
+  file), whose BDK changes the model drops with the step (see BDK's view above). A legacy store file holds the data it decodes
   to, with a model text for data that do not; the stash's schemata, AluVM libraries, type system,
   children index and public opouts, which the migration does not read, are left out. Fascia files
   saved as JSON are not modelled: the model keeps an operation's fascia outside the file system.
@@ -645,6 +649,9 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   for the consignments it writes, which are in `World.files` with a receive's; `list_transfers`
   gives their paths in the wallet directory. A call that fails gives no world: the consignments an
   `_end` writes and the copy `provide_out_of_band_consignment` makes before a later step fails
-  are in the world its step leaves (`sendEndStep`, `provideOutOfBandConsignmentStep`).
+  are in the world its step leaves (`sendEndStep`, `operationEndStep`,
+  `provideOutOfBandConsignmentStep`). `mint_begin` has no step: when its post fails, the
+  consignment file it wrote and what the proxy took are lost with its world, where rgb-lib keeps
+  them.
 
 [rgb-lib]: https://github.com/RGB-Tools/rgb-lib

@@ -1173,8 +1173,8 @@ def sendEndStep (w : Wallet) (p : Psbt) : Net (Wallet × OperationResult) := do
     | none => w.db
   return ({ w with db }, ⟨txid, bi, op.entropy⟩)
 
-/-- End a send with its signed PSBT (`send_end`): online, the PSBT read, then `sendEndStep`; the
-consignments it writes are in the operation's directory, kept when a later step fails. -/
+/-- End a send with its signed PSBT (`send_end`): online, the PSBT read, then `sendEndStep`, whose
+world keeps the consignments it writes in the operation's directory when a later step fails. -/
 def sendEnd (w : Wallet) (world : World) (o : Online) (psbt : Except String Psbt) :
     Result (Wallet × World × OperationResult) := do
   w.checkOnline o

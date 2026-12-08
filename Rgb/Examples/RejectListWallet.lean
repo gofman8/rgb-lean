@@ -72,6 +72,9 @@ def burn20 : Result (Wallet × BurnBeginResult) :=
   == .error (.rejectListService s!"error sending request for url ({rlUrl})")
 #guard spentOf (aliceRl.burnBegin (wr "" |>.withRejectList rlUrl "" 404) aliceO rj 20)
   == .error (.rejectListService "reject list request failed: HTTP 404 Not Found")
+-- so does a list whose HTTP client cannot be built
+#guard spentOf (aliceRl.burnBegin { wr "" with clientBuildError := some "builder error" } aliceO
+    rj 20) == .error (.restClientBuild "builder error")
 -- each attempt builds its transaction with a new change address
 #guard (aliceRl.burnBegin (wr "") aliceO rj 20).map (·.1.coloredNext)
     == .ok (aliceRl.coloredNext + 1) &&
