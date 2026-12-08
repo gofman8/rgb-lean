@@ -115,8 +115,8 @@ def withEsplora (w : World) : World :=
 /-- Eve, synced at `wE1`, online with the Esplora server. -/
 def eveEs : Wallet × Online × Result Unit :=
   eveV.goOnline (withEsplora wF1) (skipConsistencyCheck := true) (indexer := .esplora esploraUrl)
--- Esplora counts unused scripts at the end of each batch of 5: in the batch #20 to #24, #21
--- resets the count #20 brought to 20
+-- Esplora checks the count of unused scripts at the end of each batch of 5: #20 brings it to 20
+-- within the batch #20 to #24, whose #21 resets it
 #guard (eveEs.1.sync (withEsplora wF1) eveEs.2.1 ⟨.vanilla 20, .fullScan⟩).map
   (fun w => (w.vanillaNext, w.btcBalance.vanilla.future)) == .ok (22, 107000)
 /-- Eve with vanilla #1 and #2 revealed and a payment to #2 synced, then a payment to #0. -/

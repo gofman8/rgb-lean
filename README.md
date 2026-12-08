@@ -258,8 +258,8 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   and a fee estimate; syncs through a server whose node relays blocks only.
 - `Sync`: payments a wallet sees only after a sync or its own broadcast; the `sync` call and
   its errors, `skip_sync` of the balance, the listing, `create_utxos` and `send_btc`, `drain_to`
-  syncing always; a full scan's stop gap, counted by Esplora at the end of each batch of scripts,
-  a full sync of the revealed scripts, a fast sync's vanilla lookback; a confirmed conflict replacing the wallet's payment; through a Bitcoin Core
+  syncing always; a full scan's stop gap, which Esplora checks at the end of each batch of
+  scripts, a full sync of the revealed scripts, a fast sync's vanilla lookback; a confirmed conflict replacing the wallet's payment; through a Bitcoin Core
   node with and without block filters: a payment seen from the mempool, then from its block,
   its listing panicking on the fee where an Electrum sync shows it (the output it spends comes
   along), a node gone, every payment whatever the options, the lookahead instead of a stop gap, block
