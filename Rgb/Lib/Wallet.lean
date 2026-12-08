@@ -554,12 +554,17 @@ def checkOnline (w : Wallet) (o : Online) : Result Unit :=
   | none => .error .offline
   | some id => if id == o.id then .ok () else .error .cannotChangeOnline
 
-/-- Vanilla UTXOs BDK's coin selection may spend: mature and not reserved by a pending vanilla
-transaction; in the order of the blocks confirming them, the unconfirmed last (BDK shuffles
-them). -/
+/-- Whether BDK's coin selection, building a version 2 transaction, may spend `u` (`filter_utxos`):
+mature, and confirmed or of a transaction of another version than 3 (BIP 431's TRUC). -/
+def selectable (w : Wallet) (u : LocalOutput) : Bool :=
+  u.mature && (u.confirmedAt.isSome || (w.bdk.tx? u.outpoint.txid).all (·.tx.version != 3))
+
+/-- Vanilla UTXOs BDK's coin selection may spend: `selectable` and not reserved by a pending
+vanilla transaction; in the order of the blocks confirming them, the unconfirmed last (BDK
+shuffles them). -/
 def selectableVanilla (w : Wallet) : List (Outpoint × Nat) :=
   let height (u : LocalOutput) : Nat := u.confirmedAt.getD (w.bdk.tip + 1)
-  ((w.localUnspents.filter fun u => u.keychain == .internal && u.mature &&
+  ((w.localUnspents.filter fun u => u.keychain == .internal && w.selectable u &&
     !w.db.reservedVanilla.contains u.outpoint).mergeSort fun a b => height a ≤ height b).map
     fun u => (u.outpoint, u.txout.value.toNat)
 

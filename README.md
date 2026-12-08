@@ -232,7 +232,8 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   takes in the successive wallets are checked to be a path of the status machine.
 - `Vanilla`: sending bitcoin and draining, begun and ended: the order of a send's checks,
   reservations, dry runs, concurrent begins with disjoint inputs, BDK's branch and bound and its
-  cost of change, dust limits by script kind, a send paying the wallet's own witness receive,
+  cost of change, dust limits by script kind, unconfirmed outputs of version 3 transactions left
+  out of a send and a drain, a send paying the wallet's own witness receive,
   drains spending reserved
   inputs (a begun burn's: the asset's balance then panics) and the reservation index, which also refuses an RGB begin and a dry-run send's end
   selecting colored UTXOs a drain reserved, ends refusing another operation's PSBT, ends twice, a

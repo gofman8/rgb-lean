@@ -97,6 +97,20 @@ def bnbSend (amount : Nat) : Result (Wallet × Psbt) :=
 #guard (bnbSend 976).map (fun (_, p) => (p.tx.inputs.map (bnbWorld.chain.output? ·.prevout),
     p.tx.outputs.length)) == .ok ([some ⟨5000, fundScript⟩], 2)
 
+-- BDK builds version 2 transactions: an unconfirmed output of a version 3 one (BIP 431) is left
+-- out of a send's selection and of a drain, one of version 2 is spent
+def unconfirmedFunding (version : UInt32) : World :=
+  { chain := { mempool := [{ inputs := [], outputs := [⟨30000, fundScript⟩], version }] }
+    now := 1700000000 }
+def fundedOn (version : UInt32) : Wallet × Online × Result Unit :=
+  alice1.goOnline (unconfirmedFunding version)
+#guard [3, 2].map (fun v => txidOf ((fundedOn v).1.sendBtcBegin (unconfirmedFunding v)
+    (fundedOn v).2.1 payee 1000 1) |>.toOption.isSome) == [false, true]
+#guard txidOf ((fundedOn 3).1.sendBtcBegin (unconfirmedFunding 3) (fundedOn 3).2.1 payee 1000 1)
+  == .error (.insufficientBitcoins 1054 0)
+#guard [3, 2].map (fun v => txidOf ((fundedOn v).1.drainToBegin (unconfirmedFunding v)
+    (fundedOn v).2.1 payee 1) |>.toOption.isSome) == [false, true]
+
 -- the change takes vanilla #0 with vanilla reuse, else the next vanilla address
 def reuser : Wallet := { alice2 with data := { alice2.data with addressReuseVanilla := true } }
 #guard (reuser.sendBtcBegin world0 onl payee 1000 1).map (·.2.tx.outputs.getLast?.map (·.script))

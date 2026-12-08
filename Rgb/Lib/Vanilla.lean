@@ -292,8 +292,8 @@ def createUtxos (w : Wallet) (world : World) (o : Online) (upTo : Bool) (num : O
 
 /-- `send_btc_begin_impl`: the fee rate, a vanilla fast sync unless skipped, the address (one of the
 wallet's network), a recipient at its dust limit or above, then BDK's coin selection over the
-mature vanilla UTXOs that no DB TXO or reservation holds (colored UTXOs, those the DB does not
-know yet too, stay out). The recipient comes first and the change last; the change address is
+`selectable` vanilla UTXOs that no DB TXO or reservation holds (colored UTXOs, those the DB does
+not know yet too, stay out). The recipient comes first and the change last; the change address is
 taken when there is change or with vanilla reuse. Unless a dry run, the inputs are reserved. -/
 def sendBtcBeginImpl (w : Wallet) (world : World) (address : String) (amount feeRate : Nat)
     (dryRun : Bool) (skipSync : Bool := false) : Result (Wallet × Tx) := do
@@ -338,17 +338,18 @@ def sendBtc (w : Wallet) (world : World) (o : Online) (address : String) (amount
   return (w, world, tx.txid)
 
 /-- `drain_to_begin_impl`: the fee rate, a colored then a vanilla fast sync, the address (one of the
-wallet's network), then a sweep of every mature UTXO BDK lists to it, reserved ones too; colored
-UTXOs are spent, so their allocations are lost. BDK's coin selection refuses inputs that do not
-pay the fee without the output (needing that fee), then an output below dust once its own fee is
-paid (needing the dust limit, with what is left after the whole fee available). Unless a dry
+wallet's network), then a sweep of every `selectable` UTXO BDK lists to it, reserved ones too;
+colored UTXOs are spent, so their allocations are lost. BDK's coin selection refuses inputs that
+do not pay the fee without the output (needing that fee), then an output below dust once its own
+fee is paid (needing the dust limit, with what is left after the whole fee available). Unless a dry
 run, the inputs are reserved: the reservation index refuses one reserved already. -/
 def drainToBeginImpl (w : Wallet) (world : World) (address : String) (feeRate : Nat)
     (dryRun : Bool) : Result (Wallet × Tx) := do
   checkFeeRate feeRate
   let w ← (← w.fastSyncColored world).fastSyncVanilla world
   let script ← parseAddressStr address w.data.bitcoinNetwork
-  let inputs := (w.localUnspents.filter (·.mature)).map fun u => (u.outpoint, u.txout.value.toNat)
+  let inputs := (w.localUnspents.filter w.selectable).map fun u =>
+    (u.outpoint, u.txout.value.toNat)
   let total := (inputs.map (·.2)).sum
   let feeNoOutput := feeRate * Tx.vsizeOf inputs.length 0
   if total < feeNoOutput then throw (.insufficientBitcoins feeNoOutput total)
