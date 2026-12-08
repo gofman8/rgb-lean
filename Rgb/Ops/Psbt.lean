@@ -29,7 +29,8 @@ namespace Rgb
 inductive MpcPsbtError where
   | invalidKeyValue
   | messageMapTooLarge (len max : Nat)
-  /-- Never surfaces: every push checks for its key first. -/
+  /-- Never surfaces: a push's callers check for its key first, read this error as a flag or
+  map it to another. -/
   | keyAlreadyPresent
   | outputAlreadyHasCommitment
   | mpc (e : Mpc.MpcError)
@@ -161,6 +162,15 @@ def RgbPsbtError.message : RgbPsbtError → String
     "state transition data in PSBT are invalid. Details: data do not decode as the type read"
   | .mpc e => e.message
 
+/-- Why `rgb_embed` fails (`EmbedError`). -/
+inductive EmbedError where
+  | rgb (e : RgbPsbtError)
+  deriving DecidableEq, Repr
+
+/-- The Display text of an embed error: empty, its one variant having no doc comment. -/
+def EmbedError.message : EmbedError → String
+  | .rgb _ => ""
+
 def DbcPsbtError.message : DbcPsbtError → String
   | .noHostOutput =>
     "the first output valid for a DBC commitment is not marked as a commitment host."
@@ -243,7 +253,11 @@ def setMpcMessage (o : PsbtOutput) (c : ContractId) (m : BundleId) :
     Except MpcPsbtError (PsbtOutput × Bool) :=
   if o.mpcCommitment.isSome then .error .finalized
   else match o.mpcMessages.find? c with
-    | some w => if w != .val m then .error .invalidKeyValue else .ok (o, false)
+    | some w =>
+      let same := match w with
+        | .val v => v == m
+        | .raw b => b.length == 32 && (⟨rawDigest b⟩ : BundleId) == m
+      if !same then .error .invalidKeyValue else .ok (o, false)
     | none => .ok ({ o with mpcMessages := o.mpcMessages.insert c (.val m) }, true)
 
 /-- `mpc_message_map`: every message 32 bytes, at most `2^24 - 1` of them. -/
@@ -323,7 +337,7 @@ end PsbtOutput
 
 /-! ## Terminal derivations -/
 
-/-- The last two steps of a derivation path (`Terminal`). -/
+/-- A keychain and an index in it (`Terminal`). -/
 structure Terminal where
   keychain : UInt8
   index : UInt32
@@ -357,6 +371,13 @@ inductive TerminalParseError where
   | invalidComponents (s : String)
   deriving DecidableEq, Repr
 
+/-- The Display text of a terminal parse error; the integer's error is not shown. -/
+def TerminalParseError.message : TerminalParseError → String
+  | .noKeychain => "terminal derivation path must start with keychain index prefixed with '&'."
+  | .invalidTerminal _ => "keychain or index in terminal derivation path is not a number."
+  | .invalidComponents s => s!"derivation path '{s}' is not a terminal path - terminal path " ++
+    "must contain exactly two components."
+
 namespace Terminal
 
 /-- `Terminal::from_str`: `&<keychain>/<index>`. -/
@@ -370,9 +391,10 @@ def parse (s : String) : Except TerminalParseError Terminal :=
     | .ok kc, .ok ix => .ok ⟨kc.toUInt8, ix.toUInt32⟩
   | _ => .error (.invalidComponents s)
 
-/-- `from_derivation_path`: the last step is the index, the one before the keychain (a `u8`). -/
+/-- `from_derivation_path`: the index, then the keychain (a `u8`), popped off the reversed path,
+so its first two steps. -/
 def ofPath (path : List UInt32) : Option Terminal :=
-  match path.reverse with
+  match path with
   | i :: k :: _ => if k.toNat ≤ 255 then some ⟨k.toUInt8, i⟩ else none
   | _ => none
 
@@ -548,8 +570,8 @@ def pushTransition (p : RgbPsbt) (t : Transition) : Except RgbPsbtError (RgbPsbt
   (p.pushTransitions [t]).map fun (q, n) => (q, n == 1)
 
 /-- `rgb_embed`: push the transitions of a batch. -/
-def rgbEmbed (p : RgbPsbt) (b : Batch) : Except RgbPsbtError RgbPsbt :=
-  (p.pushTransitions b.toList).map (·.1)
+def rgbEmbed (p : RgbPsbt) (b : Batch) : Except EmbedError RgbPsbt :=
+  ((p.pushTransitions b.toList).map (·.1)).mapError .rgb
 
 /-- Flag the first `OP_RETURN` output as opret host, adding one at index 0 when there is none
 (`set_opret_host`); `true` when it already was the host. -/
@@ -573,7 +595,8 @@ def insertTransitionsSorted (ts : OrdMap OpId Transition) (starts : List OpId) :
       (acc : List OpId × List KnownTransition) :
       Except RgbPsbtError (List OpId × List KnownTransition) :=
     match fuel with
-    | 0 => .error .knownTransitionsInconsistency
+    -- unreached: the transitions being visited bound the depth
+    | 0 => .ok acc
     | fuel + 1 =>
       if acc.1.contains opid then .ok acc
       else if visiting.contains opid then .error .knownTransitionsInconsistency

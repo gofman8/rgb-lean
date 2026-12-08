@@ -49,11 +49,20 @@ def extra : Transition := { t1 with inputs := OrdSet.ofList [⟨genesis.id, osAs
 def batch : Batch := { main := t1, extras := [extra] }
 #guard batch.toList == [extra, t1]
 #guard (batch.setPriority 7).toList.map (·.nonce) == [7, 7]
-#guard ((base.rgbEmbed (batch.setPriority 7)).bind (·.rgbContractConsumers cid)).map (·.size)
-  == .ok 2
-#guard (base.rgbEmbed { main := t1, extras := [t1b] }) matches .error .doubleSpend
+#guard ((base.rgbEmbed (batch.setPriority 7)).toOption.map fun p =>
+  (p.rgbContractConsumers cid).map (·.size)) == some (.ok 2)
+#guard (base.rgbEmbed { main := t1, extras := [t1b] }) matches .error (.rgb .doubleSpend)
+-- an embed error's Display text is empty
+#guard (EmbedError.rgb .doubleSpend).message == ""
 
 /-! ## Data another tool wrote -/
+
+/-- An output holding 32 bytes another tool wrote as the message of `cid`. -/
+def rawMsg : PsbtOutput := { mpcMessages := OrdMap.ofList [(cid, .raw (List.replicate 32 7))] }
+-- setting the message those bytes spell changes nothing; another message is refused
+#guard (rawMsg.setMpcMessage cid ⟨rawDigest (List.replicate 32 7)⟩).map (·.2) == .ok false
+#guard (rawMsg.setMpcMessage cid ⟨rawDigest (List.replicate 32 8)⟩).map (·.2)
+  == .error .invalidKeyValue
 
 -- a close method is one byte, 0 or 1; a method already set stays
 #guard ({ base with closeMethod := some [1] } : RgbPsbt).rgbCloseMethod == .ok (some .tapretFirst)
@@ -259,10 +268,20 @@ def written (b : Bytes) : PsbtOutput := { tapretCommitment := some (.raw b) }
 #guard Terminal.parse "&a/1" == .error (.invalidTerminal .invalidDigit)
 #guard Terminal.parse "&-1/1" == .error (.invalidTerminal .invalidDigit)
 #guard Terminal.parse "&/1" == .error (.invalidTerminal .empty)
--- from a derivation path: the last two steps, the keychain a byte
-#guard Terminal.ofPath [0x80000054, 0x80000000, 1, 5] == some ⟨1, 5⟩
-#guard Terminal.ofPath [256, 5] == none && Terminal.ofPath [5] == none
-#guard ({ derivations := [[0, 1, 5], [9, 1, 5]] } : PsbtOutput).terminalDerivation == some ⟨1, 5⟩
-#guard ({ derivations := [[1, 5], [1, 6]] } : PsbtOutput).terminalDerivation == none
+-- from a derivation path: the index, then the keychain (a byte), popped off the reversed path,
+-- so the first two steps; a path from the master key has a hardened keychain step
+#guard Terminal.ofPath [0x80000054, 0x80000000, 1, 5] == none
+#guard Terminal.ofPath [5, 1, 0x80000000] == some ⟨1, 5⟩
+#guard Terminal.ofPath [5, 256] == none && Terminal.ofPath [5] == none
+#guard ({ derivations := [[5, 1, 0], [5, 1, 9]] } : PsbtOutput).terminalDerivation == some ⟨1, 5⟩
+#guard ({ derivations := [[0, 1, 5], [9, 1, 5]] } : PsbtOutput).terminalDerivation == none
+#guard ({ derivations := [[5, 1], [6, 1]] } : PsbtOutput).terminalDerivation == none
+-- the Display texts of terminal parse errors
+#guard [Terminal.parse "1/2", Terminal.parse "&a/1", Terminal.parse "&1"].map
+    (fun r => match r with | .error e => e.message | .ok _ => "")
+  == ["terminal derivation path must start with keychain index prefixed with '&'.",
+    "keychain or index in terminal derivation path is not a number.",
+    "derivation path '&1' is not a terminal path - terminal path must contain exactly two " ++
+      "components."]
 
 end Rgb.Examples.PsbtScenario

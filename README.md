@@ -371,7 +371,9 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   a minimum MPC depth; opret host, commit rules in rgb-psbt-utils' order, the first
   `OP_RETURN` output as the only host that takes the commitment, a host that is final, what a
   refused commit leaves; tapret commits (their witness valid, each refusal, an `OP_RETURN`
-  output before the taproot one failing validation); terminal derivations as text.
+  output before the taproot one failing validation); terminal derivations as text and from
+  derivation paths (their first two steps), with the texts of their parse errors; a message
+  another tool wrote as bytes; the empty text of an embed error.
 - `RejectList`: reject-list decisions; lines trimmed of Unicode white space.
 - `ReceiveChecks`: the requested assignment type and the receive amount policy a
   receiver checks, out of band and through a proxy; donations accepted whatever
