@@ -466,6 +466,17 @@ def colored (w : Wallet) : List Unspent :=
 #guard (colored onRec.1).map (·.utxo.outpoint) == (colored alice4).map (·.utxo.outpoint)
 #guard (colored onRec.1).all (·.rgbAllocations.isEmpty)
 #guard (colored alice4).any (!·.rgbAllocations.isEmpty)
+/-- The UTXO holding Alice's asset. -/
+def assetUtxo : Outpoint :=
+  (((colored alice4).find? (!·.rgbAllocations.isEmpty)).get!).utxo.outpoint
+-- it is an existing, unspent TXO, not waiting for a witness
+#guard (onRec.1.db.txo? assetUtxo).map (fun t => (t.exists_, t.spent, t.pendingWitness))
+  == some (true, false, false)
+-- the transactions come back, each listed as incoming, as the types of the wallet's own were in
+-- the lost database: the UTXO creation only spent its fee
+#guard (onRec.1.listTransactions).map (·.all (·.transactionType == .incoming)) == .ok true
+#guard (onRec.1.listTransactions).map (fun l => (l.find? (·.txid == assetUtxo.txid)).map fun t =>
+  t.sent - t.received == t.fee) == .ok (some true)
 -- the recovered UTXOs are free: an asset issued lands on them
 #guard (onRec.1.issueAssetNia 1700000900 "REC" "Recovered" 0 [5]).map
   (fun (w, a) => (colored w).any (·.rgbAllocations.any (·.assetId == some a.assetId))) == .ok true

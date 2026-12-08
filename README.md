@@ -216,7 +216,8 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   receiver; unspents (with their derivation indexes), transfers and assets as the listings show them; vanilla
   transactions ended twice; fee rates a node refuses; drains BDK refuses; an immature
   coinbase output in the balances and out of the coin selection; a donated
-  witness output `send_btc` does not spend before its receive is refreshed; the
+  witness output that a Bitcoin Core sync finds and `send_btc` does not spend before its
+  receive is refreshed; the
   operations that make a backup required; the sync of going online. Here and in
   `SafeHeight`, `ProxyTransfer`, `Mint` and `Multisig`, the statuses a transfer
   takes in the successive wallets are checked to be a path of the status machine.
@@ -295,7 +296,8 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   failed extractions and archives refused before extraction; a wallet's assets, transfers and
   UTXOs across a close and a backup, an operation begun before closing ended after opening
   again and unknown to a wallet restored from an earlier backup; a wallet recovered from its
-  keys alone, with its bitcoins and without its RGB state; a multisig wallet: its directory
+  keys alone, with its bitcoins and its transactions, all listed as incoming, and without its
+  RGB state; a multisig wallet: its directory
   and lock, its creation checks in rgb-lib's order, the scripts every cosigner derives alike,
   its database opened again and upgraded.
 - `ListTransfers`: transfers as `list_transfers` shows them: filters and scopes, the proxies
@@ -343,8 +345,8 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   signers and executed by every wallet, an NIA issuance every wallet imports in order, a send to a
   proxy recipient that needs two ACKs (its review, the ACK checks, the execution by each wallet,
   the hub's accept decision, the settlement), operations discarded by NACKs, the order rules, a
-  legacy operation, a witness receive every wallet imports and its cosigner fails, the receive data
-  cosigners import, a send failed before a cosigner processes it, an approved operation the
+  legacy operation, a witness receive every wallet imports and its cosigner fails, a blind receive
+  whose receive amount policy every wallet keeps, the receive data cosigners import, a send failed before a cosigner processes it, an approved operation the
   descriptors cannot finalize, an IFA inflation and burn, a restored wallet resuming at its
   backup's sync point, a hub threshold the descriptors do not share, a CFA issuance whose media
   every wallet saves (and the contract and media checks of the import), bitcoins sent with two

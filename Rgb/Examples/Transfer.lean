@@ -365,12 +365,19 @@ def confRefused : Result (Wallet × Option TransferStatus) :=
 
 /-! ## A donated witness output on chain before its receive is refreshed -/
 
-/-- Carol: a wallet without bitcoins, online in the same world. -/
+/-- A Bitcoin Core node, whose sync of either keychain applies whole blocks. -/
+def coreUrl : String := "http://127.0.0.1:18443"
+/-- `w` with the node at `coreUrl`. -/
+def withCore (w : World) : World :=
+  w.withIndexer coreUrl
+    ⟨.bitcoind { rpcUsers := [("user", "default_password")] }, .bitcoinRegtest, false⟩
+/-- Carol: a wallet without bitcoins, online through the node in the same world. -/
 def carolOn : Wallet × Online × Result Unit :=
-  (Wallet.create dataOf (keysOf "carol")).toOption.get!.goOnline world2
+  (Wallet.create dataOf (keysOf "carol")).toOption.get!.goOnline (withCore world2)
+    (indexer := .bitcoind coreUrl (.userPass "user" "default_password"))
 def carolO : Online := carolOn.2.1
 def carolRecv : Wallet × ReceiveData :=
-  received (carolOn.1.witnessReceive world2 none (.fungible 66) (world2.now + 86400))
+  received (carolOn.1.witnessReceive (withCore world2) none (.fungible 66) (world2.now + 86400))
 def carolBegun : Wallet × SendBeginResult :=
   let r : Recipient := { recipientId := carolRecv.2.recipientId, assignment := .fungible 66
                          witnessData := some ⟨1000, none⟩ }
@@ -378,9 +385,13 @@ def carolBegun : Wallet × SendBeginResult :=
 def carolEnded : Wallet × World × OperationResult :=
   (carolBegun.1.sendEnd world2 aliceO (carolBegun.1.signed carolBegun.2.psbt)).toOption.get!
 /-- The donation mined before Carol takes its consignment. -/
-def carolWorld : World := { carolEnded.2.1 with chain := carolEnded.2.1.chain.mine }
--- Carol's DB knows nothing of the witness output yet
+def carolWorld : World := withCore { carolEnded.2.1 with chain := carolEnded.2.1.chain.mine }
+-- Carol's DB knows nothing of the witness output yet, while the vanilla sync `send_btc` runs
+-- finds it in the node's block
 #guard carolRecv.1.db.txos.all (·.outpoint.txid != carolBegun.2.txid)
+#guard (carolRecv.1.fastSyncVanilla carolWorld).map (fun w =>
+    (w.localUnspents.filter (·.outpoint.txid == carolBegun.2.txid)).map (·.keychain))
+  == .ok [.external]
 -- with no vanilla bitcoins, sending some fails without touching the colored witness output
 #guard carolRecv.1.sendBtc carolWorld carolO payee 500 1
   matches .error (.insufficientBitcoins _ 0)

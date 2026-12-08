@@ -10,8 +10,9 @@ Key derivation and mnemonics; backup encryption, `backup_info` and restore; then
 2-of-3 multisig group of wallets with a watch-only user, run through the hub: addresses,
 UTXOs created with the cosigners' signatures, an issuance every wallet imports in order, a
 send that needs two ACKs, operations discarded by NACKs, the order rules, transfer
-decisions, a receive every wallet imports, the receive data cosigners import, a send failed
-before a cosigner processes it, an inflation and a burn, and a restored wallet.
+decisions, a receive every wallet imports, a receive amount policy every wallet keeps, the
+receive data cosigners import, a send failed before a cosigner processes it, an inflation and a
+burn, and a restored wallet.
 -/
 
 namespace Rgb.Examples.Multisig
@@ -830,6 +831,16 @@ def gR3 : Group := step gR2 2 fun o => failTransfers o (some recvC.batchTransfer
     (l.lookup 3).bind (·.updatedStatus)) == .ok (some .failed)) &&
   -- B's acceptance would now be a mismatch: it fails the transfer
   ((out gR3 1 fun _ => net ((gR3.party 1).hubAcceptStatus 3)) == .ok (some false))
+
+/-- C's blind receive of 66 of the NIA asset, refusing any other amount. -/
+def rcvPol (o : Online) : WalletM ReceiveData :=
+  blindReceive o (some nia) (.fungible 66) .exact (gN.world.now + 86400) [endpoint]
+def recvPol : ReceiveData := (out gN 2 rcvPol).toOption.getD default
+def gPol : Group := syncAll (step gN 2 rcvPol) [0, 1, 3]
+-- every cosigner's transfer keeps the receive amount policy
+#guard gPol.parties.all fun w =>
+  (w.db.transfers.find? (·.recipientId == some recvPol.recipientId)).map (·.receiveAmountPolicy)
+    == some (some .exact)
 
 /-! ### Receive data the cosigners import -/
 
