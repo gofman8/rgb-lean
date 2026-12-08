@@ -29,6 +29,10 @@ def misKeyed : SchemaDefinition :=
   s!"required dependency `{std.id}` was not imported into the builder.")
 #guard (SchemaDefinition.of nia [{ rgbContract with defines := [.assetSpec, .amount] }, std]
   [niaLib]).verify == .error (.typeAbsent .contractTerms)
+-- an absent dependency goes before an absent type and an unused library
+#guard (SchemaDefinition.of nia [{ rgbContract with defines := [.assetSpec, .amount] }, bitcoin]
+  [niaLib]).verify == .error (.incompleteTypeLibs
+    s!"required dependency `{std.id}` was not imported into the builder.")
 #guard (SchemaDefinition.of nia [rgbContract, std, bitcoin] [niaLib]).verify
   == .error (.typeLibExtraneous bitcoin.id)
 #guard ({ niaDef with scripts := OrdMap.ofList [("alu:other", niaLib)] } : SchemaDefinition).verify
@@ -38,12 +42,17 @@ def badSchema : Schema :=
   { nia with genesis := { nia.genesis with metadata := OrdSet.ofList [⟨9⟩] } }
 #guard (SchemaDefinition.of badSchema [rgbContract, std] [niaLib]).verify
   == .error (.schema (.schemaOpMetaTypeUnknown .genesis ⟨9⟩))
--- a stash imports a definition once and exports what it imported
+-- a stash imports a definition once and exports what it imported; a later import of the schema
+-- adds its other libraries
 def imported : Stock := (({} : Stock).importSchemaDefinition niaDef).toOption.get!
 #guard imported.rules? nia.schemaId == some niaRules
 #guard ((imported.importSchemaDefinition niaDef).map fun s => (s.schemas.length, s.typeLibs.length))
   == .ok (1, 1)
 #guard imported.exportSchemaDefinition nia.schemaId == .ok niaDef
+def wider : TypeLib := { rgbContract with defines := rgbContract.defines ++ [.ticker] }
+#guard ((imported.importSchemaDefinition (.of nia [wider, std] [niaLib])).bind
+  (·.exportSchemaDefinition nia.schemaId)).map (·.libs.keys)
+  == .ok (OrdSet.ofList [rgbContract.id, std.id, wider.id]).toList
 #guard ({} : Stock).exportSchemaDefinition nia.schemaId == .error (.schemaNotImported nia.schemaId)
 #guard (({} : Stock).importSchemaDefinition (.of nia [rgbContract] [niaLib])).map (fun _ => ())
   matches .error (.schemaDef _ (.incompleteTypeLibs _))
@@ -64,14 +73,22 @@ def transfer : Consignment := transferOf [wb1]
 #guard UniversalFile.load niaDef.save == .ok (.schemaDef niaDef)
 /-- `f` with other bytes before its data. -/
 def withHead (f : ContainerFile) (h : Bytes) : ContainerFile := { f with head := h }
--- another container's magic, an old one, another prefix, fewer than seven bytes
+-- another container's magic, a magic no container has, another prefix; the data's first bytes
+-- complete a shorter head, and a file of fewer than seven bytes does not decode
 #guard (contract.save false).loadConsignment true == .error .invalidMagic
 #guard (withHead niaDef.save (rgbFilePrefix ++ Bytes.ofString "SDF")).loadSchemaDefinition
   == .error .invalidMagic
 #guard (withHead (contract.save false) (Bytes.ofString "RGB\x01CON")).loadConsignment false
   == .error .invalidMagic
 #guard (withHead (contract.save false) (Bytes.ofString "RGB\x00C")).loadConsignment false
-  == .error .decode
+  == .error .invalidMagic
+#guard UniversalFile.load (withHead niaDef.save rgbFilePrefix) == .error .invalidMagic
+#guard ContainerFile.loadConsignment { head := Bytes.ofString "RGB\x00C", data := .other [0x4F] }
+  false == .error .decode
+#guard ContainerFile.loadConsignment
+  { head := rgbFilePrefix, data := .other (Bytes.ofString "TFR!") } false == .error .invalidMagic
+#guard ContainerFile.loadConsignment
+  { head := rgbFilePrefix, data := .other (Bytes.ofString "CON!") } false == .error .decode
 -- data that is not the container, or misaligned by a byte
 #guard (ContainerFile.of .contract (.schemaDef niaDef)).loadConsignment false == .error .decode
 #guard (withHead (contract.save false) ((contract.save false).head ++ [0])).loadConsignment false
@@ -114,7 +131,7 @@ def parse (ls : List ArmorLine) : Except ConsignmentParseError Consignment :=
   == .error (.armor (.armor .nonEmptyChecksumParams))
 #guard parse (edited checksumLine (.text "Check-SHA256: aa, bb"))
   == .error (.armor (.armor .multipleChecksums))
--- no empty line before the data (the crate's malformed texts): the data reads as a header
+-- no empty line before the data: the data reads as a header
 def noBreak : List ArmorLine := contract.toArmored.eraseIdx (checksumLine + 1)
 #guard parse noBreak == .error (.armor (.armor (.invalidHeaderFormat
   (ArmorLine.data (.consignment contract)).str)))
@@ -143,6 +160,8 @@ def dataLine : Nat := checksumLine + 2
 -- base85 groups: five characters, four bytes; a last group of two to four; one alone fails
 #guard base85Decode "00000" == some [0, 0, 0, 0] && base85Decode "00" == some [0]
 #guard base85Decode "0" == none && base85Decode "0000\"" == none
+-- a missing digit counts 126, beyond the alphabet
+#guard base85Decode "0Q" == some [1]
 #guard base85Decode "|NsC0" == some [0xFF, 0xFF, 0xFF, 0xFF]
 
 /-! ## Legacy V0 consignments -/
@@ -160,6 +179,7 @@ def v0 (w : PubWitness) : ConsignmentV0 :=
   == .error (.unresolved wb1.tx.txid)
 def failing : Resolver := { resolver with resolveWitness := fun _ => .error .notSupported }
 #guard (v0 (.txid wb1.tx.txid)).intoV1 (some failing) == .error (.resolver .notSupported)
+#guard IntoV1Error.text (.resolver .notSupported) == "operation is not supported by this resolver"
 -- a V0 stream is no V1 consignment, and the other way round
 #guard (ContainerFile.of .transfer (.consignmentV0 (v0 (.tx wb1.tx)))).loadConsignment true
   == .error .decode

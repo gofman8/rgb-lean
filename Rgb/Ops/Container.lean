@@ -77,12 +77,12 @@ def ConsignmentV0.intoV1 (c : ConsignmentV0) (r : Option Resolver) :
 def IntoV1Error.text : IntoV1Error → String
   | .noResolver t => s!"no resolver provided for bare Txid {t}"
   | .unresolved t => s!"witness {t} could not be resolved"
-  | .resolver e => reprStr e
+  | .resolver e => e.message
 
 /-! ## The legacy V0 store
 
-Before the SQLite store, the stash, its state and its indexes were kept in three strict-encoded
-files (`persistence/legacy.rs`), which are only read to migrate them. -/
+The legacy store keeps the stash, its state and its indexes in three strict-encoded files
+(`persistence/legacy.rs`), which are only read to migrate them to the SQLite store. -/
 
 /-- A V0 seal witness (`SealWitnessV0`): the witness as a txid or a transaction, the MPC block
 and the DBC proof. -/
@@ -350,9 +350,16 @@ namespace ContainerFile
 def of (k : FileKind) (d : StrictData) (status : Option Status := none) : ContainerFile :=
   ⟨rgbFilePrefix ++ Bytes.ofString k.magic, d, status⟩
 
-/-- The magic bytes: a file shorter than seven bytes does not decode. -/
-def magic (f : ContainerFile) : Except LoadError Bytes :=
-  if f.head.length < 7 then .error .decode else .ok ((f.head.drop 4).take 3)
+/-- The prefix and the magic bytes a loader reads: the file's first seven bytes, the data's own
+completing a shorter head. Data other than raw bytes begins with neither; a file shorter than
+seven bytes does not decode. -/
+def prefixMagic (f : ContainerFile) : Except LoadError (Option (Bytes × Bytes)) :=
+  let lead := match f.data with
+    | .other b => some (f.head ++ b)
+    | _ => if f.head.length ≥ 7 then some f.head else none
+  match lead with
+  | some bs => if bs.length < 7 then .error .decode else .ok (some (bs.take 4, (bs.drop 4).take 3))
+  | none => .ok none
 
 /-- The data, misaligned when more bytes precede it. -/
 def body (f : ContainerFile) : Except LoadError StrictData :=
@@ -360,8 +367,8 @@ def body (f : ContainerFile) : Except LoadError StrictData :=
 
 /-- Prefix and magic of `k`, then the data. -/
 def read (f : ContainerFile) (k : FileKind) : Except LoadError StrictData := do
-  let m ← f.magic
-  if f.head.take 4 != rgbFilePrefix || m != Bytes.ofString k.magic then throw .invalidMagic
+  let some (p, m) ← f.prefixMagic | throw .invalidMagic
+  if p != rgbFilePrefix || m != Bytes.ofString k.magic then throw .invalidMagic
   f.body
 
 /-- `SchemaDefinition::load`. -/
@@ -422,8 +429,8 @@ inductive UniversalFile where
 
 /-- `UniversalFile::load`: the prefix, then the container its magic names. -/
 def UniversalFile.load (f : ContainerFile) : Except LoadError UniversalFile := do
-  let m ← f.magic
-  if f.head.take 4 != rgbFilePrefix then throw .invalidMagic
+  let some (p, m) ← f.prefixMagic | throw .invalidMagic
+  if p != rgbFilePrefix then throw .invalidMagic
   let k ← if m == Bytes.ofString "SD2" then pure FileKind.schemaDef
     else if m == Bytes.ofString "CON" then pure .contract
     else if m == Bytes.ofString "TFR" then pure .transfer
@@ -485,15 +492,16 @@ end SchemaDefinition
 
 namespace Stock
 
-/-- `import_schema_definition`: verified, then stored with its type libraries; twice changes
-nothing. -/
+/-- `import_schema_definition`: verified, then stored with its type libraries, which join those
+of earlier imports of the schema. -/
 def importSchemaDefinition (s : Stock) (d : SchemaDefinition) : Except StockError Stock := do
   let r ← d.verify.mapError (.schemaDef d.schemaId)
   let s := s.importSchema r
-  if s.typeLibs.any (·.1 == d.schemaId) then return s
-  return { s with typeLibs := s.typeLibs ++ [(d.schemaId, d.libs.values)] }
+  let old := ((s.typeLibs.find? (·.1 == d.schemaId)).map (·.2)).getD []
+  let libs := old ++ d.libs.values.filter fun l => !old.any (·.id == l.id)
+  return { s with typeLibs := s.typeLibs.filter (·.1 != d.schemaId) ++ [(d.schemaId, libs)] }
 
-/-- `export_schema_definition`: the schema, the type libraries it was imported with, and its
+/-- `export_schema_definition`: the schema, the type libraries of its imports, and its
 scripts. A schema stored as rules alone (`importSchema`) has no type libraries. -/
 def exportSchemaDefinition (s : Stock) (id : SchemaId) : Except StockError SchemaDefinition := do
   let some r := s.rules? id | throw (.schemaNotImported id)

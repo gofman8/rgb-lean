@@ -6,8 +6,8 @@ import Rgb.Consensus.Validation
 What crosses a trust boundary to give a stash the rules of a schema (`SchemaDefinition`): the
 schema, the strict type libraries defining the semantic types it commits to, and the AluVM
 libraries of its routines. Verification rebuilds the type system from the libraries, checks
-that it defines every type of the schema and nothing the schema cannot reach, and turns the
-definition into schema rules.
+that it defines every type of the schema and that each library defines one of them or is a
+dependency of one that does, and turns the definition into schema rules.
 
 The model's type libraries list the semantic types they define and the libraries they depend
 on; a library's id commits to all three.
@@ -24,7 +24,7 @@ structure TypeLib where
 
 /-- Its id (`TypeLibId`), a commitment to the whole library. -/
 def TypeLib.id (l : TypeLib) : String :=
-  s!"stl:{Digest.of "urn:ubideco:strict-types:lib#2024-02-10"
+  s!"stl:{Digest.of "urn:ubideco:strict-types:lib:v01"
     [encode l.name, encode (reprStr l.defines), encode l.dependencies]}"
 
 /-- The semantic types a schema commits to (`Schema::types`): metadata, global and structured
@@ -34,6 +34,9 @@ def Schema.semIds (s : Schema) : List SemId :=
     s.ownedTypes.values.filterMap fun d => match d.ownedStateSchema with
       | .structured sem => some sem
       | _ => none).eraseDups
+
+/-- Type libraries a schema definition holds at most (`SCHEMA_MAX_TYPE_LIBS`). -/
+def schemaMaxTypeLibs : Nat := Bound.u8
 
 /-- A schema with its type libraries and scripts, each keyed by id (`SchemaDefinition`). -/
 structure SchemaDefinition where

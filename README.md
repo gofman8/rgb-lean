@@ -192,7 +192,8 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   and their panics, link globals, totals saturating; a bundle under two witnesses, its seal on
   the witness listed per valid witness, best first.
 - `Container`: the NIA schema definition verified, each verification error, imported and
-  exported; files of each container and every load error; armor read back and every parse
+  exported, a later import adding its libraries; files of each container and the loaders'
+  errors, the data's first bytes completing a short head; armor read back and every parse
   error, the crate's malformed texts; V0 consignments converted with and without a resolver.
 - `Assets`: the asset objects of issuance and listings, filters, the metadata of every schema
   issued, imported, received, inflated, linked and minted; a UDA token with embedded media,
@@ -533,9 +534,11 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   container, and decoding errors carry no detail; armor ids are the model's id texts and the
   checksum its 64-bit hash of the data in 64 hex digits. Type libraries list the semantic types
   they define and their dependencies: references between types are not modelled, and the schema
-  check knows the standard types only.
-- A builder call that panics (a name or type number the schema lacks, a transition completed
-  without inputs) returns `BuilderFailure.panic` with the panic message.
+  check knows the standard types only. A missing dependency is named by its id text, where
+  strict types show its name and id mnemonic, and of the schema's types a definition lacks the
+  first in the schema's order is reported, where strict types report the smallest id.
+- A builder call that panics (a name, or a type number of metadata or state, the schema lacks,
+  a transition completed without inputs) returns `BuilderFailure.panic` with the panic message.
 - A consignment is composed from the requested operations in the order given, where
   rgb-ops takes them from a hash set.
 - Sizes: a PSBT's global map holds its unsigned transaction (and the modifiable flag after
