@@ -497,14 +497,6 @@ def knownContracts (w : Wallet) : List ContractId := w.stock.geneses.map (·.con
 /-- A script of either keychain of the wallet (BDK's `is_mine`). -/
 def isMine (w : Wallet) (s : Script) : Bool := (w.ownerOf s).isSome
 
-/-- Derivation index of a colored script of the wallet. -/
-def coloredIndex? (w : Wallet) (s : Script) : Option Nat :=
-  (w.ownerOf s).bind fun (kc, i) => if kc == .external then some i else none
-
-/-- Derivation index of a vanilla script of the wallet. -/
-def vanillaIndex? (w : Wallet) (s : Script) : Option Nat :=
-  (w.ownerOf s).bind fun (kc, i) => if kc == .internal then some i else none
-
 /-- A new colored address, or colored #0 when colored reuse is on (`get_output_address`). -/
 def coloredOutputAddress (w : Wallet) : Script × Wallet :=
   if w.data.addressReuseColoredAuto then (w.coloredScript 0, { w with coloredNext := max w.coloredNext 1 })
@@ -791,22 +783,30 @@ def psbtSignatureCount (p : Psbt) : Result Nat :=
 
 /-- `inspect_psbt` (a parsed PSBT, or the text of its parse error): every input must carry the
 output it spends, in input order; outputs with their address (none for `OP_RETURN`), script and
-amount; whether the wallet owns each; the totals, fee, signature count and size. -/
+amount; whether the wallet owns each; the totals, each summed in order (past `u64::MAX` rgb-lib's
+`expect` panics: an `internal` error), the fee, the signature count and the virtual size of the
+unsigned transaction, which has no witness. -/
 def inspectPsbt (w : Wallet) (psbt : Except String Psbt) : Result PsbtInspection := do
   let p ← readPsbt psbt
+  let overflow : Error := .internal "should never overflow"
   let mut inputs : List PsbtInputInfo := []
+  let mut totalIn := 0
   for (pin, i) in p.inputs.zip p.tx.inputs do
     let some u := pin.witnessUtxo | throw (.psbtInspection "cannot inspect non-segwit PSBT")
+    totalIn := totalIn + u.value.toNat
+    if totalIn > Bound.u64 then throw overflow
     inputs := inputs ++ [⟨i.prevout, u.value.toNat, w.isMine u.script⟩]
+  let mut totalOut := 0
+  for o in p.tx.outputs do
+    totalOut := totalOut + o.value.toNat
+    if totalOut > Bound.u64 then throw overflow
   let outputs := p.tx.outputs.map fun o =>
     { address := if o.script.isOpReturn then none else o.script.address? w.data.bitcoinNetwork
       scriptPubkeyHex := o.script.hex, amountSat := o.value.toNat
       isOpReturn := o.script.isOpReturn, isMine := w.isMine o.script : PsbtOutputInfo }
-  let totalIn := (inputs.map (·.amountSat)).sum
-  let totalOut := (outputs.map (·.amountSat)).sum
   return { txid := p.tx.txid, inputs, outputs, totalInputSat := totalIn, totalOutputSat := totalOut
            feeSat := totalIn - totalOut, signatureCount := ← psbtSignatureCount p
-           sizeVbytes := p.tx.vsize }
+           sizeVbytes := p.tx.baseLen }
 
 /-- `get_transfer_data`'s kind: an incoming batch is an issuance when its colorings, at least
 one, are all issues, else a receive by its recipient type; an outgoing one is named by the main

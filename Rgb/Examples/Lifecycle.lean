@@ -159,6 +159,11 @@ def loadErr (world : World) : Option Error := errorOf (Wallet.load "/data" fp1 n
   == some (.internal "invalid value for field `bitcoin_network`")
 #guard loadErr (withManifest (m1.render.replace "master_fingerprint" "fingerprint"))
   == some (.internal "missing field `master_fingerprint`")
+-- the database type has no default: an unknown or missing one is refused
+#guard loadErr (withManifest (m1.render.replace "Sqlite" "Postgres"))
+  == some (.internal "invalid value for field `database_type`")
+#guard loadErr (withManifest (m1.render.replace "database_type" "db_type"))
+  == some (.internal "missing field `database_type`")
 -- a manifest without the reckless setting loads it as off
 #guard (opened (Wallet.load "/data" fp1 none)
   (withManifest (m1.render.replace "allow_reckless_schemas=false\n" ""))).1.data == dataOf

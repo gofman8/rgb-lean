@@ -481,6 +481,8 @@ def lookback0 : Wallet := (step g0 0 fun _ => goOnline hubUrl (.cosigner xA)
     == .error (.multisigHubService "URL must be valid and start with http:// or https://")) &&
   (out unbuiltG 0 (fun _ => goOnline hubUrl (.cosigner xA))
     == .error (.restClientBuild "builder error")) &&
+  (out g0 0 (fun _ => goOnline hubUrl (.cosigner xA) (indexer := .electrum "http://dead"))
+    == .error (.invalidIndexer "not a valid electrum server")) &&
   (out g0 0 (fun _ => goOnline hubUrl (.cosigner xA) (proxyAuthKeys := [(endpoint, "zz")]))
     == .error (.invalidProxyAuthKey
       s!"expected a hex-encoded 32-byte Ed25519 seed for endpoint {endpoint}")) &&

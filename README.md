@@ -236,8 +236,9 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   inputs (a begun burn's: the asset's balance then panics) and the reservation index, which also refuses an RGB begin and a dry-run send's end
   selecting colored UTXOs a drain reserved, ends refusing another operation's PSBT, ends twice, a
   drained witness receive; `list_transactions` newest first, by type, with amounts, fees and
-  confirmation times; `inspect_psbt` of a create-UTXOs and an RGB send PSBT, its refusals and
-  signature bound.
+  confirmation times; `inspect_psbt` of a create-UTXOs and an RGB send PSBT, its unsigned
+  size, its refusals, the signatures of every input and their bound, totals past `u64` (rgb-lib's
+  panic).
 - `Signing`: a create-UTXOs PSBT's UTXOs and the keys of its inputs and outputs; extraction and
   each refusal, the fee-rate limit and the panic; `sign_psbt` with and without options,
   finalizing or not (the outputs' key origins cleared or kept), the keys of the outputs written
@@ -301,7 +302,8 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   without it.
 - `Lifecycle`: wallets created, closed and opened again: the directory lock against a second
   instance, a load or a restore; the manifest `load` reads back and the settings `new` refuses
-  to change; manifests and directories `load` refuses; directories from before the manifest;
+  to change; manifests (one without its database type too) and directories `load` refuses;
+  directories from before the manifest;
   backups restored and loaded, the descriptors the same after a load and a restore; restores into empty, locked, interrupted or occupied directories,
   failed extractions and archives refused before extraction; a wallet's assets, transfers and
   UTXOs across a close and a backup, an operation begun before closing ended after opening
@@ -523,7 +525,8 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
 - `list_transactions` lists one block's transactions in BDK's canonical order, where BDK's
   sort leaves them in no set order; a funding transaction without inputs pays no fee.
 - `inspect_psbt` gives symbolic address and script texts (an external script other than P2PKH
-  and P2SH is its own text) and the model's size of the transaction.
+  and P2SH is its own text); the unsigned transaction's size counts another external script as
+  P2WPKH.
 - The bounds marked checked on ingestion in "Bounds at a glance" hold as RGB decodes or
   builds no value outside them; validation does not check them, so a witness bundle with no
   transition validates, and so does a transition without inputs, without which validation

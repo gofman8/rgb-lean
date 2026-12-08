@@ -233,7 +233,8 @@ structure Utxo where
   btcAmount : Nat
   /-- Colored keychain output. -/
   colorable : Bool
-  /-- Its transaction is known (false for own outputs registered before broadcast). -/
+  /-- Its transaction exists: false for the wallet's own outputs registered before their
+  broadcast and for a received output whose transaction was replaced before confirming. -/
   exists_ : Bool
   /-- Derivation index of its script; none while BDK does not know its transaction. -/
   derivationIndex : Option Nat

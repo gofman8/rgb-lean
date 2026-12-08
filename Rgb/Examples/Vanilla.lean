@@ -303,8 +303,9 @@ def cuSeen : PsbtInspection := (alice2.inspectPsbt (.ok cuPsbt)).toOption.get!
   == [((pendingUtxos.2.tx.inputs.headD default).prevout, 100000, true)]
 #guard cuSeen.outputs.map (fun o => (o.amountSat, o.isOpReturn, o.isMine, o.address.isSome))
   == (List.replicate 5 (1000, false, true, true)) ++ [(94673, false, true, true)]
+-- the size is that of the unsigned transaction: one input and six P2TR outputs, no witness
 #guard (cuSeen.totalInputSat, cuSeen.totalOutputSat, cuSeen.feeSat, cuSeen.signatureCount,
-  cuSeen.sizeVbytes) == (100000, 99673, 327, 0, 327)
+  cuSeen.sizeVbytes) == (100000, 99673, 327, 0, 309)
 -- another wallet owns none of them
 #guard (TransferScenario.bob1.inspectPsbt (.ok cuPsbt)).map
   (fun i => i.inputs.any (·.isMine) || i.outputs.any (·.isMine)) == .ok false
@@ -332,6 +333,24 @@ def signedBy (n m : Nat) (spent : Option TxOut := some ⟨100000, fundScript⟩)
 -- the fee is 0 when the outputs hold more than the inputs
 #guard (alice2.inspectPsbt (.ok (signedBy 0 0 (some ⟨1000, fundScript⟩)))).map (·.feeSat)
   == .ok 0
+/-- The create-UTXOs PSBT with three inputs carrying `ins`. -/
+def threeIns (ins : List PsbtInput) : Psbt :=
+  let i := cuPsbt.tx.inputs.headD default
+  { cuPsbt with tx := { cuPsbt.tx with inputs := [0, 1, 2].map fun v =>
+      { i with prevout := { i.prevout with vout := v } } }, inputs := ins }
+-- the second input's signatures count too
+#guard (alice2.inspectPsbt (.ok (threeIns [{ witnessUtxo := some ⟨1, fundScript⟩ },
+    { witnessUtxo := some ⟨1, fundScript⟩, partialSigs := [sig, sig] },
+    { witnessUtxo := some ⟨1, fundScript⟩, tapScriptSigs := [sig] }]))).map (·.signatureCount)
+  == .ok 3
+-- a total past `u64::MAX` is rgb-lib's panic, the inputs' before a later input's check
+def maxSats : TxOut := ⟨0xFFFFFFFFFFFFFFFF, fundScript⟩
+#guard (alice2.inspectPsbt (.ok (threeIns [{ witnessUtxo := some maxSats },
+    { witnessUtxo := some ⟨1, fundScript⟩ }, {}]))).map (·.txid)
+  == .error (.internal "should never overflow")
+#guard (alice2.inspectPsbt (.ok { cuPsbt with tx := { cuPsbt.tx with
+    outputs := cuPsbt.tx.outputs.map fun o => { o with value := maxSats.value } } })).map (·.txid)
+  == .error (.internal "should never overflow")
 
 -- every wallet state of this file keeps the wallet invariants but the one where a drain spent
 -- a begun burn's inputs, whose balance panics
