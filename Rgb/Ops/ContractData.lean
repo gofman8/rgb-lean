@@ -6,10 +6,28 @@ import Rgb.Ops.Stock
 What a stash answers about one contract (`rgb-ops` `ContractData`): a snapshot of its visible
 state, the rules it was issued under and its information; global values and allocations by
 schema name or type, and the history of the operations a wallet took part in. Where rgb-ops
-panics (a name or type the schema lacks, a history it cannot build) the model answers none.
+panics (a name or type the schema lacks, a history it cannot build) a reader fails with the panic's
+message (`ContractError.panic`).
 -/
 
 namespace Rgb
+
+/-- A read of a contract's data that fails (`ContractError`), or the panic rgb-ops or rgb-schemas
+raises in its place. -/
+inductive ContractError where
+  /-- Never raised: no reader builds it. -/
+  | fieldNameUnknown (name : String)
+  /-- Never raised: the states rgb-lib reads are in memory, where a read cannot fail. -/
+  | stateRead (details : String)
+  /-- A panic, with its message. -/
+  | panic (msg : String)
+  deriving DecidableEq, Repr, Inhabited
+
+/-- The Display text of an error; the message of a panic. -/
+def ContractError.message : ContractError → String
+  | .fieldNameUnknown n => s!"field name {n} is unknown to the contract schema"
+  | .stateRead d => s!"unable to read the contract state: {d}"
+  | .panic m => m
 
 /-- Which allocations a query keeps, by seal and witness (`AssignmentsFilter`). -/
 abbrev AssignmentsFilter := Outpoint → Option Txid → Bool
@@ -98,17 +116,28 @@ namespace ContractData
 def contractId (d : ContractData) : ContractId := d.state.contractId
 def schema (d : ContractData) : Schema := d.rules.schema
 
-/-- Values of a global type, latest first (`global_raw`); none for a type the schema lacks. -/
-def globalRaw (d : ContractData) (ty : GlobalStateType) : Option (List StrictValue) :=
-  (d.state.globals.lookup ty).map (·.map (·.v))
+/-- Values of a global type, latest first (`global_raw`): rgb-ops panics on a type the schema
+lacks and on a value that does not decode as the type's semantic type. -/
+def globalRaw (d : ContractData) (ty : GlobalStateType) :
+    Except ContractError (List StrictValue) := do
+  let some details := d.schema.globalTypes.find? ty
+    | throw (.panic "cannot find type ID in schema global types")
+  let some vals := d.state.globals.lookup ty
+    | throw (.panic "cannot find type ID in global state")
+  vals.mapM fun v => if v.v.conforms details.globalStateSchema.semId then pure v.v
+    else throw (.panic "unvalidated contract data in store")
 
 /-- Values of a global type by its schema name (`global`). -/
-def global (d : ContractData) (name : String) : Option (List StrictValue) :=
-  (d.schema.globalTypes.toList.find? (·.2.name == name)).bind fun (ty, _) => d.globalRaw ty
+def global (d : ContractData) (name : String) : Except ContractError (List StrictValue) := do
+  let some ty := d.schema.globalType? name
+    | throw (.panic "cannot find global with the given name")
+  d.globalRaw ty
 
 /-- An owned type by its schema name (`assignment_type`). -/
-def assignmentType? (d : ContractData) (name : String) : Option AssignmentType :=
-  (d.schema.ownedTypes.toList.find? (·.2.name == name)).map (·.1)
+def assignmentType (d : ContractData) (name : String) : Except ContractError AssignmentType :=
+  match d.schema.assignmentType? name with
+  | some ty => pure ty
+  | none => throw (.panic "cannot find assignment with the given name")
 
 /-- Allocations of one state kind and type the filter includes (`extract_state`). -/
 def ofKind (d : ContractData) (k : AllocatedState → Bool) (ty : AssignmentType)
@@ -123,11 +152,11 @@ def rightsRaw (d : ContractData) := d.ofKind isVoid
 def fungibleRaw (d : ContractData) := d.ofKind isAmount
 def dataRaw (d : ContractData) := d.ofKind isData
 def rights (d : ContractData) (name : String) (f : AssignmentsFilter) :=
-  (d.assignmentType? name).map (d.rightsRaw · f)
+  (d.assignmentType name).map (d.rightsRaw · f)
 def fungible (d : ContractData) (name : String) (f : AssignmentsFilter) :=
-  (d.assignmentType? name).map (d.fungibleRaw · f)
+  (d.assignmentType name).map (d.fungibleRaw · f)
 def data (d : ContractData) (name : String) (f : AssignmentsFilter) :=
-  (d.assignmentType? name).map (d.dataRaw · f)
+  (d.assignmentType name).map (d.dataRaw · f)
 
 /-- Every allocation the filter includes (`allocations`). -/
 def allocations (d : ContractData) (f : AssignmentsFilter) : List OutputAssignment :=
@@ -140,11 +169,17 @@ def outpointAllocations (d : ContractData) (o : Outpoint) : List OutputAssignmen
 def witnessInfo (d : ContractData) (t : Txid) : Option WitnessInfo :=
   (d.state.witnessOrds.lookup t).map (⟨t, ·⟩)
 
-/-- One op for a fungible set of allocations, none for mixed types (rgb-ops asserts). -/
+/-- The panic of `assert_eq!` on two assignment types. -/
+def assertTypesFailed (a b : AssignmentType) : String :=
+  s!"assertion `left == right` failed\n  left: AssignmentType({a})\n right: AssignmentType({b})"
+
+/-- One op for a fungible set of allocations, which rgb-ops asserts share one type
+(`reduce_to_ty`). -/
 def fungibleOp (dir : OpDirection) (w : Option WitnessInfo) (as : List OutputAssignment) :
-    Option HistoryOp := do
-  let ty ← as.head?.map (·.opout.ty)
-  if as.any (·.opout.ty != ty) then none
+    Except ContractError HistoryOp := do
+  let some ty := as.head?.map (·.opout.ty) | throw (.panic "empty list of allocations")
+  if let some a := as.find? (·.opout.ty != ty) then
+    throw (.panic (assertTypesFailed ty a.opout.ty))
   let sum := as.foldl (fun n a => n + (a.state.amount?.getD 0)) (0 : UInt64)
   let opids := (OrdSet.ofList (as.map (·.opout.op))).toList
   return ⟨dir, ty, opids, .amount sum, (OrdSet.ofList (as.map (·.outpoint))).toList, w⟩
@@ -157,21 +192,22 @@ def nonFungibleOps (dir : OpDirection) (w : Option WitnessInfo)
 /-- The history of one state kind (`operations`), in canonical order: allocations of a set go
 by opout and seal, where rgb-ops iterates a hash set. -/
 def operations (d : ContractData) (k : AllocatedState → Bool) (fungible : Bool)
-    (outs wits : AssignmentsFilter) : Option (List HistoryOp) := do
+    (outs wits : AssignmentsFilter) : Except ContractError (List HistoryOp) := do
   let as := (d.state.allocations.filter (k ·.state)).mergeSort fun a b =>
     compare a.opout b.opout == .lt || (a.opout == b.opout && compare a.outpoint b.outpoint != .gt)
   let ours := as.filter fun a => outs a.outpoint a.witness
   let theirs := as.filter fun a => wits a.outpoint a.witness
-  -- an allocation without a witness among the witness filter's makes rgb-ops panic
-  if theirs.any (·.witness.isNone) then none
+  if theirs.any (·.witness.isNone) then
+    throw (.panic "all empty witnesses must be already filtered out by wallet.filter_witness()")
   let make (dir : OpDirection) (w : Option WitnessInfo) (xs : List OutputAssignment) :
-      Option (List HistoryOp) :=
-    if fungible then (fungibleOp dir w xs).map ([·]) else some (nonFungibleOps dir w xs)
+      Except ContractError (List HistoryOp) :=
+    if fungible then (fungibleOp dir w xs).map ([·]) else pure (nonFungibleOps dir w xs)
   let genesis := ours.filter (·.witness.isNone)
-  let mut ops ← if genesis.isEmpty then some [] else make .issued none genesis
+  let mut ops ← if genesis.isEmpty then pure [] else make .issued none genesis
   let ids := (OrdSet.ofList (theirs.filterMap (·.witness) ++ ours.filterMap (·.witness))).toList
   for t in ids do
-    let w ← d.witnessInfo t
+    let some w := d.witnessInfo t
+      | throw (.panic "witness id was returned from the contract state above, so it must be there")
     let our := ours.filter (·.witness == some t)
     let all := theirs.filter (·.witness == some t)
     if !all.isEmpty then
@@ -182,7 +218,8 @@ def operations (d : ContractData) (k : AllocatedState → Bool) (fungible : Bool
 
 /-- The history from a wallet's point of view (`history`): fungible, rights, then data
 operations; `outs` keeps the wallet's allocations, `wits` those of its witnesses. -/
-def history (d : ContractData) (outs wits : AssignmentsFilter) : Option (List HistoryOp) := do
+def history (d : ContractData) (outs wits : AssignmentsFilter) :
+    Except ContractError (List HistoryOp) := do
   let f ← d.operations isAmount true outs wits
   let r ← d.operations isVoid false outs wits
   let x ← d.operations isData false outs wits

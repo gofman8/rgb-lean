@@ -7,39 +7,61 @@ import Rgb.Schemas.Standard
 The readers rgb-schemas gives over a contract's data, one wrapper per standard schema. A
 wrapper is made for a contract of its schema only, and a reader of a value the schema requires
 takes its first (latest) value; where rgb-schemas panics (another schema, a missing value, a
-burn type without a burned global) the model answers none.
+burn type without a burned global) a reader fails with the panic's message
+(`ContractError.panic`), as it does where the contract data readers panic.
 -/
 
 namespace Rgb.Schemas
 
 open Rgb
 
-/-- The first (latest) value of a global by name. -/
-def firstValue (d : ContractData) (name : String) : Option StrictValue :=
-  (d.global name).bind (·.head?)
+/-- A value as its type (`from_strict_val_unchecked`); `global_raw` has checked the type. -/
+def decode {α : Type} (f : StrictValue → Option α) (v : StrictValue) : Except ContractError α :=
+  match f v with
+  | some a => pure a
+  | none => throw (.panic "unvalidated contract data in store")
+
+/-- The first (latest) value of a global the schema requires; rgb-schemas panics on none. -/
+def required {α : Type} (tag : String) (d : ContractData) (name : String)
+    (f : StrictValue → Option α) (count : String := "at least one item") :
+    Except ContractError α := do
+  let some v := (← d.global name).head?
+    | throw (.panic s!"{tag} requires global state `{name}` to have {count}")
+  decode f v
+
+/-- The first (latest) value of an optional global. -/
+def optional {α : Type} (d : ContractData) (name : String) (f : StrictValue → Option α) :
+    Except ContractError (Option α) := do
+  match (← d.global name).head? with
+  | some v => some <$> decode f v
+  | none => pure none
 
 /-- The amounts of a global by name, latest first. -/
-def amounts (d : ContractData) (name : String) : List UInt64 :=
-  ((d.global name).getD []).filterMap StrictValue.asAmount?
+def amounts (d : ContractData) (name : String) : Except ContractError (List UInt64) := do
+  (← d.global name).mapM (decode StrictValue.asAmount?)
 
 def sum (xs : List UInt64) : UInt64 := xs.foldl (· + ·) 0
 
 /-- A link global: none, the one contract, or `MultipleValues` (`extract_single_contract_id`). -/
-def singleContractId (d : ContractData) (name : String) : Except LinkError (Option ContractId) :=
-  match (d.global name).getD [] with
-  | [] => .ok none
-  | [.contractId c] => .ok (some ⟨c⟩)
-  | [_] => .ok none
-  | _ => .error .multipleValues
+def singleContractId (d : ContractData) (name : String) :
+    Except ContractError (Except LinkError (Option ContractId)) := do
+  match ← d.global name with
+  | [] => pure (.ok none)
+  | [v] => (fun c => .ok (some ⟨c⟩)) <$> decode (fun | .contractId c => some c | _ => none) v
+  | _ => pure (.error .multipleValues)
 
-def assetSpec? : Option StrictValue → Option AssetSpec | some (.assetSpec s) => some s | _ => none
-def terms? : Option StrictValue → Option ContractTerms
-  | some (.contractTerms t) => some t
-  | _ => none
+def assetSpec? : StrictValue → Option AssetSpec | .assetSpec s => some s | _ => none
+def terms? : StrictValue → Option ContractTerms | .contractTerms t => some t | _ => none
+def name? : StrictValue → Option Name | .name n => some n | _ => none
+def details? : StrictValue → Option Details | .details d => some d | _ => none
+def precision? : StrictValue → Option Precision | .precision p => some p | _ => none
+def burnReason? : StrictValue → Option BurnReason | .burnReason r => some r | _ => none
 
-/-- A wrapper of a contract of `schema` (`SchemaWrapper::with`). -/
-def wrap (schema : Schema) (d : ContractData) : Option ContractData :=
-  if d.schema.schemaId == schema.schemaId then some d else none
+/-- A wrapper of a contract of `schema` (`SchemaWrapper::with`); rgb-schemas panics on another
+schema. -/
+def wrap (schema : Schema) (tag : String) (d : ContractData) : Except ContractError ContractData :=
+  if d.schema.schemaId == schema.schemaId then pure d
+  else throw (.panic s!"the provided schema is not {tag}")
 
 /-- NIA (`NiaWrapper`). -/
 structure NiaWrapper where
@@ -47,10 +69,10 @@ structure NiaWrapper where
   deriving Inhabited
 
 namespace NiaWrapper
-def make? (d : ContractData) : Option NiaWrapper := (wrap nia d).map (⟨·⟩)
-def spec (w : NiaWrapper) : Option AssetSpec := assetSpec? (firstValue w.data "spec")
-def contractTerms (w : NiaWrapper) : Option ContractTerms := terms? (firstValue w.data "terms")
-def totalIssuedSupply (w : NiaWrapper) : UInt64 := sum (amounts w.data "issuedSupply")
+def make (d : ContractData) : Except ContractError NiaWrapper := mk <$> wrap nia "NIA" d
+def spec (w : NiaWrapper) := required "NIA" w.data "spec" assetSpec?
+def contractTerms (w : NiaWrapper) := required "NIA" w.data "terms" terms?
+def totalIssuedSupply (w : NiaWrapper) := sum <$> amounts w.data "issuedSupply"
 def allocations (w : NiaWrapper) (f : AssignmentsFilter) := w.data.fungibleRaw osAsset f
 end NiaWrapper
 
@@ -60,15 +82,12 @@ structure CfaWrapper where
   deriving Inhabited
 
 namespace CfaWrapper
-def make? (d : ContractData) : Option CfaWrapper := (wrap cfa d).map (⟨·⟩)
-def name (w : CfaWrapper) : Option Name :=
-  match firstValue w.data "name" with | some (.name n) => some n | _ => none
-def details (w : CfaWrapper) : Option Details :=
-  match firstValue w.data "details" with | some (.details d) => some d | _ => none
-def precision (w : CfaWrapper) : Option Precision :=
-  match firstValue w.data "precision" with | some (.precision p) => some p | _ => none
-def totalIssuedSupply (w : CfaWrapper) : UInt64 := sum (amounts w.data "issuedSupply")
-def contractTerms (w : CfaWrapper) : Option ContractTerms := terms? (firstValue w.data "terms")
+def make (d : ContractData) : Except ContractError CfaWrapper := mk <$> wrap cfa "CFA" d
+def name (w : CfaWrapper) := required "CFA" w.data "name" name?
+def details (w : CfaWrapper) := optional w.data "details" details?
+def precision (w : CfaWrapper) := required "CFA" w.data "precision" precision?
+def totalIssuedSupply (w : CfaWrapper) := sum <$> amounts w.data "issuedSupply"
+def contractTerms (w : CfaWrapper) := required "CFA" w.data "terms" terms?
 def allocations (w : CfaWrapper) (f : AssignmentsFilter) := w.data.fungibleRaw osAsset f
 end CfaWrapper
 
@@ -78,11 +97,11 @@ structure UdaWrapper where
   deriving Inhabited
 
 namespace UdaWrapper
-def make? (d : ContractData) : Option UdaWrapper := (wrap uda d).map (⟨·⟩)
-def spec (w : UdaWrapper) : Option AssetSpec := assetSpec? (firstValue w.data "spec")
-def contractTerms (w : UdaWrapper) : Option ContractTerms := terms? (firstValue w.data "terms")
-def tokenData (w : UdaWrapper) : Option TokenData :=
-  match firstValue w.data "tokens" with | some (.tokenData t) => some t | _ => none
+def make (d : ContractData) : Except ContractError UdaWrapper := mk <$> wrap uda "UDA" d
+def spec (w : UdaWrapper) := required "UDA" w.data "spec" assetSpec?
+def contractTerms (w : UdaWrapper) := required "UDA" w.data "terms" terms?
+def tokenData (w : UdaWrapper) :=
+  required "UDA" w.data "tokens" fun | .tokenData t => some t | _ => none
 def allocations (w : UdaWrapper) (f : AssignmentsFilter) := w.data.dataRaw osAsset f
 end UdaWrapper
 
@@ -92,24 +111,24 @@ structure IfaWrapper where
   deriving Inhabited
 
 namespace IfaWrapper
-def make? (d : ContractData) : Option IfaWrapper := (wrap ifa d).map (⟨·⟩)
-def spec (w : IfaWrapper) : Option AssetSpec := assetSpec? (firstValue w.data "spec")
-def contractTerms (w : IfaWrapper) : Option ContractTerms := terms? (firstValue w.data "terms")
-def rejectListUrl (w : IfaWrapper) : Option RejectListUrl :=
-  match firstValue w.data "rejectListUrl" with | some (.rejectListUrl u) => some u | _ => none
-def issuanceAmounts (w : IfaWrapper) : List UInt64 := amounts w.data "issuedSupply"
-def totalIssuedSupply (w : IfaWrapper) : UInt64 := sum w.issuanceAmounts
+def make (d : ContractData) : Except ContractError IfaWrapper := mk <$> wrap ifa "IFA" d
+def spec (w : IfaWrapper) := required "IFA" w.data "spec" assetSpec?
+def contractTerms (w : IfaWrapper) := required "IFA" w.data "terms" terms?
+def rejectListUrl (w : IfaWrapper) :=
+  optional w.data "rejectListUrl" fun | .rejectListUrl u => some u | _ => none
+def issuanceAmounts (w : IfaWrapper) := amounts w.data "issuedSupply"
+def totalIssuedSupply (w : IfaWrapper) := sum <$> w.issuanceAmounts
 /-- The global a burn of the type records (`burn_global_by_assignment`). -/
-def burnGlobal? (t : AssignmentType) : Option String :=
-  if t == osAsset then some "burnedAsset" else if t == osInflation then some "burnedInflation"
-  else none
+def burnGlobal (t : AssignmentType) : Except ContractError String :=
+  if t == osAsset then pure "burnedAsset" else if t == osInflation then pure "burnedInflation"
+  else throw (.panic s!"unexpected assignment type {t}")
 /-- Amounts burned by each burn of the type, latest first (`burn_amounts`). -/
-def burnAmounts (w : IfaWrapper) (t : AssignmentType) : Option (List UInt64) :=
-  (burnGlobal? t).map (amounts w.data)
-def totalBurned (w : IfaWrapper) (t : AssignmentType) : Option UInt64 := (w.burnAmounts t).map sum
-def burnReasons (w : IfaWrapper) : List BurnReason :=
-  ((w.data.global "burnReason").getD []).filterMap fun | .burnReason r => some r | _ => none
-def maxSupply (w : IfaWrapper) : UInt64 := sum (amounts w.data "maxSupply")
+def burnAmounts (w : IfaWrapper) (t : AssignmentType) : Except ContractError (List UInt64) := do
+  amounts w.data (← burnGlobal t)
+def totalBurned (w : IfaWrapper) (t : AssignmentType) := sum <$> w.burnAmounts t
+def burnReasons (w : IfaWrapper) : Except ContractError (List BurnReason) := do
+  (← w.data.global "burnReason").mapM (decode burnReason?)
+def maxSupply (w : IfaWrapper) := sum <$> amounts w.data "maxSupply"
 def allocations (w : IfaWrapper) (f : AssignmentsFilter) := w.data.fungibleRaw osAsset f
 def inflationAllocations (w : IfaWrapper) (f : AssignmentsFilter) :=
   w.data.fungibleRaw osInflation f
@@ -123,27 +142,25 @@ structure BfaWrapper where
   deriving Inhabited
 
 namespace BfaWrapper
-def make? (d : ContractData) : Option BfaWrapper := (wrap bfa d).map (⟨·⟩)
-def ticker (w : BfaWrapper) : Option UnicodeTicker :=
-  match firstValue w.data "ticker" with | some (.unicodeTicker t) => some t | _ => none
-def name (w : BfaWrapper) : Option Name :=
-  match firstValue w.data "name" with | some (.name n) => some n | _ => none
-def details (w : BfaWrapper) : Option Details :=
-  match firstValue w.data "details" with | some (.details d) => some d | _ => none
-def precision (w : BfaWrapper) : Option Precision :=
-  match firstValue w.data "precision" with | some (.precision p) => some p | _ => none
-def contractTerms (w : BfaWrapper) : Option ContractTerms := terms? (firstValue w.data "terms")
-def rejectList (w : BfaWrapper) : Option RejectListLocation :=
-  match firstValue w.data "rejectList" with | some (.rejectListLocation l) => some l | _ => none
-def totalIssuedSupply (w : BfaWrapper) : UInt64 := sum (amounts w.data "issuedSupply")
-def burnAmounts (w : BfaWrapper) : List UInt64 := amounts w.data "burnedAsset"
-def totalBurned (w : BfaWrapper) : UInt64 := sum w.burnAmounts
-def burnReasons (w : BfaWrapper) : List BurnReason :=
-  ((w.data.global "burnReason").getD []).filterMap fun | .burnReason r => some r | _ => none
+def make (d : ContractData) : Except ContractError BfaWrapper := mk <$> wrap bfa "BFA" d
+def ticker (w : BfaWrapper) :=
+  required "BFA" w.data "ticker" fun | .unicodeTicker t => some t | _ => none
+def name (w : BfaWrapper) := required "BFA" w.data "name" name?
+def details (w : BfaWrapper) := optional w.data "details" details?
+def precision (w : BfaWrapper) := required "BFA" w.data "precision" precision?
+def contractTerms (w : BfaWrapper) := required "BFA" w.data "terms" terms?
+def rejectList (w : BfaWrapper) :=
+  optional w.data "rejectList" fun | .rejectListLocation l => some l | _ => none
+def totalIssuedSupply (w : BfaWrapper) := sum <$> amounts w.data "issuedSupply"
+def burnAmounts (w : BfaWrapper) := amounts w.data "burnedAsset"
+def totalBurned (w : BfaWrapper) := sum <$> w.burnAmounts
+def burnReasons (w : BfaWrapper) : Except ContractError (List BurnReason) := do
+  (← w.data.global "burnReason").mapM (decode burnReason?)
 def allocations (w : BfaWrapper) (f : AssignmentsFilter) := w.data.fungibleRaw osAsset f
 def mintRights (w : BfaWrapper) (f : AssignmentsFilter) := w.data.rights "mintRight" f
-def bridgeLocation (w : BfaWrapper) : Option BridgeLocation :=
-  match firstValue w.data "bridgeLocation" with | some (.bridgeLocation l) => some l | _ => none
+def bridgeLocation (w : BfaWrapper) :=
+  required "BFA" w.data "bridgeLocation" (fun | .bridgeLocation l => some l | _ => none)
+    "one item"
 def linkTo (w : BfaWrapper) := singleContractId w.data "linkedToContract"
 def linkFrom (w : BfaWrapper) := singleContractId w.data "linkedFromContract"
 end BfaWrapper
@@ -154,10 +171,10 @@ structure PfaWrapper where
   deriving Inhabited
 
 namespace PfaWrapper
-def make? (d : ContractData) : Option PfaWrapper := (wrap pfa d).map (⟨·⟩)
-def spec (w : PfaWrapper) : Option AssetSpec := assetSpec? (firstValue w.data "spec")
-def contractTerms (w : PfaWrapper) : Option ContractTerms := terms? (firstValue w.data "terms")
-def totalIssuedSupply (w : PfaWrapper) : UInt64 := sum (amounts w.data "issuedSupply")
+def make (d : ContractData) : Except ContractError PfaWrapper := mk <$> wrap pfa "PFA" d
+def spec (w : PfaWrapper) := required "PFA" w.data "spec" assetSpec?
+def contractTerms (w : PfaWrapper) := required "PFA" w.data "terms" terms?
+def totalIssuedSupply (w : PfaWrapper) := sum <$> amounts w.data "issuedSupply"
 def allocations (w : PfaWrapper) (f : AssignmentsFilter) := w.data.fungibleRaw osAsset f
 end PfaWrapper
 
