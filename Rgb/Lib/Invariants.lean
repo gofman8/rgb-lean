@@ -8,9 +8,9 @@ Rules rgb-lib's database and code rely on, as checks of a wallet (`Wallet.broken
 references of its tables, as its migrations declare them; the status machine of its batch
 transfers, through the log of their status changes; the reservations of pending operations; the
 slots of its UTXOs (`process_received_consignment`, `ChangeSlots`); the sums of its balances
-(`get_asset_balance`, which panics where they fail); and the stash state behind its settled
-allocations; and, of a world, that the consignments its wallets sent validate as their receivers
-check them. Every scenario file checks every wallet and world it names (`Rgb.Examples.States`).
+(`get_asset_balance`, which panics where they fail); the stash state behind its settled
+allocations. Of a world: the consignments its wallets sent validate as their receivers check them.
+Every scenario file checks every wallet and world it names (`Rgb.Examples.States`).
 -/
 
 namespace Rgb.Lib
@@ -75,6 +75,13 @@ def statusLogOk (d : Db) : Bool :=
       | none, some e => e.dst == .failed
       | _, none => true
 
+/-- An incoming batch has one asset transfer, which has one transfer: `get_incoming_transfer` takes
+the first of each. -/
+def incomingShapeOk (d : Db) : Bool :=
+  (d.batchTransfers.filter (·.incoming)).all fun b => match d.assetTransfersOf b.idx with
+    | [a] => (d.transfersOf a.idx).length == 1
+    | _ => false
+
 /-- A reservation is for one vanilla or one colored operation (the `reserved_txo` check); a colored
 one's operation is outgoing and pending, begun or waiting for its counterparty: its broadcast and
 its failure release it. -/
@@ -130,7 +137,7 @@ def stashBackedOk (w : Wallet) : Bool :=
 /-- The invariants a wallet breaks, by name. -/
 def broken (w : Wallet) : List String :=
   [("keys", w.db.keysOk), ("references", w.db.referencesOk), ("statusLog", w.db.statusLogOk),
-   ("reservations", w.db.reservationsOk),
+   ("incomingShape", w.db.incomingShapeOk), ("reservations", w.db.reservationsOk),
    ("utxoSlots", w.db.utxoSlotsOk w.data.maxAllocationsPerUtxo), ("balances", w.balancesOk),
    ("stashBacked", w.stashBackedOk)].filterMap fun (n, ok) => if ok then none else some n
 
