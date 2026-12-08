@@ -15,6 +15,7 @@ import Rgb.Consensus.Resolver
 import Rgb.Consensus.Validation
 import Rgb.Consensus.Occurrences
 import Rgb.Consensus.Schema
+import Rgb.Consensus.Float
 import Rgb.Consensus.Alu
 import Rgb.Consensus.Vm
 import Rgb.Properties.Seals
@@ -38,6 +39,7 @@ import Rgb.Ops.Witness
 import Rgb.Examples.Validation
 import Rgb.Examples.Schemas
 import Rgb.Examples.AluVm
+import Rgb.Examples.AluFloat
 import Rgb.Ops.Stock
 import Rgb.Examples.Stock
 import Rgb.Ops.ContractData
