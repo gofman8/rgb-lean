@@ -81,7 +81,7 @@ sealed with (`Lib.ProxyCrypto`, `Lib.Backup`); secrecy is assumed, not modelled.
 | Indexers | `Lib.Indexer` | indexer configs (Electrum, Esplora, Bitcoin Core with its credentials), the servers of the world, `check_indexer_url`, connecting (a server answering its protocol, a node's credentials and indexes, the network), sessions per indexer; syncs per protocol (requests of scripts to Electrum and Esplora, blocks and the mempool from a Bitcoin Core node, with or without block filters, and their errors); fee estimates and broadcasts per protocol through the session's indexer, as are a refresh's confirmations, tip and witness resolver and the SPV proofs of an operation's consignments; the no-wallet validation and SPV proof filling through the indexer config they are given |
 | Proxies | `Lib.ProxyCrypto`, `Lib.Proxy`, `Lib.ProxyClient` | proxy protocol 1.0, a proxy server, the wallet through proxies |
 | EVM | `Lib.Evm` | the JSON-RPC reads rgb-lib makes (bridge lock records, circulating supply, reject-list contracts in pages), retries, ABI decoding, mint lock statuses, the lock check of a sent mint, claim resolvers, the EVM chain checks of `go_online` |
-| No-wallet API | `Lib.NoWallet` | `validate_consignment` and `validate_consignment_with_resolver` in rgb-lib's check order (expected asset, offchain witness, phase 1, claims confirmed on the pending consignment by the claim resolvers of `Lib.Evm`, phase 2, reject lists), consignment and fascia inspection, `fill_spv_proofs` |
+| No-wallet API | `Lib.NoWallet`, `Lib.Url` | `validate_consignment` and `validate_consignment_with_resolver` in rgb-lib's check order (expected asset, offchain witness, phase 1, claims confirmed on the pending consignment by the claim resolvers of `Lib.Evm`, phase 2, reject lists, their URLs parsed as the `url` crate parses them: scheme, user info, host (IDNA with the URL deny list, IPv4, IPv6, opaque hosts), port), consignment and fascia inspection, `fill_spv_proofs` |
 | Rust-only API | `Lib.RustOnly` | the methods RGB Lightning nodes use (`rust_only.rs`), each in rgb-lib's check order: `color_psbt` (one `transfer` transition per contract of the coloring info spending its visible allocations on the inputs, the output map's amounts on vouts shifted by one whenever an output is taproot (an `OP_RETURN` the coloring adds goes first then), static blindings, the nonce, every `InvalidColoringInfo` and panic; the opret commitment, the PSBT made again from its transaction when it had no `OP_RETURN`, what a failed coloring leaves of the caller's PSBT), `color_psbt_and_consume`, `consume_fascia` with a witness status, stash errors with `StockError`'s Display text (amplify's inner one: a unit variant's name, an unresolved witness's txid) (`ignored` for off-chain transactions), `upsert_witness`, `update_witnesses` with forced witnesses (each failure with rgb-ops' text of the resolver's error), `get_tx_height` (an indexer that does not answer reported with the resolver's text), `accept_transfer_consignment` (an off-chain transfer validated as a received consignment, checked against the reject list, into the stash without an asset row), `save_new_asset` (a contract whose schema the stash lacks refused with `StockError`'s text), `create_consignments` and `send_end_db_update_only` for a begun donation, `list_unspents_vanilla`, `is_asset_known`, `list_asset_media`, `get_send_consignment_path`, `check_proxy_url`, `load_fascia` (a fascia's strict encoding read within `FASCIA_MAX_LEN`); the stripped PSBT of `color_psbt` read back (`check_psbt_parsable`) |
 
 ## Bounds at a glance
@@ -124,6 +124,7 @@ under Model simplifications.
 | a fascia file read (`load_fascia`, `fascia_from_file`) | strict encoding at most `u32::MAX` bytes (theorem) | `Lib.NoWallet`, `Lib.RustOnly` |
 | type libraries of a schema definition | at most 255 | `Consensus.SchemaDef` (stated) |
 | reject list at a URL | at most 7 900 000 bytes, lines not counted | `Lib.RejectList` |
+| reject list URL: port / Punycode label / IPv4 address | at most 65 535 / at most 2 000 characters after `xn--` / numbers within `u32`, at most four | `Lib.Url` |
 | sender proxy retention grace a receiver accepts | at least one day | `Lib.Constants` |
 | EVM reject list read | pages of 1 000 entries, at most 100 000 entries | `Lib.Evm`, `Lib.RejectList` |
 | block a mint's lock is included before | after the block after the latest, `min_mint_lock_blocks` to `max_mint_lock_blocks` after the latest | `Lib.Evm` |
@@ -435,7 +436,9 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   commitment behind a P2TR output, which consensus ignores), SPV proof filling; a consignment
   out of the bounds of its types, which no loader reads; an indexer given that does not answer
   or serves another network; EVM and reject list clients that cannot be built, after the checks
-  before them.
+  before them; reject list URLs parsed whole before their scheme is read (an empty host, ports,
+  IPv6 and IPv4 addresses, a domain IDNA refuses, an opaque host's forbidden character, no
+  scheme), C0 controls and spaces around them trimmed.
 - `RustOnly`: a PSBT Alice built colored (its taproot output puts the `OP_RETURN` first and shifts
   the vouts; a UDA on P2WPKH outputs with a nonce; an `OP_RETURN` already there; two contracts in
   one commitment; RGB data the PSBT carries: dropped with a PSBT made again, its MPC entropy and
@@ -562,9 +565,10 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   Library ids are symbolic: call targets are ordered by their text, where AluVM orders them by
   hash.
 - An issuance whose name or reject list URL holds an ASCII control character returns an
-  `internal` error where rgb-lib's contract builder panics. A reject list URL is read by its
-  scheme only, where rgb-lib parses the whole URL first (`RejectListService` with the parser's
-  text for an empty host or an invalid port).
+  `internal` error where rgb-lib's contract builder panics. A reject list URL is parsed as the
+  `url` crate parses it (`Lib.Url`) but for UTS 46's Unicode tables: a host label holding code
+  points outside ASCII (percent-encoded UTF-8, or Punycode that decodes) is taken as valid when
+  its ASCII characters are, where UTS 46 also checks those code points.
 - PSBT keys are typed, so `InvalidContractId` never arises; bytes another tool wrote never
   decode as a transition, and stored transition data past 16 MiB is not pinned by a scenario. A commit draws no entropy: the
   caller passes the one it takes (`fresh`). A minimum MPC depth over 31, on which

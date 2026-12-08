@@ -403,6 +403,41 @@ def web (body : String) : Web := fun u =>
 #guard httpStatusText 404 == "404 Not Found" && httpStatusText 599 == "599 <unknown status code>"
 #guard fetchUrlRejectList (web "x") "issuer.example"
   == .error (.rejectListService "relative URL without a base")
+/-- What `fetchUrlRejectList` refuses `u` with, if anything. -/
+def urlRefusal (u : String) : Option Error :=
+  match fetchUrlRejectList (web "x") u with
+  | .error e => some e
+  | .ok _ => none
+-- the whole URL is parsed first (`Url::parse`), its error's text the details: an empty host, a
+-- port past 65535 or not decimal, IPv6 and IPv4 addresses, a domain IDNA refuses, an opaque host
+-- with a forbidden character, no scheme
+#guard [("https://", "empty host"), ("https://user@/list", "empty host"),
+    ("foo://user@/x", "empty host"), ("https://issuer.example:99999/list", "invalid port number"),
+    ("https://issuer.example:8a/list", "invalid port number"),
+    ("https://[::1/list", "invalid IPv6 address"), ("file://[x]/list", "invalid IPv6 address"),
+    ("https://256.1.1.1/list", "invalid IPv4 address"),
+    ("https://iss%uer.example/list", "invalid international domain name"),
+    ("foo://a b/list", "invalid domain character"),
+    ("not a url", "relative URL without a base")].all fun (u, m) =>
+  urlRefusal u == some (.rejectListService m)
+-- a URL that parses: its scheme, lowercase, decides
+#guard urlRefusal "file:///etc/passwd" ==
+  some (.rejectListService "unsupported reject list URL scheme: file")
+#guard [" HTTPS://Issuer.Example:443/list ", "https:issuer.example/list", "https://0x7f.1/list",
+    "https://[::ffff:1.2.3.4]:8080/list", "https://%C3%A9.example/list",
+    "https://issuer.example:/list", "https://xn--9ca.example/list"].all fun u =>
+  Url.parse u == .ok "https"
+-- IDNA: Punycode that does not decode, ends with `-` or runs past 2000 characters; bytes that
+-- are not UTF-8; `xn--` before code points outside ASCII; a percent-encoded dot and empty labels
+#guard ["https://xn--zz/", "https://xn--abc-/", "https://xn--" ++ String.ofList
+    (List.replicate 2001 'a'), "https://%ff/", "https://xn--%C3%A9/"].all fun u =>
+  Url.parse u == .error .idnaError
+#guard Url.parse "https://A%2eB/" == .ok "https" && Url.parse "https://a..b./" == .ok "https"
+-- IPv4 numbers within `u32`, the first ones within a byte; eight IPv6 pieces, IPv4 bytes in one
+#guard Url.parse "https://1.2.3/" == .ok "https" &&
+  Url.parse "https://0x100000000/" == .error .invalidIpv4Address &&
+  Url.parse "https://[1:2:3:4:5:6:7:8:9]/" == .error .invalidIpv6Address &&
+  Url.parse "https://[::1.2.3.256]/" == .error .invalidIpv6Address
 #guard fetchUrlRejectList (web "é") listUrl
   == .error (.rejectListService "reject list is not ASCII")
 

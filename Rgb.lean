@@ -28,6 +28,7 @@ import Rgb.Lib.Error
 import Rgb.Lib.Objects
 import Rgb.Examples.Operations
 import Rgb.Lib.RejectList
+import Rgb.Lib.Url
 import Rgb.Examples.RejectList
 import Rgb.Commit.Mpc
 import Rgb.Commit.Dbc

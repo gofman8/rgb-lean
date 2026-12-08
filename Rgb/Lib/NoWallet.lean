@@ -1,4 +1,5 @@
 import Rgb.Lib.Evm
+import Rgb.Lib.Url
 import Rgb.Lib.SchemaMap
 import Rgb.Lib.InvoiceCodec
 import Rgb.Ops.Stock
@@ -340,22 +341,11 @@ error: `RestClientBuild` when the client cannot be built, `RejectListService` wi
 request was not sent. -/
 abbrev Web := String → Except Error (Nat × String)
 
-/-- Scheme of a URL, lowercase: a letter, then letters, digits, `+`, `-` or `.`, before `:`. -/
-def urlScheme? (url : String) : Option String :=
-  match url.splitOn ":" with
-  | s :: _ :: _ =>
-    match s.toList with
-    | c :: cs =>
-      if c.isAlpha && cs.all (fun c => c.isAlphanum || "+-.".toList.contains c) then
-        some s.toLower
-      else none
-    | [] => none
-  | _ => none
-
-/-- `RejectListClient::new` and `get_reject_list`: only `http` and `https`, the client built,
-then a 2xx answer, at most `maxRejectListSize` bytes, ASCII. -/
+/-- `RejectListClient::new` and `get_reject_list`: the URL parsed (`Url::parse`, its error's
+text), only `http` and `https`, the client built, then a 2xx answer, at most
+`maxRejectListSize` bytes, ASCII. -/
 def fetchUrlRejectList (web : Web) (url : String) : Except Error String := do
-  let some scheme := urlScheme? url | throw (.rejectListService "relative URL without a base")
+  let scheme ← (Url.parse url).mapError fun e => .rejectListService e.message
   if scheme != "http" && scheme != "https" then
     throw (.rejectListService (rejectListErrorText (.unsupportedScheme scheme)))
   let (status, body) ← web url
