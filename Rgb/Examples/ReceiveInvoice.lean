@@ -309,5 +309,7 @@ def payExpiry (e : Int) : Recipient :=
 -- every wallet state of this file keeps the wallet invariants but the hand-made one whose asset
 -- transfers name an asset id no asset row has
 #guard brokenStates scenario_wallets% == [("renamed", ["references"])]
+-- every consignment a wallet of this file sent validates as its receiver checks it
+#guard refusedSentIn scenario_worlds% == []
 
 end Rgb.Examples.ReceiveInvoiceScenario

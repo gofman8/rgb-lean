@@ -176,5 +176,7 @@ def ps2 : Wallet × SendBeginResult :=
 
 -- every wallet state of this file keeps the wallet invariants
 #guard brokenStates scenario_wallets% == []
+-- every consignment a wallet of this file sent validates as its receiver checks it
+#guard refusedSentIn scenario_worlds% == []
 
 end Rgb.Examples.ListTransfersScenario

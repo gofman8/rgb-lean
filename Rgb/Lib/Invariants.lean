@@ -9,7 +9,8 @@ references of its tables, as its migrations declare them; the status machine of 
 transfers, through the log of their status changes; the reservations of pending operations; the
 slots of its UTXOs (`process_received_consignment`, `ChangeSlots`); the sums of its balances
 (`get_asset_balance`, which panics where they fail); and the stash state behind its settled
-allocations. Every scenario file checks every wallet state it names (`Rgb.Examples.States`).
+allocations; and, of a world, that the consignments its wallets sent validate as their receivers
+check them. Every scenario file checks every wallet and world it names (`Rgb.Examples.States`).
 -/
 
 namespace Rgb.Lib
@@ -137,5 +138,20 @@ def broken (w : Wallet) : List String :=
 def invariantsHold (w : Wallet) : Bool := w.broken.isEmpty
 
 end Wallet
+
+/-- The consignments the operations of the world's wallets wrote that their receivers refuse:
+phase 1 for the schema their genesis names, then phase 2 against the world's chain with the
+operation's own witness taken from the consignment (`offchainResolver`), as a receive checks
+them; by wallet directory, operation and asset. -/
+def World.refusedSent (world : World) : List (String × Txid × String) :=
+  world.files.flatMap fun (dir, f) => f.sent.flatMap fun (txid, cs) => cs.filterMap fun (a, c) =>
+    let net := c.genesis.chainNet
+    let valid := match AssetSchema.ofSchemaId? c.genesis.schemaId with
+      | none => false
+      | some s => match c.validatePending true s.rules { chainNet := net } with
+        | .error _ => false
+        | .ok p => (NoWallet.resolveWitnesses p
+            (NoWallet.offchainResolver c (some txid) (world.chain.resolver net))).isOk
+    if valid then none else some (dir, txid, a)
 
 end Rgb.Lib

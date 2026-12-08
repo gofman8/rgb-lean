@@ -587,5 +587,7 @@ def medDropped : World :=
   ((refreshed rcvMed.1 medDropped bobMO).1.getReceivedMint rcvMed.2.2.recipientId).isEmpty
 -- every wallet state of this file keeps the wallet invariants
 #guard brokenStates scenario_wallets% == []
+-- every consignment a wallet of this file sent validates as its receiver checks it
+#guard refusedSentIn scenario_worlds% == []
 
 end Rgb.Examples.MintScenario

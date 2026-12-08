@@ -309,5 +309,7 @@ def signedBy (n m : Nat) (spent : Option TxOut := some ⟨100000, fundScript⟩)
 -- every wallet state of this file keeps the wallet invariants but the one where a drain spent
 -- a begun burn's inputs, whose balance panics
 #guard brokenStates scenario_wallets% == [("overBurn", ["balances"])]
+-- every consignment a wallet of this file sent validates as its receiver checks it
+#guard refusedSentIn scenario_worlds% == []
 
 end Rgb.Examples.VanillaScenario
