@@ -123,31 +123,35 @@ def blockchainResolver (w : Wallet) (world : World) : Resolver :=
 
 /-! ## Coloring -/
 
-/-- `color_psbt`: the PSBT extracted (a missing input value is fine); an `OP_RETURN` added when
-there is none, first when an output is taproot, else last, the PSBT made again from its
-transaction (input data dropped). Per contract, in id order, the `transfer` transition spends the
-visible allocations of the contract on the inputs and assigns each vout its amount (zero skipped),
-the vouts shifted by one when an output is taproot, with `InvalidColoringInfo` in rgb-lib's order;
-then the first `OP_RETURN` hosts the opret commitment, with the static blinding as MPC entropy.
-Returns the committed PSBT, its RGB data stripped, the fascia and each contract's seals. Without
-static blindings, `entropy` is the MPC entropy and the k-th seal's blinding `entropy + 1 + k`.
-`rgbData` is the RGB data the PSBT carries (proprietary keys, which `Psbt` does not keep): a PSBT
-made again drops it; else the coloring starts from it, its transitions committed too. -/
-def colorPsbt (w : Wallet) (psbt : Psbt) (info : ColoringInfo) (entropy : UInt64 := 0)
-    (rgbData : Option RgbPsbt := none) : Result (Psbt × Fascia × AssetBeneficiariesMap) := do
+/-- A PSBT a call colors in place (`&mut Psbt`): its bitcoin data and the RGB data it carries
+(proprietary keys, which `Psbt` does not keep); what the call did stays when it fails. -/
+abbrev ColorM := ExceptT Error (StateM (Psbt × Option RgbPsbt))
+
+/-- `color_psbt` as a step on the caller's PSBT and its RGB data: the PSBT extracted (a missing
+input value is fine); an `OP_RETURN` added when there is none, first when an output is taproot,
+else last, the PSBT made again from its transaction (input data and RGB data dropped). Per
+contract, in id order, the `transfer` transition spends the visible allocations of the contract on
+the inputs and assigns each vout its amount (zero skipped), the vouts shifted by one when an
+output is taproot, with `InvalidColoringInfo` in rgb-lib's order; then the first `OP_RETURN`
+hosts the opret commitment, with the static blinding as MPC entropy, the transitions pushed, the
+close method and the unmodifiable flag set, the commitment made and the RGB data stripped. Each
+change to the PSBT stays when a later step fails. Without static blindings, `entropy` is the MPC
+entropy and the k-th seal's blinding `entropy + 1 + k`. -/
+def colorPsbtStep (w : Wallet) (info : ColoringInfo) (entropy : UInt64 := 0) :
+    ColorM (Fascia × AssetBeneficiariesMap) := do
+  let (psbt, _) ← get
   let tx ← match psbt.extractTx with
     | .ok tx => pure tx
     | .error .missingInputValue => pure (psbt.tx.withWitness (psbt.inputs.map (·.finalWitness)))
     | .error _ => extractSigned psbt
   let opreturnFirst := tx.outputs.any (·.script.isTaproot)
-  let mut psbt := psbt
-  let mut carried := rgbData
   if !tx.outputs.any (·.script.isOpReturn) then
     let opret : TxOut := ⟨0, .opReturn none⟩
     let outputs := if opreturnFirst then opret :: tx.outputs else tx.outputs ++ [opret]
     if !tx.witness.isEmpty then throw (.internal unsignedTxHasWitnesses)
-    psbt := { tx := { tx with outputs }, inputs := tx.inputs.map fun _ => {} }
-    carried := none
+    let made : Psbt := { tx := { tx with outputs }, inputs := tx.inputs.map fun _ => {} }
+    set (made, (none : Option RgbPsbt))
+  let (psbt, carried) ← get
   let prevouts := psbt.tx.inputs.map (·.prevout)
   let mut transitions : List Transition := []
   let mut beneficiaries : AssetBeneficiariesMap := []
@@ -196,34 +200,54 @@ def colorPsbt (w : Wallet) (psbt : Psbt) (info : ColoringInfo) (entropy : UInt64
     transitions := transitions ++ [← Wallet.built b.completeTransition]
     beneficiaries := beneficiaries ++ [(cid, seals)]
   let rgbPsbtError (m : String) : Error := .internal s!"RGB PSBT error: {m}"
+  -- the caller's PSBT with the RGB data `rp`, whose transaction it takes
+  let keep (rp : RgbPsbt) : ColorM Unit := set ({ psbt with tx := rp.tx }, some rp)
   let host := (psbt.tx.outputs.findIdx? (·.script.isOpReturn)).getD 0
   let base : RgbPsbt := match carried with
     | some r => { r with tx := psbt.tx }
     | none => { tx := psbt.tx }
   let mut rp : RgbPsbt := base.updateOutput host (·.setOpretHost.1)
+  keep rp
   if let some e := info.staticBlinding then
     match rp.setMpcEntropy host e with
-    | .ok (q, _) => rp := q
+    | .ok (q, _) =>
+      rp := q
+      keep rp
     | .error err => throw (rgbPsbtError err.message)
   for t in transitions do
     match rp.pushTransition t with
-    | .ok (q, _) => rp := q
+    | .ok (q, _) =>
+      rp := q
+      keep rp
     | .error err => throw (rgbPsbtError err.message)
-  match ((rp.setRgbCloseMethod .opretFirst).setAsUnmodifiable).commit entropy with
-  | .ok (q, fascia) =>
+  rp := (rp.setRgbCloseMethod .opretFirst).setAsUnmodifiable
+  keep rp
+  let (r, q) := rp.commitState entropy
+  keep q
+  match r with
+  | .ok fascia =>
+    -- the RGB data stripped
     let colored := { psbt with tx := q.tx }
+    set (colored, (none : Option RgbPsbt))
     checkPsbtParsable colored true
-    return (colored, fascia, beneficiaries)
+    return (fascia, beneficiaries)
   | .error e => throw (.internal s!"Error creating RGB commitment: {e.message}")
 
-/-- `color_psbt_and_consume`: `colorPsbt` (of the RGB data the PSBT carries too), the fascia
+/-- `color_psbt` (`colorPsbtStep`) of `psbt` carrying the RGB data `rgbData`: the committed PSBT,
+its RGB data stripped, the fascia and each contract's seals. -/
+def colorPsbt (w : Wallet) (psbt : Psbt) (info : ColoringInfo) (entropy : UInt64 := 0)
+    (rgbData : Option RgbPsbt := none) : Result (Psbt × Fascia × AssetBeneficiariesMap) :=
+  match ((colorPsbtStep w info entropy).run).run (psbt, rgbData) with
+  | (.ok (f, b), (p, _)) => .ok (p, f, b)
+  | (.error e, _) => .error e
+
+/-- `color_psbt_and_consume` as a step on the caller's PSBT: `colorPsbtStep`, the fascia
 consumed as tentative, then per contract the transfer consignment of its seals on the witness,
 under that witness, with the SPV proofs the session's indexer gives, which the stash keeps. -/
-def colorPsbtAndConsume (w : Wallet) (world : World) (psbt : Psbt) (info : ColoringInfo)
-    (entropy : UInt64 := 0) (rgbData : Option RgbPsbt := none) :
-    Result (Wallet × Psbt × List Consignment) := do
-  let (psbt, fascia, beneficiaries) ← colorPsbt w psbt info entropy rgbData
-  let txid := psbt.tx.txid
+def colorPsbtAndConsumeStep (w : Wallet) (world : World) (info : ColoringInfo)
+    (entropy : UInt64 := 0) : ColorM (Wallet × List Consignment) := do
+  let (fascia, beneficiaries) ← colorPsbtStep w info entropy
+  let txid := (← get).1.tx.txid
   let mut stock ← (w.stock.consumeFascia fascia .tentative).mapError Wallet.stockError
   let mut transfers : List Consignment := []
   for (cid, seals) in beneficiaries do
@@ -233,7 +257,16 @@ def colorPsbtAndConsume (w : Wallet) (world : World) (psbt : Psbt) (info : Color
       (some (w.spvResolver world))).mapError Wallet.stockError
     stock := stock.storeSpvProofs proofs
     transfers := transfers ++ [c]
-  return ({ w with stock }, psbt, transfers)
+  return ({ w with stock }, transfers)
+
+/-- `color_psbt_and_consume` (`colorPsbtAndConsumeStep`) of `psbt` carrying the RGB data
+`rgbData`: the wallet, the colored PSBT and the consignments. -/
+def colorPsbtAndConsume (w : Wallet) (world : World) (psbt : Psbt) (info : ColoringInfo)
+    (entropy : UInt64 := 0) (rgbData : Option RgbPsbt := none) :
+    Result (Wallet × Psbt × List Consignment) :=
+  match ((colorPsbtAndConsumeStep w world info entropy).run).run (psbt, rgbData) with
+  | (.ok (w, cs), (p, _)) => .ok (w, p, cs)
+  | (.error e, _) => .error e
 
 /-- `consume_fascia`: the fascia into the stash, its witness with the given status, tentative
 when none. -/

@@ -172,6 +172,27 @@ def coloredOpret : Result Fascia := (colorPsbt alice5 withOpret info).map (·.2.
     fun o => { o with opretCommitment := some (Digest.of "c" []) }))).map (·.2.1) ==
   .error (.internal ("Error creating RGB commitment: output already contains commitment; " ++
     "there must be a single commitment per output."))
+-- a failed coloring keeps what it did to the caller's PSBT
+/-- The result of coloring `p` carrying `r` for Alice, and the PSBT and RGB data it leaves. -/
+def colorLeft (i : ColoringInfo) (p : Psbt := psbt0) (r : Option RgbPsbt := none) :
+    Result (Fascia × AssetBeneficiariesMap) × Psbt × Option RgbPsbt :=
+  ((colorPsbtStep alice5 i).run).run (p, r)
+-- made again with its `OP_RETURN`, its input data and RGB data dropped
+#guard let (r, p, d) := colorLeft (info (m := [(666, 600)])) psbt0 (some (carrying psbt0 0 777))
+  r.isOk == false && p != psbt0 && p.tx.outputs.map (·.script.isOpReturn) == [true, false] &&
+    p.inputs == [default] && d.isNone
+-- its `OP_RETURN` flagged as the opret host when the entropy it carries is another
+#guard let (r, p, d) := colorLeft info withOpret (some (carrying withOpret 1 5))
+  r.map (·.2) == .error (.internal "RGB PSBT error: the key contains invalid value.") &&
+    p == withOpret && d.map (fun x => ((x.output 1).opretHost, (x.output 1).mpcEntropy)) ==
+      some (true, (carrying withOpret 1 5).output 1 |>.mpcEntropy)
+-- the transition pushed, the close method set and the MPC commitment made when the opret
+-- commitment fails
+#guard let (r, _, d) := colorLeft info withOpret (some ((carrying withOpret 1 777).updateOutput 1
+    fun o => { o with opretCommitment := some (Digest.of "c" []) }))
+  r.isOk == false && d.map (·.transitions.size) == some 1 &&
+    d.map (·.closeMethod.isSome) == some true &&
+    d.map (·.output 1 |>.mpcCommitment.isSome) == some true
 -- `color_psbt_and_consume` colors the RGB data the PSBT carries too
 #guard (colorPsbtAndConsume alice5 world2 withOpret info
     (rgbData := some (carrying withOpret 1 5))).map (·.2.2.length) ==

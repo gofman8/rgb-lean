@@ -82,7 +82,7 @@ sealed with (`Lib.ProxyCrypto`, `Lib.Backup`); secrecy is assumed, not modelled.
 | Proxies | `Lib.ProxyCrypto`, `Lib.Proxy`, `Lib.ProxyClient` | proxy protocol 1.0, a proxy server, the wallet through proxies |
 | EVM | `Lib.Evm` | the JSON-RPC reads rgb-lib makes (bridge lock records, circulating supply, reject-list contracts in pages), retries, ABI decoding, mint lock statuses, the lock check of a sent mint, claim resolvers, the EVM chain checks of `go_online` |
 | No-wallet API | `Lib.NoWallet` | `validate_consignment` and `validate_consignment_with_resolver` in rgb-lib's check order (expected asset, offchain witness, phase 1, claims confirmed on the pending consignment by the claim resolvers of `Lib.Evm`, phase 2, reject lists), consignment and fascia inspection, `fill_spv_proofs` |
-| Rust-only API | `Lib.RustOnly` | the methods RGB Lightning nodes use (`rust_only.rs`), each in rgb-lib's check order: `color_psbt` (one `transfer` transition per contract of the coloring info spending its visible allocations on the inputs, the output map's amounts on vouts shifted by one whenever an output is taproot (an `OP_RETURN` the coloring adds goes first then), static blindings, the nonce, every `InvalidColoringInfo` and panic; the opret commitment, the PSBT made again from its transaction when it had no `OP_RETURN`), `color_psbt_and_consume`, `consume_fascia` with a witness status, stash errors with `StockError`'s Display text (amplify's inner one: a unit variant's name, an unresolved witness's txid) (`ignored` for off-chain transactions), `upsert_witness`, `update_witnesses` with forced witnesses (each failure with rgb-ops' text of the resolver's error), `get_tx_height` (an indexer that does not answer reported with the resolver's text), `accept_transfer_consignment` (an off-chain transfer validated as a received consignment, checked against the reject list, into the stash without an asset row), `save_new_asset` (a contract whose schema the stash lacks refused with `StockError`'s text), `create_consignments` and `send_end_db_update_only` for a begun donation, `list_unspents_vanilla`, `is_asset_known`, `list_asset_media`, `get_send_consignment_path`, `check_proxy_url`, `load_fascia` (a fascia's strict encoding read within `FASCIA_MAX_LEN`); the stripped PSBT of `color_psbt` read back (`check_psbt_parsable`) |
+| Rust-only API | `Lib.RustOnly` | the methods RGB Lightning nodes use (`rust_only.rs`), each in rgb-lib's check order: `color_psbt` (one `transfer` transition per contract of the coloring info spending its visible allocations on the inputs, the output map's amounts on vouts shifted by one whenever an output is taproot (an `OP_RETURN` the coloring adds goes first then), static blindings, the nonce, every `InvalidColoringInfo` and panic; the opret commitment, the PSBT made again from its transaction when it had no `OP_RETURN`, what a failed coloring leaves of the caller's PSBT), `color_psbt_and_consume`, `consume_fascia` with a witness status, stash errors with `StockError`'s Display text (amplify's inner one: a unit variant's name, an unresolved witness's txid) (`ignored` for off-chain transactions), `upsert_witness`, `update_witnesses` with forced witnesses (each failure with rgb-ops' text of the resolver's error), `get_tx_height` (an indexer that does not answer reported with the resolver's text), `accept_transfer_consignment` (an off-chain transfer validated as a received consignment, checked against the reject list, into the stash without an asset row), `save_new_asset` (a contract whose schema the stash lacks refused with `StockError`'s text), `create_consignments` and `send_end_db_update_only` for a begun donation, `list_unspents_vanilla`, `is_asset_known`, `list_asset_media`, `get_send_consignment_path`, `check_proxy_url`, `load_fascia` (a fascia's strict encoding read within `FASCIA_MAX_LEN`); the stripped PSBT of `color_psbt` read back (`check_psbt_parsable`) |
 
 ## Bounds at a glance
 
@@ -440,7 +440,9 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   the vouts; a UDA on P2WPKH outputs with a nonce; an `OP_RETURN` already there; two contracts in
   one commitment; RGB data the PSBT carries: dropped with a PSBT made again, its MPC entropy and
   transitions kept, merged or conflicting, another contract's transition committed too), every
-  refusal in rgb-lib's order, the RGB PSBT and commitment errors with rgb-psbt-utils' texts; consumed, and its consignment accepted off-chain by Bob (a vout paying
+  refusal in rgb-lib's order, the RGB PSBT and commitment errors with rgb-psbt-utils' texts, what
+  a failed coloring leaves of the caller's PSBT (made again with its `OP_RETURN`, its opret host
+  flagged, its transition pushed and MPC commitment made); consumed, and its consignment accepted off-chain by Bob (a vout paying
   nothing, the offline, txid, file, schema and validation refusals, the reject list on what he
   receives) and saved as an asset (a known one breaking the unique index); the fascia of a
   commitment kept as ignored, archived and restored by hand, forced through `update_witnesses`,
@@ -661,10 +663,9 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   the indexer's chain; its coloring maps are iterated in key order, where rgb-lib iterates hash
   maps in no set order, and its random draws (the MPC entropy and the seal blindings without a
   static blinding) come from an `entropy` argument. The RGB data of a PSBT it colors (its
-  proprietary keys, which the model's `Psbt` does not keep) is an argument of `colorPsbt` and
-  `colorPsbtAndConsume`; a failed `color_psbt` leaves the caller's PSBT as it was, where
-  rgb-lib's keeps what the coloring did before failing (made again with the `OP_RETURN` added,
-  its RGB data written).
+  proprietary keys, which the model's `Psbt` does not keep) is the state of `colorPsbtStep` and
+  `colorPsbtAndConsumeStep` along with the PSBT, an argument of `colorPsbt` and
+  `colorPsbtAndConsume`.
 - An issuance's genesis seal blindings, random in rgb-lib, come from the time, the seal's place
   and the count of the wallet's assets; an issuance writes no contract file (rgb-lib's
   `assets/<asset id>.rgb`, the path `list_transfers` gives), as the NIA, IFA and BFA issuers
