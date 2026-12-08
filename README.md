@@ -227,7 +227,8 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   transaction the mempool refuses; the change address `create_utxos` takes; a donated
   witness output that a Bitcoin Core sync finds and `send_btc` does not spend before its
   receive is refreshed; the
-  operations that make a backup required; the sync of going online. Here and in
+  operations that make a backup required; the sync of going online; the invariant checks, each
+  rule broken by hand and each per-asset limit of a UTXO's slots alone. Here and in
   `SafeHeight`, `ProxyTransfer`, `Mint` and `Multisig`, the statuses a transfer
   takes in the successive wallets are checked to be a path of the status machine.
 - `Vanilla`: sending bitcoin and draining, begun and ended: the order of a send's checks,
@@ -381,7 +382,10 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   outputs it owns by its scripts, its DB's UTXOs and the concealed seals its stash knows, a
   concealed seal's recipient id on the contract's network, PSBT inputs that are not its own or
   not segwit, a contract its stash lacks, unknown inputs, a spent allocation the bundle does not
-  spend, a P2TR output before the OP_RETURN one); the validation failure of an import; an IFA asset
+  spend, a P2TR output before the OP_RETURN one, its asset's schema refusing a link right on a NIA
+  transition that an inspection without a wallet shows); the schema rule of an inspection's outputs
+  (a schema's own types, a type it does not define, one it defines with state rgb-lib does not show,
+  any type rgb-lib shows without a schema); the validation failure of an import; an IFA asset
   imported or received and its known circulating supply.
 - `Sizes`: strict-encoded sizes of values, transitions, seals, MPC blocks, DBC and SPV proofs and
   fascias, and the serialized size of a PSBT's global map, on small cases; `VarInt` widths and

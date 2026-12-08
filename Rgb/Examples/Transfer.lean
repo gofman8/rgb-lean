@@ -665,6 +665,24 @@ def aliceSend : Option Nat :=
 #guard ({ bobDone.1 with data := { bobDone.1.data with maxAllocationsPerUtxo := 0 } }).broken
   == ["utxoSlots"]
 #guard ({ bobDone.1 with stock := { bobDone.1.stock with allocs := [] } }).broken == ["stashBacked"]
+/-- Bob's database with allocations `held` of his received asset on an unspent UTXO holding none. -/
+def withHeld (held : List Assignment) : Db :=
+  let d := bobDone.1.db
+  let c := (d.colorings.find? (·.type == .receive)).getD default
+  let free := (d.txos.find? fun t => !t.spent && !d.colorings.any (·.txoIdx == t.idx)).getD default
+  let more := held.zipIdx.map fun (a, i) =>
+    { c with idx := d.next + i, txoIdx := free.idx, assignment := a }
+  { d with colorings := d.colorings ++ more, next := d.next + held.length }
+/-- The slots of `withHeld held` with more than `u16::MAX` allowed per UTXO. -/
+def slotsWith (held : List Assignment) : Bool := (withHeld held).utxoSlotsOk (Bound.u16 + 2)
+-- each per-asset limit alone breaks a UTXO's slots: `u16::MAX` allocations of an asset,
+-- `u64::MAX` of its amount, one mint right
+#guard (withHeld []).txos.any fun t => !t.spent && !(withHeld []).colorings.any (·.txoIdx == t.idx)
+#guard slotsWith (List.replicate maxUtxoAssetAllocations (.fungible 1)) &&
+  !slotsWith (List.replicate (maxUtxoAssetAllocations + 1) (.fungible 1))
+#guard slotsWith [.fungible (UInt64.ofNat Bound.u64)] &&
+  !slotsWith [.fungible (UInt64.ofNat Bound.u64), .fungible 1]
+#guard slotsWith [.mintRight, .fungible 1] && !slotsWith [.mintRight, .mintRight]
 -- a consignment kept under another operation's txid: its witness is neither on chain nor that
 -- operation's, and its receiver refuses it
 #guard (({ ended.2.1 with files := ended.2.1.files.map fun (d, f) =>

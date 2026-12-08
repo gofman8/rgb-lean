@@ -195,6 +195,44 @@ def withP2tr (i : Nat) : Tx :=
     "transaction can only host a tapret1st commitment, which doesn't match the method of the " ++
     "proof."))
 
+/-! ## The schema rule of an inspection -/
+
+/-- The assignments of one output of type `ty` holding `ta`, as `outputs_info` reads them. -/
+def outputsOf (schema : Option AssetSchema) (ty : AssignmentType) (ta : TypedAssigns GraphSeal) :
+    Except Error (List Assignment) :=
+  (NoWallet.outputsInfo "ctx" schema (OrdMap.ofList [(ty, ta)]) .bitcoinRegtest none none).map
+    (·.map (·.assignment))
+/-- A declarative output. -/
+def void : TypedAssigns GraphSeal := .declarative [.revealed (GraphSeal.witnessVout 0 0)]
+-- a schema's own types show; one it does not define is unknown, one it defines with state
+-- rgb-lib does not show for it is unsupported; without a schema any type rgb-lib shows passes
+#guard outputsOf (some .ifa) Schemas.osLink void == .ok [.linkRight] &&
+  outputsOf (some .bfa) Schemas.osMint void == .ok [.mintRight]
+#guard outputsOf (some .nia) Schemas.osLink void ==
+  .error (.rgbInspection "ctx: unknown assignment type: 4012")
+#guard outputsOf (some .nia) Schemas.osAsset
+    (.structured [(.revealed (GraphSeal.witnessVout 0 0), default)]) ==
+  .error (.rgbInspection "ctx: currently unsupported assignment type: 4000")
+#guard outputsOf none Schemas.osLink void == .ok [.linkRight] &&
+  outputsOf none ⟨65535⟩ void == .error (.rgbInspection "ctx: unknown assignment type: 65535")
+/-- Alice's send with its transition also assigning a link right, committed again. -/
+def linkedSend : Fascia :=
+  let b := (sendFascia.bundles.find? usdtCid).getD default
+  let t := (b.knownTransitions.head?.map (·.transition)).getD default
+  let t' := { t with assignments := t.assignments.insert Schemas.osLink void }
+  let tx := begun.2.psbt.tx
+  let bare := { tx with outputs := tx.outputs.map fun o =>
+    if o.script.isOpReturn then ⟨0, .opReturn none⟩ else o }
+  (commitBundles bare [(usdtCid, TransitionBundle.ofTransitions [t'])] 5).toOption.getD default
+-- a wallet reads the asset's schema from its genesis: NIA has no link right; without a wallet
+-- the link right shows
+#guard (inspectAs alice5 world2.chain linkedSend.sealWitness.tx linkedSend).map (·.txid) ==
+  .error (.rgbInspection s!"bundle for contract {usdtCid}: unknown assignment type: 4012")
+#guard (NoWallet.inspectFascia (.ok (Psbt.ofTx world2.chain linkedSend.sealWitness.tx))
+    "op.fascia" (fasciaFile linkedSend) none 4096 4 .regtest).map (fun i =>
+      i.operations.flatMap (·.transitions.flatMap (·.outputs.map (·.assignment))))
+  == .ok [.fungible 400, .fungible 600, .linkRight]
+
 -- fee estimation from Esplora's map: exact targets, interpolation, bounds
 def estimates : FeeEstimates := .esplora [(1, 20), (6, 10), (144, 2)]
 #guard Wallet.feeEstimation estimates 6 == .ok 10
