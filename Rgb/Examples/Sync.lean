@@ -9,7 +9,10 @@ broadcast. The `sync` call and its errors; `skip_sync` of the balance, the listi
 sync of the revealed scripts and a fast sync's vanilla lookback; a conflicting transaction BDK
 holds as canonical; the scripts of failed witness receives, watched for a grace time; a TXO
 flagged while a receive on its script is pending; a refresh settling a witness receive without
-its sync.
+its sync. Through a Bitcoin Core node, with and without block filters: a payment seen from the
+mempool, then from its block; a node gone; every payment whatever the options; the lookahead
+instead of a stop gap; block filters matched again after a reveal; a reorganisation; evictions at
+the node's tip only; a replacement entering as a conflict; a vanilla sync seeing a colored output.
 -/
 
 namespace Rgb.Examples.SyncScenario
@@ -222,5 +225,101 @@ def eveSettled : Wallet :=
 #guard txoFlags (colSync eveSettled wDonated) == [(donationTxid, false, false)]
 #guard (eveSettled.sync wDonated eveO ⟨.colored, .fullSync⟩).map txoFlags
   == .ok [(donationTxid, true, false)]
+
+/-! ## Through a Bitcoin Core node -/
+
+def nodeUrl : String := "http://127.0.0.1:18443"
+def noFiltersUrl : String := "http://127.0.0.1:18444"
+def nodeAuth : BitcoindAuth := .userPass "user" "default_password"
+/-- `w` with rgb-lib's test nodes, with and without a block filter index. -/
+def withNodes (w : World) : World :=
+  let node (filters : Bool) : IndexerServer :=
+    ⟨.bitcoind { rpcUsers := [("user", "default_password")], blockFilters := filters },
+     .bitcoinRegtest, false⟩
+  (w.withIndexer nodeUrl (node true)).withIndexer noFiltersUrl (node false)
+/-- Eve with her address #0, online through the node at `url`. -/
+def eveOnNode (url : String) : Wallet × Online :=
+  let r := eveAddr.2.goOnline (withNodes world2) (skipConsistencyCheck := true)
+    (indexer := .bitcoind url nodeAuth)
+  (r.1, r.2.1)
+/-- A sync of Eve's wallet `w` through the node at `url` in `world`. -/
+def nodeSync (url : String) (world : World) (opts : SyncOptions := ⟨.vanilla 20, .fastSync⟩)
+    (w : Wallet := (eveOnNode url).1) : Result Wallet :=
+  w.sync (withNodes world) (eveOnNode url).2 opts
+/-- The vanilla keychain's revealed scripts and future balance after a sync. -/
+def revealedFuture (r : Result Wallet) : Result (Nat × Nat) :=
+  r.map fun w => (w.vanillaNext, w.btcBalance.vanilla.future)
+
+-- through either node a payment shows unconfirmed from the mempool, then confirmed from its block
+#guard [nodeUrl, noFiltersUrl].all fun url =>
+  let (w, o) := eveOnNode url
+  ((w.getBtcBalance (withNodes wE) (some o) false).bind fun (w, b) =>
+    (w.getBtcBalance (withNodes wE1) (some o) false).map fun (_, b') => (b.vanilla, b'.vanilla))
+  == .ok (⟨0, 100000, 100000⟩, ⟨100000, 100000, 100000⟩)
+-- no output the payment spends comes from the node: the listing has no fee for it and shows 0
+#guard (nodeSync noFiltersUrl wE1).map (·.listTransactions.map (·.fee)) == .ok [0]
+-- a node gone fails the sync with its client's error, alone through block filters
+def refused : String :=
+  "JSON-RPC error: transport error: Couldn't connect to host: Connection refused (os error 111)"
+def syncGone (url : String) : Result Nat :=
+  ((eveOnNode url).1.sync ((withNodes wE).dropIndexer url) (eveOnNode url).2
+    ⟨.colored, .fastSync⟩).map (·.vanillaNext)
+#guard syncGone noFiltersUrl == .error (.indexer s!"Bitcoind error: {refused}") &&
+  syncGone nodeUrl == .error (.indexer refused)
+-- whatever the options, the blocks bring every payment: a colored fast sync sees a vanilla one,
+-- which one through Electrum does not ask for
+#guard (nodeSync nodeUrl wE1 ⟨.colored, .fastSync⟩).map (·.btcBalance.vanilla.future)
+  == .ok 100000 &&
+  (eve.sync wE1 eveO ⟨.colored, .fastSync⟩).map (·.btcBalance.vanilla.future) == .ok 0
+-- the lookahead, not a stop gap, bounds the scripts: #21 is found past 20 unused ones
+#guard revealedFuture (nodeSync noFiltersUrl wF1) == .ok (22, 107000)
+/-- A payment to vanilla #30 mined, then one to #10 mined. -/
+def wJ : World :=
+  mined (payTo (mined (payTo wE1 (eve.vanillaScript 30) 4000 6)) (eve.vanillaScript 10) 3000 7)
+-- block by block, #30 is past the lookahead when its block comes; the block filters, matched again
+-- once #10 reveals more scripts, find it
+#guard revealedFuture (nodeSync noFiltersUrl wJ) == .ok (11, 103000) &&
+  revealedFuture (nodeSync nodeUrl wJ) == .ok (31, 107000)
+
+/-- The payment to Eve's #0. -/
+def payment : Tx := wE.chain.mempool.head!
+/-- The block mining the payment replaced by one without it. -/
+def wR : World := mined { wE1 with chain := (wE1.chain.rollback 1).evict payment.txid }
+/-- Eve through the node without filters, synced once the payment was mined. -/
+def eveR : Wallet := (nodeSync noFiltersUrl wE1).toOption.get!
+-- the block replacing its block leaves the payment unconfirmed; the next sync evicts it
+#guard (nodeSync noFiltersUrl wR (w := eveR)).map (·.btcBalance.vanilla) == .ok ⟨0, 100000, 100000⟩
+#guard ((nodeSync noFiltersUrl wR (w := eveR)).bind (nodeSync noFiltersUrl wR (w := ·))).map
+  (·.btcBalance.vanilla) == .ok zero
+/-- Eve through the node without filters, having seen the payment in the mempool. -/
+def eveM : Wallet := (nodeSync noFiltersUrl wE).toOption.get!
+-- at the node's tip a sync evicts what the mempool lacks; behind it (the funding block rolled
+-- back), nothing
+#guard (nodeSync noFiltersUrl { wE with chain := wE.chain.evict payment.txid } (w := eveM)).map
+  (·.btcBalance.vanilla) == .ok zero
+#guard (nodeSync noFiltersUrl { wE with chain := (wE.chain.rollback 1).evict payment.txid }
+  (w := eveM)).map (·.btcBalance.vanilla) == .ok ⟨0, 100000, 100000⟩
+/-- The payer's replacement of the payment, paying another script, mined. -/
+def replacement : Tx :=
+  wE.chain.ownerSigned (mkTx [payment.inputs.head!.prevout] [⟨99000, .p2wpkh "other"⟩])
+def wRepl : World :=
+  let c := wE.chain.evict payment.txid
+  mined { wE with chain := (c.broadcast replacement).toOption.getD c }
+-- block by block, the replacement enters BDK's graph as a conflict of the payment; through block
+-- filters its block does not match, and the payment, gone from the mempool, is evicted
+#guard [noFiltersUrl, nodeUrl].map (fun url =>
+    (nodeSync url wRepl (w := (nodeSync url wE).toOption.get!)).map fun w =>
+      ((w.bdk.tx? replacement.txid).isSome, w.btcBalance.vanilla.future))
+  == [.ok (true, 0), .ok (false, 0)]
+/-- Eve with the donated witness receive not refreshed, online through the node with filters. -/
+def eveDN : Wallet × Online × Result Unit :=
+  eveRecv.1.goOnline (withNodes wDonated) (skipConsistencyCheck := true)
+    (indexer := .bitcoind nodeUrl nodeAuth)
+-- a vanilla sync through the node sees the donation's colored output, which the database does not
+-- know yet; sending bitcoins does not spend it
+#guard (eveDN.1.sync (withNodes wDonated) eveDN.2.1 ⟨.vanilla 20, .fastSync⟩).map (fun w =>
+  (w.localUnspents.map (·.outpoint.txid), w.db.txos.length)) == .ok ([donationTxid], 0)
+#guard (eveDN.1.sendBtc (withNodes wDonated) eveDN.2.1 payee 500 1).map (·.2.2)
+  matches .error (.insufficientBitcoins _ 0)
 
 end Rgb.Examples.SyncScenario

@@ -240,11 +240,16 @@ structure IndexerView where
   /-- The chain as the server reports it: without the mempool if its node relays blocks only. -/
   chain : Chain
 
+/-- The session's indexer, or its client's text for a call it does not answer. -/
+def IndexerNet.reach (net : IndexerNet) (s : IndexerSession) : Except String IndexerView := do
+  let srv ← net.answering s.config
+  return ⟨s.config.protocol, srv,
+    if srv.blocksOnly then { net.chain with mempool := [] } else net.chain⟩
+
 /-- The session's indexer, or the error of a call it does not answer (`Error::Indexer`). -/
 def IndexerNet.view (net : IndexerNet) (s : IndexerSession) : Result IndexerView :=
-  match net.answering s.config with
-  | .ok srv => .ok ⟨s.config.protocol, srv,
-      if srv.blocksOnly then { net.chain with mempool := [] } else net.chain⟩
+  match net.reach s with
+  | .ok ix => .ok ix
   | .error e => .error (.indexer (s.config.protocol.indexerError e))
 
 namespace IndexerView

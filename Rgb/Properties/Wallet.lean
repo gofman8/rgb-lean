@@ -134,13 +134,23 @@ theorem syncBdkAndDbTxos_vanilla_db (w w' : Wallet) (world : World) (l : Nat) (s
     cases la with
     | none => rfl
     | some p => exact revealTo_db v p.1 p.2
-  unfold Wallet.syncBdkAndDbTxos at h
-  cases hv : w.indexerView world with
-  | error e => simp [hv, bind, Except.bind] at h
-  | ok ix =>
-    simp only [hv, bind, Except.bind, pure, Except.pure, Except.ok.injEq] at h
-    subst h
-    cases s <;> simp only [Wallet.syncBdk, Wallet.requestSpks, hu]
+  simp only [Wallet.syncBdkAndDbTxos] at h
+  unfold Wallet.syncSession at h
+  split at h
+  · rename_i sess _
+    unfold Wallet.syncNode at h
+    cases hr : world.indexerNet.reach sess with
+    | error e => simp [hr, bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at h
+    | ok ix =>
+      simp only [hr, bind, Except.bind, pure, Except.pure, Except.ok.injEq] at h
+      subst h
+      rfl
+  · cases hv : w.indexerView world with
+    | error e => simp [hv, bind, Except.bind] at h
+    | ok ix =>
+      simp only [hv, bind, Except.bind, pure, Except.pure, Except.ok.injEq] at h
+      subst h
+      cases s <;> simp only [Wallet.syncBdk, Wallet.requestSpks, hu]
 
 /-- With no pending witness script and no TXO flagged, reconciling changes nothing and watches
 nothing. -/

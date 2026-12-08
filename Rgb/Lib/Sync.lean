@@ -3,16 +3,22 @@ import Rgb.Lib.HubClient
 /-!
 # Bitcoin sync
 
-A sync asks the indexer for the history of a set of a keychain's scripts and applies the answer
-to BDK's view (`Lib.Bdk`); a colored sync then updates the TXOs of the database. The strategies:
-a full scan of every script from index 0 until a run of unused ones, a full sync of the revealed
-scripts, and a fast sync of the scripts to watch (colored: those of pending witness receives and
-of the wallet's unconfirmed spends; vanilla: the last ones). Every request also checks the
-unconfirmed transactions paying the wallet from outside, evicting those no longer reported, and
-a fast sync watches the scripts of recently dropped transactions.
+A sync brings BDK's view (`Lib.Bdk`) up to date through the session's indexer (`Lib.Indexer`); a
+colored sync then updates the TXOs of the database. An Electrum or Esplora sync asks for the
+history of a set of a keychain's scripts. The strategies: a full scan of every script from index 0
+until a run of unused ones, a full sync of the revealed scripts, and a fast sync of the scripts to
+watch (colored: those of pending witness receives and of the wallet's unconfirmed spends; vanilla:
+the last ones). Every request also checks the unconfirmed transactions paying the wallet from
+outside, evicting those no longer reported, and a fast sync watches the scripts of recently
+dropped transactions.
 
-A sync asks the session's indexer (`Lib.Indexer`) and fails with its error when it does not
-answer; its updates always connect, so a sync gives no `failedBdkSync` error.
+A Bitcoin Core sync is the same whatever the keychain and strategy: the node's blocks above the
+point where BDK's local chain agrees with the node's (with a block filter index, those matching
+the scripts of both keychains), then its mempool, evicting at the node's tip the wallet's
+unconfirmed transactions it lacks.
+
+A sync fails with the indexer's error when it does not answer; its updates always connect, so a
+sync gives no `failedBdkSync` error.
 -/
 
 namespace Rgb.Lib
@@ -190,6 +196,91 @@ def syncBdk (w : Wallet) (c : Chain) (now : Nat) (opts : SyncOptions)
     let spks := base ++ expected.map (·.1) ++ w.nonCanonicalSpks kc now
     w.requestSpks c now spks.eraseDups expected
 
+/-! ## Bitcoin Core -/
+
+/-- `is_tx_relevant`: `tx` pays a script BDK indexes or spends an output paying one, of a graph
+transaction or of `batch`. -/
+def isRelevant (w : Wallet) (batch : List Tx) (tx : Tx) : Bool :=
+  let pays (o : TxOut) : Bool := (w.ownerOf o.script).isSome
+  tx.outputs.any pays || tx.inputs.any fun i => (w.indexedTxout? i.prevout).isSome ||
+    (batch.find? (·.txid == i.prevout.txid)).any fun t => (t.outputAt? i.prevout.vout).any pays
+
+/-- `is_tx_or_conflict_relevant`: relevant, or in conflict with a relevant graph transaction. -/
+def isRelevantOrConflict (w : Wallet) (batch : List Tx) (tx : Tx) : Bool :=
+  w.isRelevant batch tx ||
+    (w.bdk.conflicts tx).any fun t => (w.bdk.tx? t).any (w.isRelevant [] ·.tx)
+
+/-- `apply_block_relevant` of block `b`: each transaction in order is indexed, then enters the
+graph with the block if relevant or in conflict with a relevant one. -/
+def applyBlockTxs (w : Wallet) (b : Block) : Wallet :=
+  b.txs.foldl (fun w tx =>
+    let w := w.indexTx tx
+    if w.isRelevantOrConflict [] tx then { w with bdk := w.bdk.insert tx (anchor := some b.header) }
+    else w) w
+
+/-- `Emitter::next_block` to the node's tip, each block applied by `apply_block_connected_to`: its
+header connected, then its transactions. -/
+def applyBlocks (w : Wallet) (blocks : List Block) : Wallet :=
+  blocks.foldl (fun w b => { w with bdk := w.bdk.connect b.header }.applyBlockTxs b) w
+
+/-- The scripts of each keychain to the last revealed one plus the lookahead, which a block filter
+pass matches (`unbounded_spk_iter`). -/
+def filterSpks (w : Wallet) : List Script :=
+  [KeychainKind.external, .internal].flatMap fun kc =>
+    (List.range (w.revealed kc + bdkLookahead)).map (w.spk kc)
+
+/-- `sync_block_filters` over `blocks` of `c`, at most `fuel` passes (`FilterIter`): each block's
+header connects, and a block matching the pass's scripts is applied; a pass revealing scripts is
+followed by another over the same blocks. -/
+def filterPasses (w : Wallet) (c : Chain) (blocks : List Block) : Nat → Wallet
+  | 0 => w
+  | fuel + 1 =>
+    let spks := w.filterSpks
+    let w' := blocks.foldl (fun w b =>
+      let w := { w with bdk := w.bdk.connect b.header }
+      if c.filterMatches b spks then w.applyBlockTxs b else w) w
+    if w'.coloredNext == w.coloredNext && w'.vanillaNext == w.vanillaNext then w'
+    else w'.filterPasses c blocks fuel
+
+/-- `Emitter::mempool` applied at `now`: every transaction of the node's mempool is indexed, and the
+relevant ones, or in conflict with a relevant one, are seen at `now` (`apply_unconfirmed_txs`).
+At the node's tip, the transactions of `expected` the mempool lacks are evicted at `now` if
+canonical (`apply_evicted_txs`). -/
+def applyMempool (w : Wallet) (c : Chain) (now : Nat) (expected : List Txid) : Wallet :=
+  let w := c.mempool.foldl indexTx w
+  let seen := c.mempool.filter (w.isRelevantOrConflict c.mempool)
+  let w := seen.foldl (fun w tx => { w with bdk := w.bdk.insert tx (seen := some now) }) w
+  let evicted := if !w.bdk.atTip c then [] else
+    let canon := w.bdk.canonical.map (·.1.txid)
+    expected.filter fun t => !c.mempool.any (·.txid == t) && canon.contains t
+  evicted.foldl (fun w t => match w.bdk.tx? t with
+    | some b => { w with bdk := w.bdk.insert b.tx (evicted := some now) }
+    | none => w) w
+
+/-- `sync_bdk_wallet` through session `s`, a Bitcoin Core node, whatever the sync's options: the
+blocks above the local chain's point of agreement with the node's (with block filters, those
+matching the wallet's scripts), then the mempool, expecting the wallet's unconfirmed transactions;
+only BDK's view and the revealed scripts change. A node not answering fails it with
+`IndexerError`'s text, or with block filters with its client's text alone (`bip158::Error`). -/
+def syncNode (w : Wallet) (world : World) (s : IndexerSession) : Result Wallet := do
+  let c ← match world.indexerNet.reach s with
+    | .ok ix => pure ix.chain
+    | .error e => throw (.indexer (if s.blockFilters then e else s.config.protocol.indexerError e))
+  let expected := (w.canonicalTxs.filter (·.2.isNone)).map (·.1.txid)
+  let blocks := c.blocks.filter (·.height > w.bdk.agreement c)
+  -- every pass but the last reveals an index an output of `blocks` pays: `outs + 1` passes suffice
+  let outs := (blocks.map fun b => (b.txs.map (·.outputs.length)).sum).sum
+  let synced := if s.blockFilters then w.filterPasses c blocks (outs + 1) else w.applyBlocks blocks
+  return w.keepBdk (synced.applyMempool c world.now expected)
+
+/-- The BDK step of a sync through the session's indexer: a node's `sync_bdk_wallet`, else the
+request of `opts` (`sync_bdk_via_requests`). -/
+def syncSession (w : Wallet) (world : World) (opts : SyncOptions)
+    (watched : List (Script × WatchedScript)) : Result Wallet :=
+  match w.indexer.filter (·.config.protocol == .bitcoind) with
+  | some s => w.syncNode world s
+  | none => do return w.syncBdk (← w.indexerView world).chain world.now opts watched
+
 /-! ## Database TXOs -/
 
 /-- `drop_db_txos_of_replaced_txs`: the unspent TXOs of a transaction BDK knows but no longer holds
@@ -248,13 +339,12 @@ colored sync reconciles the pending witness scripts first; after BDK's view is s
 TXOs of replaced transactions and registers the new ones. -/
 def syncBdkAndDbTxos (w : Wallet) (world : World) (opts : SyncOptions) (includeSpent : Bool) :
     Result Wallet := do
-  let c := (← w.indexerView world).chain
   match opts.keychain with
   | .colored =>
     let (w, watched) := w.reconcilePendingWitness world.now
-    let (w, watched) := (w.syncBdk c world.now opts watched).dropReplacedTxos watched
+    let (w, watched) := (← w.syncSession world opts watched).dropReplacedTxos watched
     return w.updateDbColoredTxosFromBdk includeSpent watched
-  | .vanilla _ => return w.syncBdk c world.now opts []
+  | .vanilla _ => w.syncSession world opts []
 
 /-- `sync_wallet`: a multisig wallet reveals the indices its hub handed out first. -/
 def syncWallet (w : Wallet) (world : World) (opts : SyncOptions) (includeSpent : Bool := false) :

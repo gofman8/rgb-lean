@@ -13,7 +13,9 @@ confirmed one, else the one seen last. A transaction enters the graph only throu
 (`Lib.Sync`) or the wallet's own broadcast.
 
 An indexer answers per script (`blockchain.scripthash.get_history`): the transactions of the
-chain paying the script or spending an output that pays it, mined ones with their block.
+chain paying the script or spending an output that pays it, mined ones with their block. A
+Bitcoin Core node answers with its blocks, matched by their BIP158 filters when it has them, and
+its mempool; no output a transaction spends comes with it.
 -/
 
 namespace Rgb.Lib
@@ -192,7 +194,27 @@ def insert (v : BdkView) (tx : Tx) (anchor : Option BlockHeader := none) (seen :
     { v with txs := v.txs.map fun b => if b.tx.txid == tx.txid then upd b else b }
   else { v with txs := v.txs ++ [upd { tx }] }
 
+/-- The height of the local chain's highest block in `c`'s best chain, 0 (the genesis block) if none
+(the point of agreement `Emitter::next_block` and `FilterIter` start after). -/
+def agreement (v : BdkView) (c : Chain) : Nat :=
+  ((v.chain.filter fun h => c.header? h.height == some h).map (·.height)).foldl max 0
+
+/-- The local chain with header `h` connected (`apply_header_connected_to`): unchanged if it holds
+`h`, else `h` replaces its headers from `h`'s height up. -/
+def connect (v : BdkView) (h : BlockHeader) : BdkView :=
+  if v.chain.contains h then v else { v with chain := v.chain.filter (·.height < h.height) ++ [h] }
+
+/-- Whether the local chain ends at `c`'s tip, the genesis block for both when empty. -/
+def atTip (v : BdkView) (c : Chain) : Bool :=
+  v.tip == c.height && v.chain.find? (·.height == v.tip) == c.header? c.height
+
 end BdkView
+
+/-- Whether block `b` of `c` matches `spks` by its BIP158 filter (`BlockFilter::match_any`): an
+output pays one of them, or an input spends an output paying one. -/
+def _root_.Rgb.Chain.filterMatches (c : Chain) (b : Block) (spks : List Script) : Bool :=
+  b.txs.any fun tx => tx.outputs.any (spks.contains ·.script) ||
+    (!tx.isCoinbase && tx.inputs.any fun i => (c.output? i.prevout).any (spks.contains ·.script))
 
 /-- The block a transaction is mined in, as an indexer reports it. -/
 def _root_.Rgb.Chain.anchorOf? (c : Chain) (t : Txid) : Option BlockHeader :=
