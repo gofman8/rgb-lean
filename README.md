@@ -615,7 +615,9 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
 - Whether a wallet accepts received mints (a multisig wallet does not) is a field of the wallet.
 - The hub URL check approximates the URL parser. A multisig signature names the cosigner key that
   made it, and BDK's finalizer counts the distinct cosigner keys of an input's index against the
-  keychain's threshold. The operation data a multisig send, inflation or burn posts is the
+  keychain's threshold. The hub's rules are the hub server's, but for the operation seed, which
+  the hub takes for a send or a receive as rgb-lib's client posts it, where the hub server source
+  takes no `seed` field. The operation data a multisig send, inflation or burn posts is the
   initiator's `PendingOp`; the `hub_ops` cache is the list of the file ids a wallet downloaded. An
   issued contract allocation on an output a sync does not find gives `internal` where rgb-lib
   panics.

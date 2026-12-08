@@ -8,7 +8,9 @@ The server the cosigners of a multisig group coordinate through (`api/multisig_h
 rgb-lib client calls it): operations with their files, the cosigners' answers and the decisions
 on transfers, and the address indices it hands out. The hub server is not part of rgb-lib, so
 its rules are UNCERTAIN from rgb-lib's side: the model takes them from the rgb-multisig-hub
-server source, and the rgb-lib tests agree with them. Each hub rule says so.
+server source, and the rgb-lib tests agree with them. Each hub rule says so. The operation seed
+is the exception: that source takes no `seed` field, the model's hub takes the one the rgb-lib
+client posts for a send or a receive (`OPERATION_TYPES_REQUIRING_SEED`).
 -/
 
 namespace Rgb.Lib

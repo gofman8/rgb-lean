@@ -222,8 +222,8 @@ def close (w : Wallet) (world : World) : World :=
 
 /-- `backup(backup_path, password)`: the backup time is committed, then the wallet directory is
 archived and encrypted, the wallet's files with it; on error the previous `backup_info` row is put
-back. `salt` and `nonce`
-stand for rgb-lib's random characters, `scryptParams` for those of `backup_customize`. -/
+back. `salt` and `nonce` stand for rgb-lib's random characters, `scryptParams` for those of
+`backup_customize`. -/
 def backup (w : Wallet) (backupPath password salt nonce : String)
     (scryptParams : Backup.ScryptParams := {}) : Net Wallet := do
   let info := Backup.update (some w.db.backupInfo) true (← Net.now)

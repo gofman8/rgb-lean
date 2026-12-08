@@ -638,14 +638,16 @@ def sendAllAfter (secs : Nat) : Option TransferStatus :=
 /-! ## Wallet invariants -/
 
 -- the invariant checks refuse each rule broken by hand: a status change the status machine lacks,
--- a fresh index already taken, an incoming batch without its transfer or with two, a reservation
--- for a settled outgoing batch or for an incoming one, a UTXO over its allocation slots, a settled
--- allocation the stash lacks
+-- a fresh index already taken, a row twice, an incoming batch without its transfer or with two, a
+-- reservation for a settled outgoing batch or for an incoming one, a UTXO over its allocation
+-- slots, a settled allocation the stash lacks
 #guard bobDone.1.broken == []
 #guard ({ bobDone.1 with db := { bobDone.1.db with statusLog := bobDone.1.db.statusLog ++
     [({ batch := 1, incoming := true, src := some .settled, dst := .settled } : StatusChange)] } }
   ).broken == ["statusLog"]
 #guard ({ bobDone.1 with db := { bobDone.1.db with next := 1 } }).broken == ["keys"]
+#guard ({ bobDone.1 with db := { bobDone.1.db with
+    assets := bobDone.1.db.assets ++ bobDone.1.db.assets } }).broken == ["keys"]
 #guard ({ bobDone.1 with db := { bobDone.1.db with transfers := [] } }).broken == ["incomingShape"]
 /-- The wallet with its first transfer copied under a fresh index. -/
 def withSecondTransfer (w : Wallet) : Wallet :=

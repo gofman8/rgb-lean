@@ -12,7 +12,9 @@ UTXOs created with the cosigners' signatures, an issuance every wallet imports i
 send that needs two ACKs, operations discarded by NACKs, the order rules, transfer
 decisions, a receive every wallet imports, a receive amount policy every wallet keeps, the
 receive data cosigners import, a send failed before a cosigner processes it, an inflation and a
-burn, and a restored wallet.
+burn, a restored wallet, the files each wallet keeps, a recipient's NACK of a send the hub holds as
+accepted, a hub that stops answering in the middle of an init and a legacy transfer while the hub
+does not answer.
 -/
 
 namespace Rgb.Examples.Multisig

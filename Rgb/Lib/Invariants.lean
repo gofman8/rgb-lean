@@ -155,10 +155,10 @@ def broken (w : Wallet) : List String :=
 
 end Wallet
 
-/-- The consignments the operations of the world's wallets wrote that their receivers refuse:
-phase 1 for the schema their genesis names, then phase 2 against the world's chain with the
-operation's own witness taken from the consignment (`offchainResolver`), as a receive checks
-them; by wallet directory, operation and asset. -/
+/-- The consignments the operations of the world's wallets wrote that a receive's validation
+refuses: phase 1 for the schema their genesis names, then phase 2 against the world's chain on
+the genesis's network with the operation's own witness taken from the consignment
+(`offchainResolver`); by wallet directory, operation and asset. -/
 def World.refusedSent (world : World) : List (String × Txid × String) :=
   world.files.flatMap fun (dir, f) => f.sent.flatMap fun (txid, cs) => cs.filterMap fun (a, c) =>
     let net := c.genesis.chainNet
