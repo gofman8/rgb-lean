@@ -177,7 +177,7 @@ inductive Error where
   | recipientIdAlreadyUsed
   | recipientIdDuplicated
   | rejectListService (details : String)
-  /-- reqwest cannot build the HTTP client of a proxy call. -/
+  /-- reqwest cannot build the HTTP client of a proxy, EVM, reject list or multisig hub call. -/
   | restClientBuild (details : String)
   | rgbInspection (details : String)
   | signedTxCleared

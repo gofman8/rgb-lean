@@ -69,7 +69,8 @@ def signAndPostAck (senderProxy transferId : String) (ack : Bool) (consignmentHa
   storeProxy senderProxy s'
   return res
 
-/-- `get_consignment`: every failure reads as no consignment. -/
+/-- `get_consignment`: its client built first; every failure of the call reads as no
+consignment. -/
 def getConsignment (url transferId : String) : Net (Result ConsignmentGetResult) := do
   buildClient
   return match (← get).proxies.lookup url with

@@ -135,8 +135,8 @@ def rejectListInfo : RejectListLocation → RgbRejectListInfo
 
 open Backup (Fs FsM)
 
-/-- What `fs::read` reads at a path, as text, a char standing for a byte: `none` when nothing is
-there; a directory is `Is a directory`; a backup or container file reads as its node's text. -/
+/-- What `fs::read` reads at a path, as text whose bytes `fileBytes` gives: `none` when nothing
+is there; a directory is `Is a directory`; a backup or container file reads as its node's text. -/
 def readFileBytes (fs : Fs) (p : String) : Except String (Option String) :=
   match fs.get? p with
   | none => .ok none
