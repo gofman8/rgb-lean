@@ -315,7 +315,8 @@ def unarmor (title : String) (ls : List ArmorLine) :
     (·.str != s!"-----END {title}-----")
   let texts := String.join (block.filterMap fun | .text s => some s | .data _ => none)
   let datas := block.filterMap fun | .data d => some d | .text _ => none
-  if datas.isEmpty && (Lib.trimWhiteSpace texts).isEmpty then throw .wrongStructure
+  -- data of no bytes is no text
+  if datas.all (· == .other []) && (Lib.trimWhiteSpace texts).isEmpty then throw .wrongStructure
   let d ← match datas, texts with
     | [d], "" => pure d
     | [], t => match base85Decode t with

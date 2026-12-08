@@ -142,6 +142,9 @@ def noBreak : List ArmorLine := contract.toArmored.eraseIdx (checksumLine + 1)
 #guard parse (edited 1 (.text "Id: rgb:csg:aaaaaaaa, rgb:csg:bbbbbbbb"))
   == .error (.armor .multipleIds)
 #guard parse (edited 1 (.text "Id: hello")) == .error (.armor (.invalidId "hello"))
+-- data of no bytes leaves the block without text
+#guard parse (armor "RGB CONSIGNMENT" contract.armorHeaders (.other []))
+  == .error (.armor (.armor .wrongStructure))
 -- data of another container, under its own checksum
 #guard parse (armor "RGB CONSIGNMENT" contract.armorHeaders (.schemaDef niaDef))
   == .error (.armor .deserialize)
