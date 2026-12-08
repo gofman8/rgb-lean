@@ -142,6 +142,23 @@ def div (sg wr : Bool) (b : RegA) (s d : Nat) : Instr := .arithOp (.divA ⟨sg, 
 #guard (regs [.put .a8 0 249, .put .a8 1 2, div true false .a8 0 1]).a8 1 == some 253
 #guard (regs [.put .a8 0 249, .put .a8 1 2, div true true .a8 0 1]).a8 1 == some 252
 #guard !ok [.put .a8 0 128, .put .a8 1 255, div true false .a8 0 1]
+-- amplify's signed division panics when the signs differ and the dividend needs fewer bits:
+-- -1 / 2 and -1 / 127 (Euclidean); -2 / 3 needs as many bits, 0 toward zero and -1 Euclidean
+#guard panics [.put .a8 0 255, .put .a8 1 2, div true false .a8 0 1]
+#guard panics [.put .a8 0 255, .put .a8 1 127, div true true .a8 0 1]
+#guard (regs [.put .a8 0 254, .put .a8 1 3, div true false .a8 0 1]).a8 1 == some 0
+#guard (regs [.put .a8 0 254, .put .a8 1 3, div true true .a8 0 1]).a8 1 == some 255
+-- `i1024::MIN` in `a1024`: MIN + -1 and 2^1022 - MIN wrap unnoticed, MIN * 1 overflows,
+-- MIN * -1 is MIN, MIN / -2 is 0
+#guard (regs [.put .a1024 0 (2 ^ 1023), .put .a1024 1 (2 ^ 1024 - 1),
+  add true false .a1024 0 1]).getA .a1024 1 == some (2 ^ 1023 - 1)
+#guard (regs [.put .a1024 0 (2 ^ 1022), .put .a1024 1 (2 ^ 1023),
+  sub true false .a1024 0 1]).getA .a1024 1 == some (2 ^ 1023 + 2 ^ 1022)
+#guard !ok [.put .a1024 0 (2 ^ 1023), .put .a1024 1 1, mul true false .a1024 0 1]
+#guard (regs [.put .a1024 0 (2 ^ 1023), .put .a1024 1 (2 ^ 1024 - 1),
+  mul true false .a1024 0 1]).getA .a1024 1 == some (2 ^ 1023)
+#guard (regs [.put .a1024 0 (2 ^ 1023), .put .a1024 1 (2 ^ 1024 - 2),
+  div true false .a1024 0 1]).getA .a1024 1 == some 0
 -- `rem` reads both values as signed: 200 % 10 is -56 % 10 = -6, stored as 250
 #guard (regs [.put .a8 0 17, .put .a8 1 5, .arithOp (.rem .a8 0 .a8 1)]).a8 1 == some 2
 #guard (regs [.put .a8 0 200, .put .a8 1 10, .arithOp (.rem .a8 0 .a8 1)]).a8 1 == some 250
@@ -180,6 +197,11 @@ def shifted (v s : Nat) (op : Instr) : Option Nat := (regs [.put .a8 0 v, .put .
   some 65511
 #guard (regs [.put .a16 0 65534, .put .a8 1 1, .bitOp (.shrA true .a8 1 .a16 0)]).a16 0 ==
   some 255
+-- a signed shift right is amplify's: logical in 1024 bits, then the top bit set again, so -4 >> 2
+-- in `a1024` keeps zeros below the top bit, and -128 >> 1020 in `a8` is 15
+#guard (regs [.put .a1024 0 (2 ^ 1024 - 4), .put .a8 1 2, .bitOp (.shrA true .a8 1 .a1024 0)]).getA
+  .a1024 0 == some (2 ^ 1023 + 2 ^ 1022 - 1)
+#guard (regs [.put .a8 0 128, .put .a16 1 1020, .bitOp (.shrA true .a16 1 .a8 0)]).a8 0 == some 15
 -- `st0` takes the bit shifted out first: the top bit left, the low bit right
 #guard !ok [.put .a8 0 6, .put .a8 1 2, .bitOp (.shl .a8 1 (.a .a8) 0)] &&
   ok [.put .a8 0 129, .put .a8 1 1, .bitOp (.shl .a8 1 (.a .a8) 0)]

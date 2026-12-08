@@ -89,6 +89,80 @@ inductive MergeFlag where
   | set | add | and | or
   deriving DecidableEq, Repr, Inhabited
 
+/-! ## amplify's `i1024`
+
+AluVM computes signed results in amplify's 1024-bit integers: here their two's complement bits,
+a `Nat` below `2 ^ 1024`, under amplify's own rules. -/
+
+namespace I1024
+
+def MIN : Nat := 2 ^ 1023
+
+def isNeg (x : Nat) : Bool := x ≥ MIN
+
+def toInt (x : Nat) : Int := if isNeg x then (x : Int) - 2 ^ 1024 else x
+
+def ofInt (z : Int) : Nat := (z % 2 ^ 1024).toNat
+
+/-- `wrapping_neg`, and `abs` of a negative value: `MIN` stays `MIN`. -/
+def wneg (x : Nat) : Nat := (2 ^ 1024 - x) % 2 ^ 1024
+
+/-- `overflowing_add`: no overflow is reported when either operand is `MIN`. -/
+def add (x y : Nat) : Nat × Bool :=
+  let r := (x + y) % 2 ^ 1024
+  (r, x != MIN && y != MIN && isNeg x == isNeg y && isNeg x != isNeg r)
+
+/-- `overflowing_sub`: the addition of `wneg y`. -/
+def sub (x y : Nat) : Nat × Bool := add x (wneg y)
+
+/-- `overflowing_mul` (Booth's algorithm): the product and whether it leaves the `i1024` range,
+except that `MIN * 1` reports an overflow and `MIN * -1` is `MIN` without one. -/
+def mul (x y : Nat) : Nat × Bool :=
+  if x == MIN && y == 1 then (MIN, true)
+  else if x == MIN && y == 2 ^ 1024 - 1 then (MIN, false)
+  else
+    let p := toInt x * toInt y
+    (ofInt p, p < -(2 ^ 1023) || p ≥ 2 ^ 1023)
+
+/-- `Shr` below 1024 bits: a logical shift that sets the top bit of a negative value again. -/
+def shr (x s : Nat) : Nat := x >>> s ||| (if isNeg x then MIN else 0)
+
+/-- `bits_required`: the bits of the value, or of the complement of a negative one, plus one. -/
+def bits (x : Nat) : Nat :=
+  let v := if isNeg x then 2 ^ 1024 - 1 - x else x
+  (if v == 0 then 0 else v.log2 + 1) + 1
+
+/-- `div_rem` by a nonzero `y`: quotient and remainder by long division of the absolute values,
+`some none` for `MIN / -1`; none where amplify panics: the signs differ and the dividend needs
+fewer bits than the divisor (its shift underflows), or it negates or subtracts past `MIN`. -/
+def divRem (x y : Nat) : Option (Option (Nat × Nat)) :=
+  if isNeg y && x == MIN && y == 2 ^ 1024 - 1 then some none else
+  let me := if isNeg x then wneg x else x
+  let you := if isNeg y then wneg y else y
+  if isNeg x == isNeg y && toInt me < toInt you then some (some (0, x))
+  else if bits me < bits you then none
+  else do
+    let shift := bits me - bits you
+    let step (acc : Option (Nat × Nat × Nat)) (k : Nat) : Option (Nat × Nat × Nat) := do
+      let (me, you, q) ← acc
+      if toInt me < toInt you then pure (me, shr you 1, q) else
+      let (d, o) := sub me you
+      if o then none else pure (d, shr you 1, q ||| 2 ^ (shift - k))
+    let start := some (me, (you <<< shift) % 2 ^ 1024, 0)
+    let (me, _, q) ← (List.range (shift + 1)).foldl step start
+    let q ← if isNeg x == isNeg y then some q else if q == MIN then none else some (wneg q)
+    let r ← if !isNeg x then some me else if me == MIN then none else some (wneg me)
+    pure (some (q, r))
+
+/-- `checked_div`, or `checked_div_euclid`, which moves the quotient of a negative remainder one
+step away from the divisor's sign. -/
+def div (euclid : Bool) (x y : Nat) : Option (Option Nat) :=
+  (divRem x y).map (·.map fun (q, r) =>
+    if !euclid || !isNeg r then q
+    else if !isNeg y && y != 0 then (q + 2 ^ 1024 - 1) % 2 ^ 1024 else (q + 1) % 2 ^ 1024)
+
+end I1024
+
 /-! ## Numbers -/
 
 /-- An AluVM `Number`: `bytes` little-endian bytes holding `v`, in a signed or unsigned layout. -/
@@ -144,11 +218,8 @@ def toU1024 (n : Num) : Option Nat := n.store 128
 /-- `to_i1024_bytes`: two's complement of the layout, the sign from its top byte. -/
 def toInt (n : Num) : Int := if n.top then (n.v : Int) - 2 ^ (8 * n.bytes) else n.v
 
-/-- `Number::from(i1024)`: 128 signed bytes. -/
-def ofI1024 (x : Int) : Num := ⟨(x % 2 ^ 1024).toNat, 128, true⟩
-
-/-- The `i1024` range: checked operations outside it return none. -/
-def inI1024 (x : Int) : Bool := -(2 ^ 1023) ≤ x && x < 2 ^ 1023
+/-- `to_i1024_bytes` as `i1024` bits. -/
+def toI1024 (n : Num) : Nat := I1024.ofInt n.toInt
 
 /-- `Ord for Number` on integers of one layout: a positive value is above a non-positive one,
 otherwise the `to_u1024_bytes` values compare; none where that conversion panics. -/
@@ -166,17 +237,18 @@ inductive IntOp where
   | add | sub | mul
   deriving DecidableEq, Repr
 
-/-- `int_add`, `int_sub`, `int_mul` of two values of one layout: in `i1024` (signed) or `u1024`
-(unsigned, where a negative difference is none), none on its overflow; a result that does not fit
-the layout is none unless `wrap`, which keeps its low bytes. -/
+/-- `int_add`, `int_sub`, `int_mul` of two values of one layout: in `i1024` (signed, by amplify's
+rules) or `u1024` (unsigned, where a negative difference is none), none on its overflow; a result
+that does not fit the layout is none unless `wrap`, which keeps its low bytes. -/
 def intOp (op : IntOp) (flags : IntFlags) (x y : Num) : Option Num :=
   let fit (n : Num) : Option Num :=
     let (n', ok) := n.reshape x.bytes flags.signed
     if ok || flags.wrap then some n' else none
   if flags.signed then
-    let (a, b) := (x.toInt, y.toInt)
-    let r := match op with | .add => a + b | .sub => a - b | .mul => a * b
-    if inI1024 r then fit (ofI1024 r) else none
+    let (a, b) := (x.toI1024, y.toI1024)
+    let (r, o) := match op with
+      | .add => I1024.add a b | .sub => I1024.sub a b | .mul => I1024.mul a b
+    if o then none else fit ⟨r, 128, true⟩
   else
     let r : Option Nat := match op with
       | .add => some (x.v + y.v)
@@ -187,18 +259,16 @@ def intOp (op : IntOp) (flags : IntFlags) (x y : Num) : Option Num :=
     | none => none
 
 /-- `int_div`: none for a zero divisor, zero for a zero dividend; signed divides toward zero, or
-Euclidean with `wrap`, and must fit; unsigned takes the floor and a signed layout of the width. -/
-def intDiv (flags : IntFlags) (x y : Num) : Option Num :=
-  if y.v == 0 then none
-  else if x.v == 0 then some ⟨0, x.bytes, x.signed⟩
+Euclidean with `wrap` (`I1024.div`), and must fit; unsigned takes the floor and a signed layout
+of the width. None outside where `I1024.divRem` panics. -/
+def intDiv (flags : IntFlags) (x y : Num) : Option (Option Num) :=
+  if y.v == 0 then some none
+  else if x.v == 0 then some (some ⟨0, x.bytes, x.signed⟩)
   else if flags.signed then
-    let (a, b) := (x.toInt, y.toInt)
-    let q := if flags.wrap then Int.ediv a b else Int.tdiv a b
-    if !inI1024 q then none
-    else
-      let (n, ok) := (ofI1024 q).reshape x.bytes true
-      if ok then some n else none
-  else some ((⟨x.v / y.v, 128, false⟩ : Num).reshape x.bytes true).1
+    (I1024.div flags.wrap x.toI1024 y.toI1024).map (·.bind fun q =>
+      let (n, ok) := (⟨q, 128, true⟩ : Num).reshape x.bytes true
+      if ok then some n else none)
+  else some (some ((⟨x.v / y.v, 128, false⟩ : Num).reshape x.bytes true).1)
 
 /-- `rem`: up to 128 bits both values read as `i128` (the sign from their top bytes) and the
 remainder takes the dividend's sign; none (inside) for a zero divisor; none (outside) where Rust
@@ -640,7 +710,11 @@ def eval (r : CoreRegs) : ArithmeticOp → AluStep
   | .subF rd reg s d => floatOp reg .sub rd s d
   | .mulA f reg s d => result r reg d (both reg s d fun x y => Num.intOp .mul f x y)
   | .mulF rd reg s d => floatOp reg .mul rd s d
-  | .divA f reg s d => result r reg d (both reg s d fun x y => Num.intDiv f x y)
+  | .divA f reg s d => match r.numA reg s, r.numA reg d with
+    | some x, some y => match Num.intDiv f x y with
+      | some n => result r reg d n
+      | none => .panic
+    | _, _ => result r reg d none
   | .divF rd reg s d => floatOp reg .div rd s d
   | .rem reg1 i reg2 j => match r.numA reg1 i, r.numA reg2 j with
     | some x, some y => match Num.rem x y with
@@ -734,8 +808,8 @@ def eval (r : CoreRegs) : BitwiseOp → AluStep
     | some s, some x =>
       let r := r.withSt (x.v % 2 == 1)
       if sg then
-        let q : Int := if s ≥ 1024 then 0 else x.toInt >>> s
-        .ofOpt (r.setNum (.a reg) i (some ((Num.ofI1024 q).reshape reg.bytes true).1))
+        let q := if s ≥ 1024 then 0 else I1024.shr x.toI1024 s
+        .ofOpt (r.setNum (.a reg) i (some ((⟨q, 128, true⟩ : Num).reshape reg.bytes true).1))
       else .next (r.setA reg i (some (x.v >>> s)))
     | _, _ => .next (r.setA reg i none)
   | .shrR a2 sh reg i => match r.getR reg i with
