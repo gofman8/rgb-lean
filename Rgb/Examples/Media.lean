@@ -89,9 +89,12 @@ def udaErr (w : Wallet) (precision : Nat) (media : Option String) (atts : List S
 -- a file copied before a later failure stays
 #guard ((alice3.issueAssetUda 1 "NFT" "Unique" none 0 none ["/src/qrcode.png", "/src/none"]).exec
   src).2.get? (mediaOf alice3 qrPng "").filePath == some (.file qrPng)
--- a media file given from the media directory is not copied
-#guard ((alice3.issueAssetUda 1 "NFT" "Unique" none 0
-  (some (mediaOf alice3 qrPng "").filePath)).exec udaM.2).2 == udaM.2
+-- a media file given from the media directory is not copied: the issuance adds its contract only
+#guard let r := (alice3.issueAssetUda 1 "NFT" "Unique" none 0
+    (some (mediaOf alice3 qrPng "").filePath)).exec udaM.2
+  match r.1 with
+  | .ok (_, a) => r.2 != udaM.2 && r.2.remove (alice3.issueConsignmentPath a.assetId) == udaM.2
+  | .error _ => false
 
 /-! ### CFA -/
 

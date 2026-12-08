@@ -51,6 +51,19 @@ def cfaIssued : Wallet × AssetCFA :=
 #guard (cfaIssued.1.getAssetMetadata cfaIssued.2.assetId).map
     (fun m => (m.ticker, m.initialSupply, m.maxSupply, m.details))
   == .ok (none, 600, 600, some "Rare")
+-- an issuance on a file system writes its contract at its asset's path in the assets directory
+-- (`issue_contract`), the consignment path `list_transfers` gives the issuance
+/-- The file systems Alice's CFA and UDA issuances leave. -/
+def cfaFs : Backup.Fs :=
+  ((alice4.issueAssetCfa 1700000900 "Collectible" (some "Rare") 0 [300, 300]).exec {}).2
+def udaFs : Backup.Fs := ((alice4.issueAssetUda 1700000800 "NFT" "Unique" none 0).exec {}).2
+/-- The contract a file system holds at `w`'s issuance path of `assetId`, as its asset id. -/
+def issuedAt (fs : Backup.Fs) (w : Wallet) (assetId : String) : Option String :=
+  match fs.get? (w.issueConsignmentPath assetId) with
+  | some (.rgb f _) => (f.loadConsignment false).toOption.map (toString ·.contractId)
+  | _ => none
+#guard issuedAt cfaFs cfaIssued.1 cfaIssued.2.assetId == some cfaIssued.2.assetId &&
+  issuedAt udaFs udaIssued.1 udaId == some udaId
 
 /-! ## Metadata -/
 

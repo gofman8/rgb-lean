@@ -207,7 +207,8 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   issued, imported, received, inflated, linked and minted; a UDA token with embedded media,
   attachments and a proof of reserves, read from the stash only when its row flags them; media
   rows shared by digest; an import refused without the media its contract defines, leaving none
-  behind; a received contract in the stash from its acceptance.
+  behind; a received contract in the stash from its acceptance; the contract file of a CFA and a
+  UDA issuance at the path `list_transfers` gives.
 - `Media`: media types read from files (signatures, markers, text in UTF-8 within its line and
   byte limits); UDA and CFA issuance with media files and every file
   error in rgb-lib's order; a UDA with media sent through a proxy (the media posted, a proxy
@@ -676,9 +677,9 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   `colorPsbtAndConsumeStep` along with the PSBT, an argument of `colorPsbt` and
   `colorPsbtAndConsume`.
 - An issuance's genesis seal blindings, random in rgb-lib, come from the time, the seal's place
-  and the count of the wallet's assets; an issuance writes no contract file (rgb-lib's
-  `assets/<asset id>.rgb`, the path `list_transfers` gives), as the NIA, IFA and BFA issuers
-  have no file system.
+  and the count of the wallet's assets. A NIA, IFA or BFA issuance writes no contract file
+  (rgb-lib's `assets/<asset id>.rgb`, the path `list_transfers` gives), as its issuer has no file
+  system; a CFA and a UDA issuance, on a file system, write it.
 - Transfer files are outside the file system: an operation's directory is its `PendingOp`, but
   for the consignments it writes, which are in `World.files` with a receive's and the record of a
   mint the wallet checked (`rcv_mint.json`); `list_transfers`

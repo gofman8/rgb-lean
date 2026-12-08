@@ -63,9 +63,6 @@ def contractConsignment (w : Wallet) (assetId : String) : Result Consignment := 
   let some cid := w.contractIdOf? assetId | throw (.assetNotFound assetId)
   (w.stock.exportContract cid).mapError fun e => .internal (reprStr e)
 
-/-- Size of a contract file in the model: the container's head and the genesis' encoding. -/
-def contractFileSize (c : Consignment) : Nat := 7 + (encode c.genesis).length
-
 /-- `export_contract`: a known asset, a directory `destinationDir` (`invalidFilePath`); the
 contract goes to `<asset id without rgb:>.rgb` there, never over an existing file
 (`fileAlreadyExists` with its path). Returns the world with the file and the file's path. -/

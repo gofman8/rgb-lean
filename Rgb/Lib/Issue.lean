@@ -145,15 +145,29 @@ def rights (name : String) (s : BuilderSeal GenesisSeal) (msg : String) : Builde
   ⟨fun c => c.addRights name s, msg⟩
 end BuilderStep
 
-/-- The genesis rgb-ops' contract builder issues (`ContractBuilder::with`, `issue_contract`)
+/-- The contract rgb-ops' contract builder issues (`ContractBuilder::with`, `issue_contract`)
 after rgb-lib's calls in its order: global states and allocations by name; the builder sorts
 each owned type's assignments by seal and validates the genesis ("issuance should succeed"). -/
-def issueGenesis (w : Wallet) (schema : AssetSchema) (now : Nat) (steps : List BuilderStep) :
-    Result Genesis := do
+def issueContract (w : Wallet) (schema : AssetSchema) (now : Nat) (steps : List BuilderStep) :
+    Result Consignment := do
   let mut c := ContractBuilder.of {} schema.rules w.chainNet
   for st in steps do
     c ← expectBuilt (st.call c) st.msg
-  return (← expectBuilt (c.issueContractRaw now) "issuance should succeed").consignment.genesis
+  return (← expectBuilt (c.issueContractRaw now) "issuance should succeed").consignment
+
+/-- The genesis of `issueContract`. -/
+def issueGenesis (w : Wallet) (schema : AssetSchema) (now : Nat) (steps : List BuilderStep) :
+    Result Genesis :=
+  (w.issueContract schema now steps).map (·.genesis)
+
+/-- Size of a contract file in the model: the container's head and the genesis' encoding. -/
+def contractFileSize (c : Consignment) : Nat := 7 + (encode c.genesis).length
+
+/-- `issue_contract` on a file system: the contract written at its asset's path in the assets
+directory (`get_issue_consignment_path`). -/
+def writeIssuedContract (w : Wallet) (c : Consignment) : FsM Unit :=
+  modify fun fs => fs.write (w.issueConsignmentPath (toString c.genesis.contractId))
+    (.rgb (c.save false) (contractFileSize c))
 
 /-- Import the genesis, save the asset (`add_asset_to_db`) and record the issuance as a settled
 transfer. -/
@@ -218,7 +232,7 @@ def issueAssetCfa (w : Wallet) (now : Nat) (name : String) (details : Option Str
     w.checkSchemaSupport .cfa
     totalIssueAmount amounts
   let file ← filePath.mapM w.saveMediaFile
-  FsM.ofResult do
+  let (utxos, c) ← FsM.ofResult do
     let p ← checkPrecision precision
     checkName name
     addGlobal (.name ⟨name⟩) "invalid name"
@@ -226,7 +240,7 @@ def issueAssetCfa (w : Wallet) (now : Nat) (name : String) (details : Option Str
     let utxos ← w.pickIssueUtxos (amounts.map fun _ => false) now
     let terms : ContractTerms := ⟨⟨""⟩, file.map (·.1)⟩
     let sealAt := issueSeal w.db.assets.length now
-    let g ← w.issueGenesis .cfa now
+    let c ← w.issueContract .cfa now
       ([ .global "name" (.name ⟨name⟩) "invalid name"
        , .global "precision" (.precision p) "invalid precision"
        , .global "terms" (.contractTerms terms) "invalid terms"
@@ -235,6 +249,10 @@ def issueAssetCfa (w : Wallet) (now : Nat) (name : String) (details : Option Str
          BuilderStep.global "details" (.details ⟨d⟩) "invalid details").toList ++
        (utxos.zip amounts).zipIdx.map fun ((t, a), i) =>
          .fungible "assetOwner" (sealAt i t) a.toUInt64)
+    pure (utxos, c)
+  w.writeIssuedContract c
+  FsM.ofResult do
+    let g := c.genesis
     let (w, a) ← w.finalizeIssuance now g (utxos.zip (amounts.map (.fungible ·.toUInt64)))
       ⟨{ idx := 0, id := toString g.contractId, schema := .cfa, addedAt := now, name
          ticker := none, details, precision, initialSupply := total, timestamp := now },
@@ -261,17 +279,20 @@ def issueAssetUda (w : Wallet) (now : Nat) (ticker name : String) (details : Opt
   let media ← mediaFilePath.mapM w.saveMediaFile
   let attachments ← attachmentsFilePaths.zipIdx.mapM fun (f, i) => do
     return (i.toUInt8, (← w.saveMediaFile f).1)
-  FsM.ofResult do
+  let td : TokenData :=
+    { index := ⟨udaFixedIndex.toUInt32⟩, media := media.map (·.1), attachments }
+  let c ← FsM.ofResult do
     let spec : AssetSpec := ⟨⟨ticker⟩, ⟨name⟩, details.map Details.mk, p⟩
     addGlobal (.assetSpec spec) "invalid spec"
-    let td : TokenData :=
-      { index := ⟨udaFixedIndex.toUInt32⟩, media := media.map (·.1), attachments }
     let sealAt := issueSeal w.db.assets.length now
-    let g ← w.issueGenesis .uda now
+    w.issueContract .uda now
       [ .global "spec" (.assetSpec spec) "invalid spec"
       , .global "terms" (.contractTerms terms) "invalid terms"
       , .data "assetOwner" (sealAt 0 t) (.allocation td.index 1)
       , .global "tokens" (.tokenData td) "invalid tokens" ]
+  w.writeIssuedContract c
+  FsM.ofResult do
+    let g := c.genesis
     let tok := Token.ofTokenData w.mediaDir td
     let (w, a) ← w.finalizeIssuance now g [(t, .nonFungible)]
       ⟨{ idx := 0, id := toString g.contractId, schema := .uda, addedAt := now, name
