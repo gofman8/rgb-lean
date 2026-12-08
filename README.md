@@ -183,8 +183,9 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   one refused) and the DAG of their history; unsafe history of an outpoint; SPV proofs stored
   one by one; schemata; fascia bundles out of order; contract state.
 - `Builder`: the crate's tests (65 535 inputs, repeated seals); the NIA genesis and transfer of
-  `Validation` built by name; every refusal in the builders' order, the panics, the stock entry points,
-  the Display texts of builder errors and the internal error rgb-lib makes of them.
+  `Validation` built by name; every refusal in the builders' order, the panics, the stock
+  entry points, the Display texts of builder errors and the internal error rgb-lib makes of
+  them.
 - `ContractData`: a contract's data read from the stashes of a transfer (allocations with their
   witnesses, globals and allocations by name, type and filter) and its history from the
   receiver's and the issuer's point of view; each panic of the readers (a name or type the schema

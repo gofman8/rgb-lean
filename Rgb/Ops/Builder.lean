@@ -328,8 +328,8 @@ def addOwnedStateRaw (ty : AssignmentType) (s : BuilderSeal GraphSeal) (st : All
 
 /-- `complete_transition`: no schema check; without inputs the input set panics. -/
 def completeTransition : Built Transition := do
-  if t.inputs.isEmpty then
-    throw (.panic "collection size mismatch, use try_from instead: Undersize { len: 0, min_len: 1 }")
+  if t.inputs.isEmpty then throw (.panic
+    "collection size mismatch, use try_from instead: Undersize { len: 0, min_len: 1 }")
   return { contractId := t.contractId, nonce := t.nonce, transitionType := t.transitionType
            metadata := t.builder.metadata, globals := t.builder.globals
            inputs := ⟨t.inputs.keys⟩, assignments := t.builder.assignments }

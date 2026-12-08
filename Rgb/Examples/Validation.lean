@@ -331,8 +331,8 @@ def res1 : WitnessResolution :=
 #guard ((pv1.checkResolver (chain.resolver .bitcoinMainnet)).map fun _ => ())
   == .error (.resolverError .wrongChainNet)
 -- resolving every witness stops at a failure and keeps the answers recorded before it
-def pv2 : PendingValidation :=
-  { pv1 with witnesses := pv1.witnesses ++ [(⟨Digest.of "lost" []⟩, ⟨wb1.bundle.bundleId, none, none⟩)] }
+def pv2 : PendingValidation := { pv1 with
+  witnesses := pv1.witnesses ++ [(⟨Digest.of "lost" []⟩, ⟨wb1.bundle.bundleId, none, none⟩)] }
 #guard (pv2.resolveAll (mined.resolver .bitcoinRegtest)).2
   == .error (.invalidConsignment (.sealNoPubWitness wb1.bundle.bundleId ⟨Digest.of "lost" []⟩))
 #guard (pv2.resolveAll (mined.resolver .bitcoinRegtest)).1.unresolvedWitnesses.map (·.txid)
