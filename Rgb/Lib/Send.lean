@@ -440,7 +440,7 @@ as `internal` (`From<BuilderError>`), a panic as `internal` with its message. -/
 def built {α : Type} : Built α → Result α
   | .ok a => .ok a
   | .error (.stock e) => .error (stockError e)
-  | .error (.error e) => .error (.internal (reprStr e))
+  | .error (.error e) => .error (.internal e.message)
   | .error (.panic msg) => .error (.internal msg)
 
 /-- `add_or_side_output`: the main transition's builder `b` assigns `st` of type `ty` to `s` when

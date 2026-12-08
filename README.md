@@ -182,7 +182,8 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   one refused) and the DAG of their history; unsafe history of an outpoint; SPV proofs stored
   one by one; schemata; fascia bundles out of order; contract state.
 - `Builder`: the crate's tests (65 535 inputs, repeated seals); the NIA genesis and transfer of
-  `Validation` built by name; every refusal in the builders' order, the panics, the stock entry points.
+  `Validation` built by name; every refusal in the builders' order, the panics, the stock entry points,
+  the Display texts of builder errors and the internal error rgb-lib makes of them.
 - `ContractData`: a contract's data read from the stashes of a transfer (allocations with their
   witnesses, globals and allocations by name, type and filter) and its history from the
   receiver's and the issuer's point of view; each panic of the readers (a name or type the schema
@@ -494,7 +495,9 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   (P2PKH, P2SH) is its data in hex (the version byte, then the hash) with no checksum, so a text
   that is not hex stands for base58 that does not decode. Error texts are rust-bitcoin's.
 - Strict types are represented by the standard types themselves; a value
-  conforms to a semantic type when it is of that type and within its bounds.
+  conforms to a semantic type when it is of that type and within its bounds, where strict types
+  decode its bytes, so a value of another type with the same encoding (a block number as an
+  amount) passes the builders' check in rgb-ops.
 - Fees use a fixed size formula; dust limits are those of the output type, and an
   external script not named by its kind gets the P2WPKH limit. BDK's coin selection runs on these sizes: branch
   and bound by effective value (ties in BDK's listing order: keychain, index, outpoint), then

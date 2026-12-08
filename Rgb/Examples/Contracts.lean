@@ -269,4 +269,8 @@ def bobSettled130 : Wallet :=
 -- every consignment a wallet of this file sent validates as its receiver checks it
 #guard refusedSentIn scenario_worlds% == []
 
+-- a builder error is an internal error with its Display text
+#guard (Wallet.built (α := Unit) (.error (.error (.confinement 65536 65535)))) == .error
+  (.internal "operation results in collection size 65536 exceeding 65535, which is prohibited")
+
 end Rgb.Examples.ContractsScenario

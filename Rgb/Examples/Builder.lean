@@ -49,6 +49,13 @@ def repeated : Built Transition := do
 #guard (repeated.map fun t => (t.assignments.find? ⟨1⟩).map fun a => (a.seals, a.amounts))
   == .ok (some ([sealAt 0, sealAt 1, sealAt 1], [2, 1, 3]))
 #guard (repeated.map fun t => (t.assignments.find? ⟨2⟩).map (·.len)) == .ok (some 2)
+-- by seal alone: on one seal a larger amount added first stays first
+#guard ((do
+    let t ← dumb.addInput ⟨op1, ⟨1⟩, 0⟩ (.amount 6)
+    let t ← t.addFungibleStateRaw ⟨1⟩ (sealAt 1) 3
+    let t ← t.addFungibleStateRaw ⟨1⟩ (sealAt 1) 1
+    t.completeTransition : Built Transition).map fun t =>
+      (t.assignments.find? ⟨1⟩).map (·.amounts)) == .ok (some [3, 1])
 
 /-! ## Issuing the NIA contract of the validation scenarios -/
 
@@ -81,17 +88,20 @@ def issue (issued assigned : UInt64) : Built ValidConsignment := do
 #guard outcome (niaBuilder.addGlobalState "spec" (.amount 1)) == .error (.error (.reify .assetSpec))
 #guard outcome (niaBuilder.addGlobalState "spec" (.assetSpec { spec with name := ⟨"Te\tther"⟩ }))
   == .error (.error (.reify .assetSpec))
--- terms whose strict encoding passes 65 535 bytes are not serialized, before any lookup
+-- terms whose strict encoding passes 65 535 bytes are not serialized; a global by name is looked
+-- up first, `add_data` serializes first
 def bigTerms : StrictValue := .contractTerms ⟨⟨String.ofList (List.replicate Bound.u16 'a')⟩, none⟩
 #guard outcome (niaBuilder.addGlobalState "terms" bigTerms) == .error (.error .strictEncode)
 #guard outcome (niaBuilder.addData "nope" genesisSeal bigTerms) == .error (.error .strictEncode)
+#guard outcome (niaBuilder.addGlobalState "nope" bigTerms)
+  == .error (.panic "cannot find global with the given name")
 #guard outcome (niaBuilder.addMetadataRaw ⟨1⟩ bigTerms) == .error (.error .strictEncode)
 -- a metadata type set twice, or of another type
 def ifaInflate : TransitionBuilder := TransitionBuilder.ofType cid ifa tsInflation
 #guard outcome ((ifaInflate.addMetadata "allowedInflation" (.amount 5)).bind
   (·.addMetadata "allowedInflation" (.amount 6)))
   == .error (.error (.metadataInvalid (.alreadyExists msAllowedInflation)))
-#guard outcome (ifaInflate.addMetadata "allowedInflation" (.blockNumber ⟨5⟩))
+#guard outcome (ifaInflate.addMetadata "allowedInflation" (.precision .indivisible))
   == .error (.error (.reify .amount))
 /-- A schema with 256 metadata types and a builder holding 255 of them. -/
 def manyMeta : Schema :=
@@ -136,8 +146,14 @@ def rightsFull : TransitionBuilder :=
 #guard outcome (niaBuilder.addFungibleStateRaw ⟨1⟩ genesisSeal 1) == .error
   (.panic "schema should support the assignment type: must be checked by the constructor")
 -- a transition without inputs panics on completion
-#guard outcome dumb.completeTransition
-  == .error (.panic "collection size mismatch, use try_from instead")
+#guard outcome dumb.completeTransition == .error
+  (.panic "collection size mismatch, use try_from instead: Undersize { len: 0, min_len: 1 }")
+-- the Display texts of builder errors
+#guard [BuilderError.confinement 65536 65535, .invalidStateType ⟨4000⟩,
+    .metadataInvalid (.alreadyExists ⟨3⟩), .strictEncode].map (·.message)
+  == ["operation results in collection size 65536 exceeding 65535, which is prohibited",
+    "state `4000` provided to the builder has invalid type.",
+    "value of metadata type #0x0003 is already set.", "invalid input parameter"]
 -- `add_data` runs no strict-types check: a UDA allocation of another type passes
 #guard outcome ((TransitionBuilder.ofType cid uda tsTransfer).addData "assetOwner" (sealAt 0)
   (.amount 5)) == .ok ()

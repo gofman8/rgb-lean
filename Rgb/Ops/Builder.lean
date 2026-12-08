@@ -8,10 +8,11 @@ the schema; a global or metadata value must pass the strict-types check of the s
 the schema declares for it, and owned state must be of the kind the schema gives its type.
 Completion sorts the assignments of each type by seal, keeping repeated seals in the order
 they were added. A contract builder validates the genesis it issues; a transition builder
-starts from the largest nonce and checks nothing against the schema.
+starts from the largest nonce, and its completion checks nothing against the schema.
 
-A name or a type number the schema lacks makes the builder panic, and so does completing a
-transition without inputs: the model returns these as `BuilderFailure.panic` with the message.
+A name, or a type number of metadata or state, the schema lacks makes the builder panic, and so
+does completing a transition without inputs: the model returns these as `BuilderFailure.panic`
+with the message.
 -/
 
 namespace Rgb
@@ -40,6 +41,26 @@ inductive BuilderError where
   | inconsistency (i : Inconsistency)
   | contractInconsistency (e : ValidationError)
   deriving DecidableEq, Repr
+
+/-- The Display text of a metadata error. -/
+def MetadataError.message : MetadataError → String
+  | .alreadyExists t => s!"value of metadata type #{t} is already set."
+  | .tooManyValues => "too many metadata values."
+
+/-- The Display text of a builder error. A value the strict-types check refuses and a genesis
+that does not validate have the model's texts, where rgb-ops shows the decoder's or the
+validator's error. -/
+def BuilderError.message : BuilderError → String
+  | .metadataInvalid e => e.message
+  | .invalidStateField n => s!"unknown owned state name `{n}`."
+  | .invalidStateType t => s!"state `{t}` provided to the builder has invalid type."
+  | .invalidLayer1 l => s!"{l} is not supported by the contract genesis."
+  | .strictEncode => "invalid input parameter"
+  | .reify sem => s!"the value is not of the semantic type {reprStr sem}"
+  | .confinement len max =>
+    s!"operation results in collection size {len} exceeding {max}, which is prohibited"
+  | .inconsistency _ => ""
+  | .contractInconsistency e => reprStr e
 
 /-- How a builder call ends without a result: a stash error of the stock entry points, a
 builder error, or a panic with its message. -/
@@ -292,8 +313,6 @@ def addInput (o : Opout) (st : AllocatedState) : Built TransitionBuilder := do
 def addMetadata (name : String) (v : StrictValue) := t.lift (·.addMetadata name v)
 def addMetadataRaw (ty : MetaType) (v : StrictValue) := t.lift (·.addMetadataRaw ty v)
 def addGlobalState (name : String) (v : StrictValue) := t.lift (·.addGlobalState name v)
-def addGlobalStateRaw (ty : GlobalStateType) (v : StrictValue) :=
-  t.lift (·.addGlobalStateRaw ty v)
 def addRights (name : String) (s : BuilderSeal GraphSeal) := t.lift (·.addRights name s)
 def addRightsRaw (ty : AssignmentType) (s : BuilderSeal GraphSeal) := t.lift (·.addRightsRaw ty s)
 def addFungibleState (name : String) (s : BuilderSeal GraphSeal) (v : UInt64) :=
@@ -309,7 +328,8 @@ def addOwnedStateRaw (ty : AssignmentType) (s : BuilderSeal GraphSeal) (st : All
 
 /-- `complete_transition`: no schema check; without inputs the input set panics. -/
 def completeTransition : Built Transition := do
-  if t.inputs.isEmpty then throw (.panic "collection size mismatch, use try_from instead")
+  if t.inputs.isEmpty then
+    throw (.panic "collection size mismatch, use try_from instead: Undersize { len: 0, min_len: 1 }")
   return { contractId := t.contractId, nonce := t.nonce, transitionType := t.transitionType
            metadata := t.builder.metadata, globals := t.builder.globals
            inputs := ⟨t.inputs.keys⟩, assignments := t.builder.assignments }

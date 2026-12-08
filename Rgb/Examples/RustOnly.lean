@@ -120,8 +120,8 @@ def aliceHuge : Wallet :=
 -- the UDA's state is not on the inputs: its unwrap panics, before the amounts are compared
 #guard colorErr (info none [(0, 1)] udaCid) (w := aliceU) == some (.internal unwrapNone)
 -- nothing to spend and nothing to assign: the transition without inputs panics
-#guard colorErr (info none [] udaCid) (w := aliceU) ==
-  some (.internal "collection size mismatch, use try_from instead")
+#guard colorErr (info none [] udaCid) (w := aliceU) == some
+  (.internal "collection size mismatch, use try_from instead: Undersize { len: 0, min_len: 1 }")
 -- no contract: no commitment
 #guard colorErr { assetInfoMap := {} } matches some (.internal _)
 -- the transaction must extract: outputs above the inputs
