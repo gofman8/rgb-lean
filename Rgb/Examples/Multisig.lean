@@ -871,7 +871,8 @@ def gF1 : Group := step gS3 0 fun o => failTransfers o (some 2)
 /-- An ACK of `p` signed by a key outside the group. -/
 def outsider (p : Psbt) : Psbt :=
   { p with inputs := p.inputs.map fun i =>
-      { i with tapScriptSigs := [⟨taprootScript kD.masterFingerprint "vanilla" 0, p.txid⟩] } }
+      { i with tapScriptSigs := [{ script := taprootScript kD.masterFingerprint "vanilla" 0
+                                   msg := default, ty := 0 }] } }
 def psbtO : Psbt := ((out gN 0 sendBtcA).map (·.psbt)).toOption.getD default
 def gO1 : Group := step (step (step gN 0 sendBtcA) 1 syncWithHub) 1 (ackBy kB 6 psbtO)
 def gO2 : Group := step gO1 0 fun o => respondToOperation o 6 (.ack (.ok (outsider psbtO)))

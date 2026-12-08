@@ -133,7 +133,8 @@ def aliceHuge : Wallet :=
 -- a finalized PSBT without `OP_RETURN` cannot be made again from its transaction
 def finalized : Psbt :=
   { psbt0 with inputs := psbt0.inputs.map fun i =>
-      { i with finalWitness := some ⟨(alice5.coloredScript 0), psbt0.tx.txid⟩ } }
+      { i with
+        finalWitness := some { script := alice5.coloredScript 0, msg := default, ty := 0 } } }
 #guard colorErr info finalized == some (.internal unsignedTxHasWitnesses)
 -- an `OP_RETURN` already there stays, with the input data, and the vouts still shift when an
 -- output is taproot: vout 0 lands on the `OP_RETURN`

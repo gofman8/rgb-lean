@@ -3,18 +3,18 @@ import Rgb.Bitcoin.Chain
 /-!
 # PSBTs
 
-A BIP-174 PSBT as the wallet builds, signs and reads it: its unsigned transaction and one map
-per input, holding the output the input spends (`witness_utxo`) and its transaction
-(`non_witness_utxo`), the key origin, the signatures given for it and, once finalized, its
-final witness. Extraction puts the final witnesses into the transaction, refusing an absurd fee
-rate (`extract_tx`). Output maps are not kept: no rule reads them.
+A BIP-174 PSBT as the wallet builds, signs and reads it: its unsigned transaction, one map per
+input, holding the output the input spends (`witness_utxo`) and its transaction
+(`non_witness_utxo`), the sighash type, the keys with their origins, the signatures given for it
+and, once finalized, its final witness; and one map per output with the keys of its script.
+Extraction puts the final witnesses into the transaction, refusing an absurd fee rate
+(`extract_tx`).
 -/
 
 namespace Rgb
 
-/-- BIP-32 origin of a wallet key (`bip32_derivation`, or `tap_key_origins` with
-`tap_internal_key`): the master fingerprint, the path's purpose, the keychain the wallet's
-scripts are named by, and the index. -/
+/-- BIP-32 origin of a wallet key (`KeySource`): the master fingerprint, the path's purpose, the
+keychain the wallet's scripts are named by, and the index. -/
 structure KeyOrigin where
   fingerprint : String
   purpose : Nat
@@ -22,53 +22,92 @@ structure KeyOrigin where
   index : Nat
   deriving DecidableEq, Repr, Inhabited
 
+/-- The key fields of a PSBT input or output map (BIP 174, BIP 371), each key named by the
+single-key script it controls. -/
+structure PsbtKeys where
+  /-- ECDSA keys and their origins (`bip32_derivation`). -/
+  bip32Derivation : OrdMap Script KeyOrigin := {}
+  /-- `tap_internal_key`. -/
+  tapInternalKey : Option Script := none
+  /-- Taproot keys, each with the hashes of the leaves it signs in (none for a key-path key) and
+  its origin (`tap_key_origins`). -/
+  tapKeyOrigins : OrdMap Script (List Digest × KeyOrigin) := {}
+  deriving DecidableEq, Repr, Inhabited
+
+/-- `Output::combine` of the key fields: the entries of both, `b`'s on a common key; the internal
+key `a` lacks taken from `b`. -/
+def PsbtKeys.combine (a b : PsbtKeys) : PsbtKeys :=
+  { bip32Derivation := b.bip32Derivation.toList.foldl (fun m (k, v) => m.insert k v)
+      a.bip32Derivation
+    tapInternalKey := a.tapInternalKey <|> b.tapInternalKey
+    tapKeyOrigins := b.tapKeyOrigins.toList.foldl (fun m (k, v) => m.insert k v) a.tapKeyOrigins }
+
+/-- Output maps without the empty ones at the end, which a PSBT's list leaves out. -/
+def PsbtKeys.trim (l : List PsbtKeys) : List PsbtKeys := (l.reverse.dropWhile (· == {})).reverse
+
+/-- The key fields `update_with_descriptor_unchecked` writes over `a`: `b`'s entries, its internal
+key if it has one. -/
+def PsbtKeys.update (a b : PsbtKeys) : PsbtKeys :=
+  { a.combine b with tapInternalKey := b.tapInternalKey <|> a.tapInternalKey }
+
 /-- An input map of a PSBT. -/
-structure PsbtInput where
+structure PsbtInput extends PsbtKeys where
   /-- The output the input spends (`witness_utxo`). -/
   witnessUtxo : Option TxOut := none
   /-- The transaction the input spends (`non_witness_utxo`). -/
   nonWitnessUtxo : Option Tx := none
   /-- `PSBT_IN_SIGHASH_TYPE`. -/
   sighashType : Option Nat := none
-  origin : Option KeyOrigin := none
-  /-- ECDSA signatures (`partial_sigs`). -/
+  /-- ECDSA signatures (`partial_sigs`), one per key. -/
   partialSigs : List TxSig := []
   /-- Taproot key-path signature (`tap_key_sig`). -/
   tapKeySig : Option TxSig := none
-  /-- Taproot script-path signatures (`tap_script_sigs`). -/
+  /-- Taproot script-path signatures (`tap_script_sigs`), one per key and leaf. -/
   tapScriptSigs : List TxSig := []
-  /-- The origins of the keys of a script-path leaf (`tap_key_origins` with leaf hashes): a
-  multisig input's cosigner keys. -/
-  leafOrigins : List KeyOrigin := []
   /-- `final_script_witness`. -/
   finalWitness : Option TxSig := none
   deriving DecidableEq, Repr, Inhabited
 
-/-- A PSBT: its unsigned transaction and one map per input. -/
+/-- The origins of the input's script-path keys: a multisig input's cosigner keys. -/
+def PsbtInput.leafOrigins (i : PsbtInput) : List KeyOrigin :=
+  i.tapKeyOrigins.values.filterMap fun (leaves, o) => if leaves.isEmpty then none else some o
+
+/-- `sigs` with `s` in, in place of the signature of its key and leaf (a map's `insert`). -/
+def TxSig.insertInto (s : TxSig) (sigs : List TxSig) : List TxSig :=
+  sigs.filter (fun x => (x.script, x.leaf) != (s.script, s.leaf)) ++ [s]
+
+/-- A PSBT: its unsigned transaction, one map per input and the key fields of each output's map
+(an output past the list holds none). -/
 structure Psbt where
   tx : Tx
   inputs : List PsbtInput
+  outputs : List PsbtKeys := []
   deriving DecidableEq, Repr, Inhabited
 
 /-- `Input::combine`: the fields `a` lacks taken from `b` (a witness UTXO taken this way drops the
-non-witness one), the signatures and key origins of both. -/
+non-witness one), `a`'s sighash type, the signatures and key entries of both (`b`'s on a common
+key). -/
 def PsbtInput.combine (a b : PsbtInput) : PsbtInput :=
   let nonWitness := a.nonWitnessUtxo <|> b.nonWitnessUtxo
   let (witnessUtxo, nonWitnessUtxo) := match a.witnessUtxo, b.witnessUtxo with
     | none, some u => (some u, none)
     | u, _ => (u, nonWitness)
-  { witnessUtxo, nonWitnessUtxo, sighashType := a.sighashType <|> b.sighashType
-    origin := a.origin <|> b.origin, partialSigs := (a.partialSigs ++ b.partialSigs).eraseDups
+  { toPsbtKeys := a.toPsbtKeys.combine b.toPsbtKeys, witnessUtxo, nonWitnessUtxo
+    sighashType := a.sighashType
+    partialSigs := b.partialSigs.foldl (fun l s => s.insertInto l) a.partialSigs
     tapKeySig := a.tapKeySig <|> b.tapKeySig
-    tapScriptSigs := (a.tapScriptSigs ++ b.tapScriptSigs).eraseDups
-    leafOrigins := (a.leafOrigins ++ b.leafOrigins).eraseDups
+    tapScriptSigs := b.tapScriptSigs.foldl (fun l s => s.insertInto l) a.tapScriptSigs
     finalWitness := a.finalWitness <|> b.finalWitness }
 
-/-- `Psbt::combine`: PSBTs of the same unsigned transaction, each input combined; another
-transaction is refused (`UnexpectedUnsignedTx`). -/
+/-- `Psbt::combine`: PSBTs of the same unsigned transaction, each input and output combined;
+another transaction is refused (`UnexpectedUnsignedTx`). -/
 def Psbt.combine? (a b : Psbt) : Option Psbt :=
   if a.tx != b.tx then none
-  else some { a with inputs := (a.inputs.zip b.inputs).map fun (x, y) => x.combine y }
+  else
+    let outputs := (List.range (max a.outputs.length b.outputs.length)).map fun j =>
+      (a.outputs.getD j {}).combine (b.outputs.getD j {})
+    some { a with inputs := (a.inputs.zip b.inputs).map fun (x, y) => x.combine y
+                  outputs := PsbtKeys.trim outputs }
 
 /-- The id of the PSBT's unsigned transaction. -/
 def Psbt.txid (p : Psbt) : Txid := p.tx.txid
@@ -78,9 +117,11 @@ on chain `c`. -/
 def Psbt.ofTx (c : Chain) (tx : Tx) : Psbt :=
   { tx, inputs := tx.inputs.map fun i => { witnessUtxo := c.output? i.prevout } }
 
-/-- What a PSBT parses into: an unsigned transaction without witnesses, one map per input. -/
+/-- What a PSBT parses into: an unsigned transaction without witnesses, one map per input, no
+output map past the outputs. -/
 def Psbt.wellFormed (p : Psbt) : Bool :=
-  p.tx.witness.isEmpty && p.inputs.length == p.tx.inputs.length
+  p.tx.witness.isEmpty && p.inputs.length == p.tx.inputs.length &&
+    p.outputs.length ≤ p.tx.outputs.length
 
 /-- The output `o` of the input's previous transaction, which must have `o`'s txid
 (`validated_non_witness_prevout`). -/

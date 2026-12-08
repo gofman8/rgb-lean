@@ -584,7 +584,7 @@ def inspectNiaFascia (entropy : Option UInt64) (maxBundles : Nat := 4)
 #guard inspectFascia (.ok (psbtOf psbtTx)) "inexistent" .missing none 4096 4 .regtest
   == .error (.invalidFilePath "inexistent")
 -- a PSBT whose transaction carries witnesses is not one, and is refused before the file is read
-#guard inspectFascia (.ok (psbtOf { psbtTx with witness := [some ⟨.p2wpkh "issuer", psbtTx.txid⟩] }))
+#guard inspectFascia (.ok (psbtOf { psbtTx with witness := [some default] }))
     "inexistent" .missing none 4096 4 .regtest == .error (.invalidPsbt psbtDataError)
 -- a fascia whose MPC block does not carry its entropy is inspected only with the entropy given;
 -- a wrong one is caught by the commitment it gives

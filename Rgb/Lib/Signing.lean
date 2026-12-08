@@ -4,19 +4,39 @@ import Rgb.Lib.Wallet
 # Signing PSBTs
 
 `sign_psbt` and `finalize_psbt` as BDK runs them for a wallet's descriptors. A begin's PSBT
-carries each input's UTXOs and key origin; the wallet's signers (none for a watch-only wallet)
-sign the inputs whose origin is theirs, colored keychain first; the finalizer gives each input it
-can satisfy its final witness. A signature is symbolic: the script of the signing key and the
-txid.
+carries each input's UTXOs and the keys of its script with their origins, and the keys of each
+output's script the wallet indexes; signing writes them again (`update_psbt_with_descriptor`).
+The wallet's signers (none for a watch-only wallet) sign the inputs naming a key of theirs,
+colored keychain first, once the key they derive there is the one named: the key-path or ECDSA
+signature and one per leaf of a script path, each over the input's BIP 341 or BIP 143 message
+under its sighash type. The finalizer gives each input it can satisfy its final witness and, once
+every input is final, clears the outputs' key origins.
 -/
 
 namespace Rgb.Lib
+
+/-- BDK `TapLeavesOptions`: the script-path leaves a signer signs (`All`, `Include`, `Exclude`,
+`None`). -/
+inductive TapLeavesOptions where
+  | all
+  | including (leaves : List Digest)
+  | excluding (leaves : List Digest)
+  | none
+  deriving DecidableEq, Repr, Inhabited
+
+/-- Whether a signer signs in the leaf of hash `l`. -/
+def TapLeavesOptions.signs : TapLeavesOptions → Digest → Bool
+  | .all, _ => true
+  | .including ls, l => ls.contains l
+  | .excluding ls, l => !ls.contains l
+  | .none, _ => false
 
 /-- BDK `SignOptions`, as far as a wallet's descriptors read them. -/
 structure SignOptions where
   trustWitnessUtxo : Bool := false
   allowAllSighashes : Bool := false
   tryFinalize : Bool := true
+  tapLeavesOptions : TapLeavesOptions := .all
   signWithTapInternalKey : Bool := true
   deriving DecidableEq, Repr, Inhabited
 
@@ -26,11 +46,9 @@ def extractSigned (p : Psbt) : Result Tx :=
     | .utxoOutOfBounds => .internal ExtractTxError.utxoOutOfBounds.message
     | e => .internal s!"Error from bdk extracting TX: {e.message}"
 
-/-- A taproot sighash type (`taproot_hash_ty`). -/
-def tapSighashType (n : Nat) : Bool := [0, 1, 2, 3, 0x81, 0x82, 0x83].contains n
-
-/-- A standard ECDSA sighash type (`ecdsa_hash_ty`). -/
-def ecdsaSighashType (n : Nat) : Bool := [1, 2, 3, 0x81, 0x82, 0x83].contains n
+/-- BDK's `SignerError::InvalidKey` text. -/
+def invalidKeyText : String :=
+  "The private key in use has the right fingerprint but derives differently than expected"
 
 namespace Wallet
 
@@ -43,11 +61,6 @@ def keychainName (w : Wallet) : KeychainKind → String
 def keyOrigin (w : Wallet) (kc : KeychainKind) (i : Nat) : KeyOrigin :=
   ⟨w.fingerprint, w.keys.witnessVersion.purpose, w.keychainName kc, i⟩
 
-/-- The origin of a script BDK indexes (`index_of_spk`); a multisig script has none, its keys
-are the cosigners'. -/
-def originOf? (w : Wallet) (s : Script) : Option KeyOrigin :=
-  if w.isMultisig then none else (w.ownerOf s).map fun (kc, i) => w.keyOrigin kc i
-
 /-- The origin of cosigner `c`'s key at index `i` of keychain `kc` of a multisig descriptor: its
 fingerprint, the multisig purpose and the keychain its singlesig wallet names. -/
 def cosignerOrigin (c : Cosigner) (kc : KeychainKind) (i : Nat) : KeyOrigin :=
@@ -56,31 +69,56 @@ def cosignerOrigin (c : Cosigner) (kc : KeychainKind) (i : Nat) : KeyOrigin :=
     | .internal => vanillaKeychainName (c.vanillaKeychain.getD keychainBtc)
   ⟨c.masterFingerprint, purposeMultisig, keychain, i⟩
 
-/-- The origins of the leaf keys of a multisig script BDK indexes: every cosigner's. -/
-def leafOriginsOf (w : Wallet) (s : Script) : List KeyOrigin :=
-  match w.keys.multisig?, w.ownerOf s with
-  | some k, some (kc, i) => k.cosigners.map (cosignerOrigin · kc i)
-  | _, _ => []
+/-- The hash of the `multi_a` leaf of a multisig wallet's script `s` (symbolic: named by `s`). -/
+def multisigLeaf (s : Script) : Digest := Digest.of Tag.tapLeaf [encode s]
 
-/-- The script of the key of keychain `kc` at origin `o`: fingerprint, purpose and keychain
-match. -/
+/-- The key fields BDK writes for a script it indexes (`update_with_descriptor_unchecked` of the
+descriptor at its index): a segwit v0 key and its origin; a taproot key as the internal key, with
+its origin; a multisig script's cosigner keys, each with the script's leaf and its origin. -/
+def keysOf (w : Wallet) (s : Script) : PsbtKeys :=
+  match w.ownerOf s, w.keys with
+  | none, _ => {}
+  | some (kc, i), .multisig msk _ =>
+    { tapKeyOrigins := OrdMap.ofList (msk.cosigners.map fun c =>
+        let o := cosignerOrigin c kc i
+        (taprootScript o.fingerprint o.keychain o.index, ([multisigLeaf s], o))) }
+  | some (kc, i), .singlesig _ =>
+    match w.keys.witnessVersion with
+    | .taproot =>
+      { tapInternalKey := some s, tapKeyOrigins := OrdMap.ofList [(s, ([], w.keyOrigin kc i))] }
+    | .segwitV0 => { bip32Derivation := OrdMap.ofList [(s, w.keyOrigin kc i)] }
+
+/-- The key of keychain `kc` at origin `o` (`DescriptorXKey::matches`, then the derivation):
+fingerprint, purpose and keychain match; the key is named by its script. -/
 def originScript? (w : Wallet) (kc : KeychainKind) (o : KeyOrigin) : Option Script :=
   if o.fingerprint == w.fingerprint && o.purpose == w.keys.witnessVersion.purpose &&
     o.keychain == w.keychainName kc then some (w.script o.keychain o.index) else none
 
-/-- The PSBT of a begin: BDK gives each input the output it spends and its key origin
+/-- The PSBT of a begin: BDK gives each input the output it spends and the keys of its script
 (`get_psbt_input`), rgb-lib the transaction it spends (`add_non_witness_utxos`), both from the
-transactions BDK holds. -/
+transactions BDK holds; each output gets the keys of its script (`update_psbt_with_descriptor`). -/
 def psbtOf (w : Wallet) (tx : Tx) : Psbt :=
   { tx, inputs := tx.inputs.map fun i =>
       let prev := (w.bdk.tx? i.prevout.txid).map (·.tx)
       let out := prev.bind (·.outputAt? i.prevout.vout)
-      { witnessUtxo := out, nonWitnessUtxo := prev, origin := out.bind (w.originOf? ·.script)
-        leafOrigins := (out.map (w.leafOriginsOf ·.script)).getD [] } }
+      { toPsbtKeys := (out.map (w.keysOf ·.script)).getD {}, witnessUtxo := out
+        nonWitnessUtxo := prev }
+    outputs := PsbtKeys.trim (tx.outputs.map (w.keysOf ·.script)) }
+
+/-- `update_psbt_with_descriptor`: the keys of the script of each input's UTXO (`get_utxo_for`)
+and of each output BDK indexes, written over the PSBT's. -/
+def updateKeys (w : Wallet) (p : Psbt) : Psbt :=
+  { p with
+    inputs := p.inputs.zipIdx.map fun (i, k) => match p.utxoFor? k with
+      | some u => { i with toPsbtKeys := i.toPsbtKeys.update (w.keysOf u.script) }
+      | none => i
+    outputs := PsbtKeys.trim (p.tx.outputs.zipIdx.map fun (o, j) =>
+      (p.outputs.getD j {}).update (w.keysOf o.script)) }
 
 /-- A multisig wallet's `multi_a` satisfied on input `k`: the input spends a script of the wallet
 (or its leaf origins name a cosigner key of it), signed by as many distinct cosigner keys of that
-index as the keychain's threshold; the witness then names the spent script. -/
+index as the keychain's threshold; the witness then names the spent script and carries the
+signatures' message, type and leaf when they agree, else a message no sighash has. -/
 def multisigWitness (w : Wallet) (mk : MultisigKeys) (p : Psbt) (k : Nat) : Option TxSig := do
   let i ← p.inputs[k]?
   let byOrigin := i.leafOrigins.findSome? fun o =>
@@ -90,16 +128,31 @@ def multisigWitness (w : Wallet) (mk : MultisigKeys) (p : Psbt) (k : Nat) : Opti
   let keys := mk.cosigners.map fun c =>
     let o := cosignerOrigin c kc j
     taprootScript o.fingerprint o.keychain o.index
-  let signers := ((i.tapScriptSigs.filter fun x => keys.contains x.script).map (·.script)).eraseDups
+  let sigs := i.tapScriptSigs.filter fun x => keys.contains x.script
+  let signers := (sigs.map (·.script)).eraseDups
   let threshold := if kc == .external then mk.thresholdColored else mk.thresholdVanilla
   if signers.length < threshold then none
-  return ⟨w.spk kc j, p.tx.txid⟩
+  let (msg, ty, leaf) := match (sigs.map fun x => (x.msg, x.ty, x.leaf)).eraseDups with
+    | [m] => m
+    | _ => (Digest.of "multi_a" (sigs.map encode), 0, none)
+  return { script := w.spk kc j, msg, ty, leaf }
+
+/-- The script of keychain `kc` at the index the input's keys name (`derive_from_psbt_input`): of
+its ECDSA keys, else of its taproot ones, the last with the wallet's fingerprint, whose purpose
+and keychain are `kc`'s and whose key is the one derived there. -/
+def keysScript? (w : Wallet) (kc : KeychainKind) (i : PsbtInput) : Option Script :=
+  let pick (l : List (Script × KeyOrigin)) : Option Script := do
+    let (key, o) ← (l.filter (·.2.fingerprint == w.fingerprint)).getLast?
+    let s ← w.originScript? kc o
+    if s == key then some s else none
+  pick i.bip32Derivation.toList <|> pick (i.tapKeyOrigins.toList.map fun (key, _, o) => (key, o))
 
 /-- `finalize_psbt` on every input: a final one stays; another is satisfied by the descriptor
-of its UTXO's script BDK indexes, else of its key origin on a keychain of the wallet: `tr(K)` by
-the key-path signature whoever made it, `wpkh(K)` by the signature of `K`, a multisig wallet's
-`multi_a` by its threshold of cosigner signatures (`multisigWitness`). A satisfied input
-keeps its UTXOs and gets its final witness. Gives whether every input is final. -/
+of its UTXO's script BDK indexes, else of the keys it names on a keychain of the wallet: `tr(K)`
+by the key-path signature whoever made it, `wpkh(K)` by the signature of `K`, a multisig wallet's
+`multi_a` by its threshold of cosigner signatures (`multisigWitness`). A satisfied input keeps
+its UTXOs and gets its final witness. Once every input is final, the outputs lose their key
+origins (`bip32_derivation`, `tap_key_origins`). Gives whether every input is final. -/
 def finalizeInputs (w : Wallet) (p : Psbt) : Psbt × Bool := Id.run do
   let mut inputs : List PsbtInput := []
   let mut all := true
@@ -108,7 +161,7 @@ def finalizeInputs (w : Wallet) (p : Psbt) : Psbt × Bool := Id.run do
       inputs := inputs ++ [i]
       continue
     let desc := ((p.utxoFor? k).bind fun u => (w.ownerOf u.script).map fun (kc, j) => w.spk kc j)
-      <|> i.origin.bind fun o => [KeychainKind.external, .internal].findSome? (w.originScript? · o)
+      <|> [KeychainKind.external, .internal].findSome? (w.keysScript? · i)
     let sig := match w.keys with
       | .multisig msk _ => w.multisigWitness msk p k
       | .singlesig _ => desc.bind fun s => match w.keys.witnessVersion with
@@ -121,24 +174,28 @@ def finalizeInputs (w : Wallet) (p : Psbt) : Psbt × Bool := Id.run do
     | none =>
       inputs := inputs ++ [i]
       all := false
-  return ({ p with inputs }, all)
+  let outputs := if !all then p.outputs else
+    PsbtKeys.trim (p.outputs.map ({ · with bip32Derivation := {}, tapKeyOrigins := {} }))
+  return ({ p with inputs, outputs }, all)
 
 /-- The signer of keychain `kc` on input `k` (`sign_input`), BDK's checks in order: an input
-final already or of another key is skipped; a non-witness UTXO must validate and agree with the
-witness UTXO; without one, every input must spend a taproot output unless the witness UTXO is
-trusted; the sighash type; then the key-path signature and the script-path signatures of its
-leaf keys (taproot) or the ECDSA one (segwit v0).
+final already is skipped; the first key, ECDSA ones then taproot ones, whose origin is the
+signer's is the one it signs with (none: skipped), and the key it derives there must be that key;
+a non-witness UTXO must validate and agree with the witness UTXO; without one, every input must
+spend a taproot output unless the witness UTXO is trusted; the sighash type; then (taproot) the
+key-path signature when the key is the internal one, and a signature per leaf of the key the
+options let it sign and it has not signed, each over BIP 341's message under the input's sighash
+type (DEFAULT when none), or (segwit v0) the ECDSA signature over BIP 143's (ALL when none).
 The error is BDK's `SignerError` text. -/
 def signInput (w : Wallet) (kc : KeychainKind) (opts : SignOptions) (p : Psbt) (k : Nat) :
     Except String Psbt := do
   let some i := p.inputs[k]? | return p
   let some txin := p.tx.inputs[k]? | return p
   if i.finalWitness.isSome then return p
-  let keyPath := i.origin.bind (w.originScript? kc)
-  -- the leaf keys of a script path that are this signer's (a cosigner's key of a multisig input)
-  let leaves := i.leafOrigins.filterMap (w.originScript? kc)
-  if keyPath.isNone && leaves.isEmpty then return p
-  let s := keyPath.getD (leaves.headD default)
+  let named := i.bip32Derivation.toList ++ i.tapKeyOrigins.toList.map fun (key, _, o) => (key, o)
+  let some (key, derived) := named.findSome? fun (key, o) => (w.originScript? kc o).map (key, ·)
+    | return p
+  if key != derived then throw invalidKeyText
   if i.nonWitnessUtxo.isSome then
     let some prev := i.validatedPrevout? txin.prevout | throw "Invalid non-witness UTXO"
     if i.witnessUtxo.any (· != prev) then throw "Invalid non-witness UTXO"
@@ -146,46 +203,53 @@ def signInput (w : Wallet) (kc : KeychainKind) (opts : SignOptions) (p : Psbt) (
     if !((p.inputs.zip p.tx.inputs).all fun (j, t) =>
         ((j.validatedPrevout? t.prevout) <|> j.witnessUtxo).any (·.script.isTaproot)) then
       throw "Missing non-witness UTXO"
-  let sig : TxSig := ⟨s, p.tx.txid⟩
   let nonStandard := "The psbt contains a non standard sighash"
   match w.keys.witnessVersion with
   | .taproot =>
     if !opts.allowAllSighashes && !(i.sighashType.all ([0, 1].contains ·)) then throw nonStandard
-    let signKey := keyPath.isSome && i.tapKeySig.isNone && opts.signWithTapInternalKey
-    let newLeaves := leaves.filter fun l => !(i.tapScriptSigs.any (·.script == l))
-    if !signKey && newLeaves.isEmpty then return p
-    -- `compute_tap_sighash`: every input's UTXO, this one's only for ANYONECANPAY
+    let signKey := i.tapInternalKey == some key && i.tapKeySig.isNone && opts.signWithTapInternalKey
+    let leaves := (((i.tapKeyOrigins.find? key).map (·.1)).getD []).filter fun l =>
+      opts.tapLeavesOptions.signs l && !(i.tapScriptSigs.any fun s =>
+        s.script == key && s.leaf == some l)
+    if !signKey && leaves.isEmpty then return p
+    -- `compute_tap_sighash`: every input's UTXO, this one's only under ANYONECANPAY
     let ty := i.sighashType.getD 0
     if !tapSighashType ty then throw "Invalid SIGHASH for the signing context in use"
-    let missing := if ty &&& 0x80 != 0 then (p.utxoFor? k).isNone
-      else (List.range p.inputs.length).any fun j => (p.utxoFor? j).isNone
+    let utxos := (List.range p.inputs.length).map p.utxoFor?
+    let missing := if ty &&& 0x80 != 0 then (utxos[k]?).join.isNone else utxos.any (·.isNone)
     if missing then throw "Missing witness UTXO"
-    let i := if signKey then { i with tapKeySig := some sig } else i
-    let i := { i with tapScriptSigs := i.tapScriptSigs ++ newLeaves.map (⟨·, p.tx.txid⟩) }
+    let sig (leaf : Option Digest) : Except String TxSig :=
+      match p.tx.sighashTaproot k utxos ty leaf with
+      | some msg => pure { script := key, msg, ty, leaf }
+      | none => throw "Error while computing the hash to sign a Taproot input: sighash single"
+    let mut i := i
+    if signKey then i := { i with tapKeySig := some (← sig none) }
+    for l in leaves do
+      i := { i with tapScriptSigs := (← sig (some l)).insertInto i.tapScriptSigs }
     return { p with inputs := p.inputs.set k i }
   | .segwitV0 =>
     if !opts.allowAllSighashes && i.sighashType.any (· != 1) then throw nonStandard
-    if i.partialSigs.any (·.script == s) then return p
+    if i.partialSigs.any (·.script == key) then return p
     -- `sighash_ecdsa`
     let pre := "Error computing the sighash: "
     let some spent := i.witnessUtxo <|> i.validatedPrevout? txin.prevout
       | throw (pre ++ "missing spend utxo in PSBT")
     if spent.script.isTaproot then
       throw (pre ++ "attempt to sign an input with the wrong signing algorithm")
-    if !(i.sighashType.all ecdsaSighashType) then throw (pre ++ "invalid sighash type")
-    return { p with inputs := p.inputs.set k { i with partialSigs := i.partialSigs ++ [sig] } }
+    let ty := i.sighashType.getD 1
+    if !ecdsaSighashType ty then throw (pre ++ "invalid sighash type")
+    let i := { i with partialSigs := ({ script := key, msg := p.tx.sighashV0 k spent ty, ty }
+      : TxSig).insertInto i.partialSigs }
+    return { p with inputs := p.inputs.set k i }
 
-/-- `sign_with_signers`: the wallet's key origin on each input whose UTXO it indexes
-(`update_psbt_with_descriptor`); unless the witness UTXOs are trusted and unless every input is
-verified taproot (its transaction held by BDK, else its validated non-witness UTXO, spends a
-taproot output), every input needs a valid non-witness UTXO; every sighash type must be the
-default or ALL unless all are allowed; the colored then the vanilla signer on each input; then,
-with `tryFinalize`, the inputs it can finalize are final. The error is BDK's text. -/
+/-- `sign_with_signers`: the keys BDK writes (`updateKeys`); unless the witness UTXOs are
+trusted and unless every input is verified taproot (its transaction held by BDK, else its
+validated non-witness UTXO, spends a taproot output), every input needs a valid non-witness
+UTXO; every sighash type must be the default or ALL unless all are allowed; the colored then the
+vanilla signer on each input; then, with `tryFinalize`, the inputs it can finalize are final.
+The error is BDK's text. -/
 def signPsbtImpl (w : Wallet) (p : Psbt) (opts : SignOptions) : Except String Psbt := do
-  let p := { p with inputs := p.inputs.zipIdx.map fun (i, k) =>
-    match (p.utxoFor? k).bind (w.originOf? ·.script) with
-    | some o => { i with origin := some o }
-    | none => i }
+  let p := w.updateKeys p
   if !opts.trustWitnessUtxo then
     let pairs := p.inputs.zip p.tx.inputs
     let verified (i : PsbtInput) (o : Outpoint) : Bool := match w.bdk.tx? o.txid with

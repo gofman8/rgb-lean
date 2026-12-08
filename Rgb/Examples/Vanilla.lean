@@ -292,7 +292,7 @@ def cuSeen : PsbtInspection := (alice2.inspectPsbt (.ok cuPsbt)).toOption.get!
 #guard (alice2.inspectPsbt (.ok { cuPsbt with inputs := [{}] })).map (·.txid)
   == .error (.psbtInspection "cannot inspect non-segwit PSBT")
 -- signatures of every input are counted, refused past the `u16` bound after the input checks
-def sig : TxSig := ⟨fundScript, pendingUtxos.2.txid⟩
+def sig : TxSig := { script := fundScript, msg := default, ty := 0 }
 def signedBy (n m : Nat) (spent : Option TxOut := some ⟨100000, fundScript⟩) : Psbt :=
   { cuPsbt with inputs := [{ witnessUtxo := spent, partialSigs := List.replicate n sig
                              tapScriptSigs := List.replicate m sig }] }

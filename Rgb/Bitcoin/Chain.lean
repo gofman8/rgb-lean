@@ -93,8 +93,8 @@ inductive BroadcastError where
   | minFeeNotMet (fee minFee : Nat)
   /-- The fee is above `sendrawtransaction`'s maximum ("Fee exceeds maximum configured"). -/
   | maxFeeExceeded (fee maxFee : Nat)
-  /-- The input spending `o` lacks the signature of the key of its script
-  ("mandatory-script-verify-flag-failed"). -/
+  /-- The input spending `o` lacks the signature of the key of its script over the message of
+  its sighash type ("mandatory-script-verify-flag-failed"). -/
   | scriptVerifyFailed (o : Outpoint)
   deriving DecidableEq, Repr
 
@@ -178,9 +178,9 @@ def broadcast (c : Chain) (tx : Tx) : Except BroadcastError Chain := do
   let minFee := c.minFeeRate * tx.vsize
   if inValue - tx.totalOut < minFee then throw (.minFeeNotMet (inValue - tx.totalOut) minFee)
   -- the scripts last, as a node runs them after its other checks
+  let spent := tx.inputs.filterMap (c.output? ·.prevout)
   for (i, k) in tx.inputs.zipIdx do
-    if !((c.output? i.prevout).any (tx.witnessSatisfies k ·.script)) then
-      throw (.scriptVerifyFailed i.prevout)
+    if !tx.witnessSatisfies k spent then throw (.scriptVerifyFailed i.prevout)
   return { c with mempool := c.mempool ++ [tx] }
 
 /-- Broadcast through a node (`sendrawtransaction`): the mempool's rules, then a fee of at most
@@ -231,9 +231,10 @@ def rollback (c : Chain) (n : Nat) : Chain :=
     { c with blocks := c.blocks.take keep, mempool := [] }
 
 /-- The transaction signed on each input by the owner of the output it spends (a scenario's
-spend made outside any wallet). -/
+spend made outside any wallet), under its algorithm's default sighash type (`Tx.ownerSig`). -/
 def ownerSigned (c : Chain) (tx : Tx) : Tx :=
-  tx.withWitness (tx.inputs.map fun i => (c.output? i.prevout).map (⟨·.script, tx.txid⟩))
+  let spent := tx.inputs.map (c.output? ·.prevout)
+  tx.withWitness ((List.range tx.inputs.length).map (tx.ownerSig · spent))
 
 /-- Remove a transaction from the mempool (it was replaced or evicted). -/
 def evict (c : Chain) (t : Txid) : Chain := { c with mempool := c.mempool.filter (·.txid != t) }

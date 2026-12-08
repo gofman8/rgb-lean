@@ -6,7 +6,9 @@ import Rgb.Core.Collections
 The part of Bitcoin that RGB uses: outpoints, outputs, transactions and their
 ids. Scripts are kept only as far as RGB reads them: key-path outputs of the
 wallet, taproot output keys (which may carry a tapret commitment) and
-`OP_RETURN` outputs (which may carry an opret commitment).
+`OP_RETURN` outputs (which may carry an opret commitment). A signature signs the
+message of BIP 143 (segwit v0) or BIP 341 (taproot) for its sighash type: what
+the input commits to of the transaction and of the outputs it spends.
 -/
 
 namespace Rgb
@@ -60,14 +62,29 @@ def Script.isTaproot : Script → Bool
   | .p2tr _ => true
   | _ => false
 
-/-- A signature over transaction `txid` by the key controlling the single-key `script`
-(symbolic). -/
+/-- A signature (symbolic): the key that makes it, named by the single-key `script` it controls,
+the message it signs (a sighash, `Tx.sighashV0` or `Tx.sighashTaproot`), the sighash type it
+carries (taproot's DEFAULT `0` adds no byte) and, on a taproot script path, the leaf. -/
 structure TxSig where
   script : Script
-  txid : Txid
+  msg : Digest
+  ty : Nat
+  leaf : Option Digest := none
   deriving DecidableEq, Ord, Hashable, Repr, Inhabited
 
-instance : Encode TxSig := ⟨fun s => encField (encode s.script ++ encode s.txid)⟩
+instance : Encode TxSig :=
+  ⟨fun s => encField (encode s.script ++ encode s.msg ++ encode s.ty ++ encode s.leaf)⟩
+
+/-- The sighash types of taproot (`TapSighashType`): DEFAULT `0`, then ALL, NONE and SINGLE,
+alone or with ANYONECANPAY. -/
+def tapSighashType (n : Nat) : Bool := [0, 1, 2, 3, 0x81, 0x82, 0x83].contains n
+
+/-- The standard ECDSA sighash types (`EcdsaSighashType`). -/
+def ecdsaSighashType (n : Nat) : Bool := [1, 2, 3, 0x81, 0x82, 0x83].contains n
+
+/-- Tags of the model's sighash digests: BIP 143's double SHA-256 and BIP 341's tagged hash. -/
+def Tag.sighashV0 : String := "bitcoin:sighash-segwit-v0"
+def Tag.tapSighash : String := "TapSighash"
 
 structure TxIn where
   prevout : Outpoint
@@ -129,10 +146,63 @@ def withWitness (tx : Tx) (ws : List (Option TxSig)) : Tx :=
 def fullySigned (tx : Tx) : Bool :=
   !tx.inputs.isEmpty && tx.witness.length == tx.inputs.length && tx.witness.all (·.isSome)
 
-/-- Input `k` may spend an output with script `s`: signed by the key of `s` over this
-transaction; an `OP_RETURN` output is never spendable. -/
-def witnessSatisfies (tx : Tx) (k : Nat) (s : Script) : Bool :=
-  !s.isOpReturn && (tx.witness[k]?).join == some ⟨s, tx.txid⟩
+/-- BIP 143's message (`segwit_v0_encode_signing_data_to`) for input `k` spending `spent` under
+sighash type `ty`: the version; every outpoint unless ANYONECANPAY, every sequence unless
+ANYONECANPAY, NONE or SINGLE; the input's outpoint and sequence, the spent script and amount;
+every output, none under NONE, the input's own under SINGLE (none past the outputs); the lock
+time and the type. -/
+def sighashV0 (tx : Tx) (k : Nat) (spent : TxOut) (ty : Nat) : Digest :=
+  let acp := ty &&& 0x80 != 0
+  let base := ty &&& 0x1f
+  let outputs : Option (List TxOut) :=
+    if base == 2 then none else if base == 3 then tx.outputs[k]?.map ([·]) else some tx.outputs
+  Digest.of Tag.sighashV0 [encode tx.version,
+    encode (if acp then none else some (tx.inputs.map (·.prevout))),
+    encode (if acp || base == 2 || base == 3 then none else some (tx.inputs.map (·.sequence))),
+    encode tx.inputs[k]?, encode spent.script, encode spent.value, encode outputs,
+    encode tx.lockTime, encode ty]
+
+/-- BIP 341's message (`taproot_encode_signing_data_to`) for input `k` under sighash type `ty`,
+`spent` being the outputs the inputs spend as known, `leaf` a script path's: the type, version
+and lock time; unless ANYONECANPAY every input's outpoint, sequence, amount and script, all
+needed; every output unless NONE or SINGLE; whether it is a script path; under ANYONECANPAY the
+input's outpoint, sequence, amount and script, else its index; under SINGLE the input's own
+output, which must exist (`SingleMissingOutput`); the leaf. -/
+def sighashTaproot (tx : Tx) (k : Nat) (spent : List (Option TxOut)) (ty : Nat)
+    (leaf : Option Digest) : Option Digest := do
+  let acp := ty &&& 0x80 != 0
+  let base := ty &&& 0x03
+  let all ← if acp then pure none else if spent.length != tx.inputs.length then none
+    else some <$> (tx.inputs.zip spent).mapM fun (i, o) => o.map (i, ·)
+  let own ← if !acp then pure none
+    else some <$> (tx.inputs[k]?).bind fun i => (spent[k]?).join.map (i, ·)
+  let single ← if base == 3 then some <$> tx.outputs[k]? else pure none
+  return Digest.of Tag.tapSighash [encode ty, encode tx.version, encode tx.lockTime, encode all,
+    encode (if base == 2 || base == 3 then none else some tx.outputs), encode leaf.isSome,
+    encode own, encode (if acp then none else some k), encode single, encode leaf]
+
+/-- The signature of input `k` by the key of the output it spends, under the default sighash type
+of the output's algorithm (taproot's DEFAULT, else ALL), as an owner signing alone makes it;
+`spent` are the outputs the inputs spend. -/
+def ownerSig (tx : Tx) (k : Nat) (spent : List (Option TxOut)) : Option TxSig := do
+  let o ← (spent[k]?).join
+  if o.script.isTaproot then
+    return { script := o.script, msg := ← tx.sighashTaproot k spent 0 none, ty := 0 }
+  return { script := o.script, msg := tx.sighashV0 k o 1, ty := 1 }
+
+/-- Input `k` may spend output `k` of `spent` (the outputs the inputs spend, in order): its
+witness is signed by the key of the spent script, over the message of the script's algorithm
+under the signature's sighash type (`sighashTaproot`, its leaf's for a script path, on a taproot
+output; `sighashV0`, with a standard ECDSA type, on any other); an `OP_RETURN` output is never
+spendable. -/
+def witnessSatisfies (tx : Tx) (k : Nat) (spent : List TxOut) : Bool :=
+  match (tx.witness[k]?).join, spent[k]? with
+  | some w, some o =>
+    !o.script.isOpReturn && w.script == o.script &&
+      if o.script.isTaproot then
+        tapSighashType w.ty && tx.sighashTaproot k (spent.map some) w.ty w.leaf == some w.msg
+      else ecdsaSighashType w.ty && w.leaf.isNone && w.msg == tx.sighashV0 k o w.ty
+  | _, _ => false
 
 /-- `MergeReveal for Tx`: per input the copy with a witness, the stored one `a` on a tie. -/
 def mergeReveal (a b : Tx) : Tx :=
