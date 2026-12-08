@@ -840,7 +840,8 @@ end BitwiseOp
 
 /-- `BytesOp`. Register fields name `s16`, `a8` or `a16` registers as each comment says. -/
 inductive BytesOp where
-  /-- `s16[reg] := val`; `short` (the data segment ended inside the string) fails. -/
+  /-- `s16[reg] := val`; `short` fails: the string ran past the end of a data segment of 65 535
+  bytes, which cut it (past a shorter one AluVM's decoder panics). -/
   | put (reg : Nat) (val : Bytes) (short : Bool)
   /-- `s16[dst] := s16[src]`, then `s16[src]` is cleared unless it is `dst`. -/
   | mov (src dst : Nat)

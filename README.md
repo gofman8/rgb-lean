@@ -535,8 +535,10 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
 - An entry or a jump into the middle of an instruction fails, where AluVM decodes from that
   byte. An x87 division by a value whose fraction is zero follows a release build, where
   `sig::div` wraps a `usize` that a debug build checks and panics on. A routine that makes
-  AluVM panic fails with its error code, where rgb-lib's process aborts. Library ids are
-  symbolic: call targets are ordered by their text, where AluVM orders them by hash.
+  AluVM panic fails with its error code, where rgb-lib's process aborts; so does one that reaches
+  a `nop` (the byte 0xFF, which AluVM's decoder does not read), where rgb-consensus, which sets no
+  complexity limit, runs it forever. Library ids are symbolic: call targets are ordered by their
+  text, where AluVM orders them by hash.
 - An issuance whose name or reject list URL holds an ASCII control character returns an
   `internal` error where rgb-lib's contract builder panics.
 - PSBT keys are typed, so `InvalidContractId` never arises; bytes another tool wrote never

@@ -10,7 +10,8 @@ Schema validation routines are AluVM code (`Instr<RgbIsa>`): the AluVM instructi
   with `st0 = false`;
 * `call` and `exec` continue in another library of the schema; a library that is absent fails;
 * the routine's result is `st0`, and its error code is whatever `a8[0]` holds at the end
-  (`ScriptFailure(opid, a8[0], None)`); a run that panics in AluVM fails the same way.
+  (`ScriptFailure(opid, a8[0], None)`); a run that panics in AluVM, or never ends there (a
+  `nop`), fails the same way.
 
 Code addresses are byte offsets, computed from each instruction's encoded size, so the routines in
 `Rgb.Schemas.Standard` keep the entry offsets and jump targets of `rgb-schemas`.
@@ -36,7 +37,8 @@ structure LockId where
   d : Digest
   deriving DecidableEq, Repr, Inhabited
 
-def LockId.of (opid : OpId) (witness : Txid) : LockId := ⟨Digest.of lockTag [encode opid, encode witness]⟩
+def LockId.of (opid : OpId) (witness : Txid) : LockId :=
+  ⟨Digest.of lockTag [encode opid, encode witness]⟩
 
 namespace Claim
 
@@ -174,6 +176,7 @@ inductive Instr where
   /-- An opcode that names no instruction: AluVM's reserved codes, and the extension codes RGB
   leaves undefined (`blake3` and the curve codes, built without `secp256k1`, among them). -/
   | reserved (code : UInt8)
+  /-- The byte 0xFF, which AluVM decodes without reading it: a run that reaches it stays on it. -/
   | nop
   deriving DecidableEq, Repr, Inhabited
 
@@ -423,12 +426,13 @@ def exec (ctx : VmContext) (site : LibSite) (s : VmState) : Instr → Step
 /-! ## Running a routine -/
 
 /-- Result of a routine: `st0`, the error code in `a8[0]`, the pushed claims, and whether AluVM
-panicked (a panicked run is not `ok`). -/
+panicked or runs forever (such a run is not `ok`). -/
 structure VmResult where
   ok : Bool
   errno : Option UInt8
   claims : List Claim
   panicked : Bool := false
+  endless : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- A library ready to run: its instruction at each byte offset and its byte length. -/
@@ -454,40 +458,47 @@ def VmState.accComplexity (s : VmState) (c : Nat) : VmState × Bool :=
   | some l => if s.ca0 ≥ l then ({ s with st0 := false }, false) else (s, true)
   | none => (s, true)
 
-/-- How a run ends: the final state, or the state before the instruction that panicked. -/
+/-- How a run ends: the final state, or the state before the instruction that panicked; a run
+that reaches a `nop` with no complexity limit never ends, its `ca0` saturated. -/
 structure VmEnd where
   state : VmState
   panicked : Bool := false
+  endless : Bool := false
 
-/-- The result of a run: `st0` unless it panicked. -/
+/-- The result of a run: `st0` unless it panicked or runs forever. -/
 def VmEnd.result (e : VmEnd) : VmResult :=
-  ⟨e.state.st0 && !e.panicked, (e.state.a8 0).map Nat.toUInt8, e.state.claims, e.panicked⟩
+  ⟨e.state.st0 && !e.panicked && !e.endless, (e.state.a8 0).map Nat.toUInt8, e.state.claims,
+    e.panicked, e.endless⟩
 
 /-- The run loop of `Vm::exec` and `exec_with_id`. -/
 def runLoop (libs : List LoadedLib) (ctx : VmContext) : Nat → VmPos → VmState → VmEnd
-  | 0, _, s => ⟨{ s with st0 := false }, false⟩
+  | 0, _, s => { state := { s with st0 := false } }
   | fuel + 1, .site site, s => match libs.find? (·.id == site.lib) with
     | some lib => if site.offset < lib.len then runLoop libs ctx fuel (.at lib site.offset) s
-      else ⟨{ s with st0 := false }, false⟩
-    | none => ⟨{ s with st0 := false }, false⟩
+      else { state := { s with st0 := false } }
+    | none => { state := { s with st0 := false } }
   | fuel + 1, .at lib pc, s =>
     -- running off the end acts as `ret`
     if pc ≥ lib.len then match s.ret? with
       | some (back, r) => runLoop libs ctx fuel (.site back) { s with toCoreRegs := r }
-      | none => ⟨s, false⟩
+      | none => { state := s }
     else match (lib.at?[pc]?).join with
-      | none => ⟨{ s with st0 := false }, false⟩
+      | none => { state := { s with st0 := false } }
+      -- the cursor stays on a `nop`: it runs until `ca0` reaches the limit, without one forever
+      | some .nop => match s.cl0 with
+        | some l => { state := { s with ca0 := min (max (s.ca0 + 1) l) Bound.u64, st0 := false } }
+        | none => { state := { s with ca0 := Bound.u64 }, endless := true }
       | some instr => match exec ctx ⟨lib.id, pc⟩ s instr with
-        | .panic => ⟨s, true⟩
+        | .panic => { state := s, panicked := true }
         | step =>
           match step.state.accComplexity instr.complexity, step with
-          | (s, false), _ => ⟨s, false⟩
+          | (s, false), _ => { state := s }
           | (s, true), .next _ => runLoop libs ctx fuel (.at lib (pc + instr.size)) s
           | (s, true), .jump _ off =>
             if off < lib.len then runLoop libs ctx fuel (.at lib off) s
-            else ⟨{ s with st0 := false }, false⟩
+            else { state := { s with st0 := false } }
           | (s, true), .call _ site => runLoop libs ctx fuel (.site site) s
-          | (s, true), _ => ⟨s, false⟩
+          | (s, true), _ => { state := s }
 
 /-- Run from `entry` over the libraries `libs` (`Vm::exec`), with an empty call stack. A site whose
 library is absent, or whose offset is at or past the end of the code, fails; so does an entry or a

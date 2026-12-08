@@ -330,9 +330,14 @@ def helperSite : LibSite := ⟨"alu:helper", 0⟩
 #guard (runE [.put .a8 0 0, .put .a8 0 0]).state.ca0 == 4
 #guard !ok [.put .a8 0 0, .put .a8 0 0] { cl0 := some 4 } &&
   ok [.put .a8 0 0, .put .a8 0 0] { cl0 := some 5 }
--- a code that names no instruction fails (here BLAKE3's, which the decoder reads as RGB's);
--- `nop` continues
-#guard !ok [.reserved 0x84] && ok [.nop, .ret]
+-- a code that names no instruction fails (here BLAKE3's, which the decoder reads as RGB's)
+#guard !ok [.reserved 0x84]
+-- the decoder does not read a `nop`: a run that reaches it never ends, its `ca0` saturated, or
+-- with a limit stops there; a `nop` after `ret` is not reached
+#guard (runE [.nop, .ret]).endless && !ok [.nop, .ret] && (runE [.nop]).state.ca0 == Bound.u64
+#guard let e := runE [.ctrlOp .test, .nop] { cl0 := some 10 }
+  !e.endless && !e.result.ok && e.state.ca0 == 10
+#guard ok [.ret, .nop] && !(runE [.ret, .nop]).endless
 
 /-! ## A custom schema: a hash-locked asset -/
 
