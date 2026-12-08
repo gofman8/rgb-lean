@@ -50,6 +50,18 @@ def extractSigned (p : Psbt) : Result Tx :=
 def invalidKeyText : String :=
   "The private key in use has the right fingerprint but derives differently than expected"
 
+/-- `check_psbt_parsable`: a PSBT whose RGB data are stripped must parse back
+(`Psbt::deserialize`), which fails when its global map passes `MAX_VEC_SIZE` bytes. -/
+def checkPsbtParsable (p : Psbt) (unmodifiable : Bool) : Result Unit :=
+  if p.globalMapLen unmodifiable > maxVecSize then
+    .error (.internal "PSBT can't be parsed back: bitcoin consensus encoding error")
+  else .ok ()
+
+/-- `push_rgb_transition` as rgb-lib reports a transition too big to serialize. -/
+def pushedTransitionsFit (bundles : List (ContractId × List Transition)) : Result Unit :=
+  bundles.forM fun (_, ts) => ts.forM fun t =>
+    (RgbPsbt.serializeTransition t.id t).mapError fun e => .internal s!"RGB PSBT error: {e.message}"
+
 namespace Wallet
 
 /-- The name a keychain's scripts are derived under (`Wallet.script`). -/

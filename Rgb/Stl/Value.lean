@@ -150,6 +150,40 @@ def asAmount? : StrictValue → Option UInt64
   | amount v => some v
   | _ => none
 
+section
+open StrictLen
+
+/-- The size of a value's strict encoding: strings and collections after a length prefix as wide
+as their maximum needs, an option after a tag byte, fixed arrays and integers in place. -/
+def strictLen : StrictValue → Nat
+  | assetSpec v => tiny v.ticker.s + tiny v.name.s + opt (tiny ·.s) v.details + 1
+  | contractSpec v => opt (tiny ·.s) v.article + tiny v.name.s + opt (tiny ·.s) v.details + 1
+  | contractTerms v => v.strictLen
+  | amount _ => 8
+  | details v => tiny v.s
+  | name v => tiny v.s
+  | ticker v => tiny v.s
+  | unicodeTicker v => tiny v.s
+  | precision _ => 1
+  | tokenData v => v.strictLen
+  | tokenIndex _ => 4
+  | allocation _ _ => 12
+  | rejectListUrl v => prefixed Bound.u16 (utf8Len v.s)
+  | rejectListLocation (.url u) => 1 + prefixed Bound.u16 (utf8Len u.s)
+  | rejectListLocation (.evm c) => 1 + 8 + c.address.bytes.length
+  | bridgeLocation (.evm c) => 1 + 8 + c.address.bytes.length
+  | evmContract c => 8 + c.address.bytes.length
+  | blockNumber _ => 8
+  | burnReason v => v.bytes.length
+  | burnMeta v => prefixed Bound.u16 (v.burnProofs.map ProofOfReserves.strictLen).sum
+  | issueMeta v => prefixed Bound.u16 (v.reserves.map ProofOfReserves.strictLen).sum
+  | opId _ | contractId _ => 32
+  | article v => tiny v.s
+  | attachmentType _ n => 1 + tiny n
+  | bytes32 b | pubkey b | signature b | raw _ b => b.length
+
+end
+
 /-- Strict encoding of the values scripts read as numbers or keys; other values
 encode to their text form, which no standard script reads byte by byte. -/
 def toBytes : StrictValue → Bytes

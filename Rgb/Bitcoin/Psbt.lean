@@ -229,4 +229,39 @@ def Script.address? (network : BitcoinNetwork) (s : Script) : Option String :=
 /-- Hex of an output script (symbolic: the hex of its encoding). -/
 def Script.hex (s : Script) : String := Hex.ofBytes (encode s).toUTF8.toList
 
+/-! ## Serialized sizes (rust-bitcoin's consensus encoding) -/
+
+/-- A `VarInt`: one byte below `0xFD`, then 3, 5 or 9 bytes. -/
+def varIntLen (n : Nat) : Nat :=
+  if n < 0xFD then 1 else if n ≤ 0xFFFF then 3 else if n ≤ 0xFFFFFFFF then 5 else 9
+
+/-- Bytes of an output script: P2WPKH 22, P2TR 34, an `OP_RETURN` with its 32-byte push 34 and
+without data `OP_RETURN OP_0` (`new_op_return([])`) 2, P2PKH 25, P2SH 23; another external
+script counts as P2WPKH. -/
+def Script.byteLen (s : Script) : Nat :=
+  match s, s.legacyHash? with
+  | .p2wpkh _, _ => 22
+  | .p2tr _, _ => 34
+  | .opReturn (some _), _ => 34
+  | .opReturn none, _ => 2
+  | .other _, some (false, _) => 25
+  | .other _, some (true, _) => 23
+  | .other _, none => 22
+
+/-- A transaction without its witnesses: version, inputs (outpoint, empty script, sequence),
+outputs (value, script) and lock time. -/
+def Tx.baseLen (tx : Tx) : Nat :=
+  4 + varIntLen tx.inputs.length + 41 * tx.inputs.length + varIntLen tx.outputs.length
+    + (tx.outputs.map fun o => 8 + varIntLen o.script.byteLen + o.script.byteLen).sum + 4
+
+/-- `MAX_VEC_SIZE`: the most bytes rust-bitcoin decodes into one vector, and the most a PSBT's
+global map can take to be parsed back. -/
+def maxVecSize : Nat := 4000000
+
+/-- The serialized global map of a PSBT whose RGB data are stripped: the unsigned transaction's
+pair (a 2-byte key), the `PSBT_GLOBAL_TX_MODIFIABLE` pair `set_as_unmodifiable` adds (4 bytes),
+and the separator. -/
+def Psbt.globalMapLen (p : Psbt) (unmodifiable : Bool) : Nat :=
+  2 + varIntLen p.tx.baseLen + p.tx.baseLen + (if unmodifiable then 4 else 0) + 1
+
 end Rgb

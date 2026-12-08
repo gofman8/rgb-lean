@@ -1000,6 +1000,77 @@ def inspectConsignment (path : String) (file : ConsignmentFile) (filter : Bundle
     if r.witnesses.isEmpty then throw (.rgbInspection s!"witness {w} not found in the consignment")
   return r
 
+/-! ## Strict-encoded size of a fascia
+
+As rgb-consensus and rgb-ops encode it, every byte string, list and map after a length as wide as
+its bound needs; a witness signature counts as the stack items it stands for. -/
+
+section
+open StrictLen
+
+/-- The witness stack items of a signature: an ECDSA signature with its sighash byte (72) and its
+key (33); a Schnorr signature (64, 65 with a sighash type), and for a script-path spend a one-key
+leaf script (34) and a control block of depth 0 (33). -/
+def witnessItems (s : TxSig) : List Nat :=
+  let schnorr := if s.ty == 0 then 64 else 65
+  match s.leaf, s.script with
+  | some _, _ => [schnorr, 34, 33]
+  | none, .p2tr _ => [schnorr]
+  | none, _ => [72, 33]
+
+/-- A transaction (`Transaction` as strict-encoded): version, inputs (outpoint, script, sequence,
+witness), outputs (value, script), lock time; lists and byte strings after 4 bytes. -/
+def txStrictLen (tx : Tx) : Nat :=
+  let witness (i : Nat) : Nat :=
+    4 + ((tx.witness[i]?).join.map fun s => ((witnessItems s).map (4 + ·)).sum).getD 0
+  4 + 4 + ((List.range tx.inputs.length).map fun i => 36 + 4 + 4 + witness i).sum
+    + 4 + (tx.outputs.map fun o => 8 + 4 + o.script.byteLen).sum + 4
+
+/-- A node of an MPC cross-section: tag, then depth and hash or protocol id and message. -/
+def treeNodeStrictLen : Mpc.TreeNode → Nat
+  | .concealed .. => 34
+  | .leaf .. => 65
+
+/-- An MPC block: depth, cofactor, cross-section (4-byte count), entropy. -/
+def merkleBlockStrictLen (b : Mpc.MerkleBlock) : Nat :=
+  1 + 2 + 4 + (b.crossSection.map treeNodeStrictLen).sum + opt (fun _ => 8) b.entropy
+
+/-- A tap leaf script's bytes: the tapret leaf 64 (29 `OP_RESERVED`, `OP_RETURN`, a 33-byte
+push); another script its text's bytes. -/
+def tapScriptLen : TapScript → Nat
+  | .tapret .. => 64
+  | .other s => (Bytes.ofString s).length
+
+/-- A DBC proof: tag, then for tapret the partner node, nonce and internal key (32). -/
+def dbcProofStrictLen : DbcProof → Nat
+  | .opret => 1
+  | .tapret p =>
+    let partner : TapretNodePartner → Nat
+      | .leftNode _ => 33
+      | .rightLeaf s => 1 + 1 + 4 + tapScriptLen s
+      | .rightBranch .. => 65
+    1 + opt partner p.partner + 1 + 32
+
+/-- An SPV proof: height, position, the merkle path (one count byte). -/
+def spvProofStrictLen (p : SpvProof) : Nat := 4 + 4 + 1 + 32 * p.merkle.length
+
+/-- A bundle: its input map (68 bytes an entry) and known transitions, each after a 2-byte
+count. -/
+def bundleStrictLen (b : TransitionBundle) : Nat :=
+  prefixed Bound.u16 (68 * b.inputMap.size)
+    + prefixed Bound.u16 (b.knownTransitions.map fun k => 32 + k.transition.strictLen).sum
+
+/-- A fascia: its seal witness, then its bundles by contract id (a 3-byte count). -/
+def fasciaStrictLen (f : Fascia) : Nat :=
+  txStrictLen f.sealWitness.tx + merkleBlockStrictLen f.sealWitness.mpcBlock
+    + dbcProofStrictLen f.sealWitness.dbcProof + opt spvProofStrictLen f.sealWitness.spvProof
+    + prefixed Bound.u24 (f.bundles.toList.map fun (_, b) => 32 + bundleStrictLen b).sum
+
+end
+
+/-- `FASCIA_MAX_LEN`: a fascia file is read through a reader confined to `u32::MAX` bytes. -/
+def fasciaMaxLen : Nat := Bound.u32
+
 /-- A fascia file as `fascia_from_file` reads it. -/
 inductive FasciaFile where
   /-- It cannot be opened. -/
@@ -1011,14 +1082,16 @@ inductive FasciaFile where
   deriving DecidableEq, Repr
 
 /-- `fascia_from_file`: a larger file than `maxSize` is refused before decoding; the file must
-be exactly one fascia. -/
+be exactly one fascia, read within `FASCIA_MAX_LEN` bytes. -/
 def fasciaFromFile (path : String) (f : FasciaFile) (maxSize : Nat) : Except Error Fascia :=
   match f with
   | .missing | .notRegular => .error (.invalidFilePath path)
   | .file size fascia trailing =>
     if size > maxSize then .error (.fileTooLarge path maxSize)
     else match fascia with
-      | some fa => if trailing then .error (.invalidFilePath path) else .ok fa
+      | some fa =>
+        if fasciaStrictLen fa > fasciaMaxLen || trailing then .error (.invalidFilePath path)
+        else .ok fa
       | none => .error (.invalidFilePath path)
 
 /-- `fascia_inspection`: each bundle inspected by `bundleOp`; the MPC commitment rebuilt from the

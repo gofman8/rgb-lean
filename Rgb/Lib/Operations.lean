@@ -54,9 +54,12 @@ def prepareOperation (w : Wallet) (assetId : String) (spend : AssetSpend)
     let plan : AssetPlan :=
       { assetId, cid, recipients, inputs := spend.inputs.map (·.outpoint), need, needed }
     let colored ← w.colorOperation now tx0 changeVout main [plan] rejected
+    Net.ofResult (pushedTransitionsFit colored.bundles)
     let committed := colored.bundles.map fun (c, ts) => (c, TransitionBundle.ofTransitions ts)
-    let fascia ← Net.ofResult
-      ((commitBundles tx0 committed now.toUInt64).mapError fun e => .internal (reprStr e))
+    let fascia ← Net.ofResult ((commitBundles tx0 committed now.toUInt64).mapError fun e =>
+      .internal s!"Error creating RGB commitment: {e.message}")
+    -- the stripped PSBT must parse back before anything is saved (`check_psbt_parsable`)
+    Net.ofResult (checkPsbtParsable (w.psbtOf fascia.sealWitness.tx) false)
     let (found, lists') ← w.rejectedInputs world main fascia [plan] colored lists
     lists := lists'
     match found with

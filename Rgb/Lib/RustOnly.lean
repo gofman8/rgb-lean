@@ -53,15 +53,20 @@ def isADirectory : String := "Is a directory (os error 21)"
 /-- Model text of a file that does not decode as a fascia. -/
 def notAFascia : String := "the data do not decode as a fascia"
 
-/-- `load_fascia` (`read_fascia`): the file must be exactly one fascia, every failure `internal`
-with its path. -/
+/-- The text of `io::ErrorKind::InvalidInput`, a confined reader's error past its limit. -/
+def invalidInput : String := "invalid input parameter"
+
+/-- `load_fascia` (`read_fascia`): the file must be exactly one fascia, read within
+`FASCIA_MAX_LEN` bytes, every failure `internal` with its path. -/
 def loadFascia (path : String) (f : NoWallet.FasciaFile) : Result Fascia :=
   let err (e : String) : Result Fascia := .error (.internal s!"cannot read fascia {path}: {e}")
   match f with
   | .missing => err Backup.notFound
   | .notRegular => err isADirectory
   | .file _ none _ => err notAFascia
-  | .file _ (some fa) trailing => if trailing then err ContainerFile.notEntirelyConsumed else .ok fa
+  | .file _ (some fa) trailing =>
+    if NoWallet.fasciaStrictLen fa > NoWallet.fasciaMaxLen then err invalidInput
+    else if trailing then err ContainerFile.notEntirelyConsumed else .ok fa
 
 /-- `Psbt::from_unsigned_tx(..).unwrap()` of a transaction with witnesses. -/
 def unsignedTxHasWitnesses : String :=
@@ -205,7 +210,10 @@ def colorPsbt (w : Wallet) (psbt : Psbt) (info : ColoringInfo) (entropy : UInt64
     | .ok (q, _) => rp := q
     | .error err => throw (rgbPsbtError err.message)
   match ((rp.setRgbCloseMethod .opretFirst).setAsUnmodifiable).commit entropy with
-  | .ok (q, fascia) => return ({ psbt with tx := q.tx }, fascia, beneficiaries)
+  | .ok (q, fascia) =>
+    let colored := { psbt with tx := q.tx }
+    checkPsbtParsable colored true
+    return (colored, fascia, beneficiaries)
   | .error e => throw (.internal s!"Error creating RGB commitment: {e.message}")
 
 /-- `color_psbt_and_consume`: `colorPsbt`, the fascia consumed as tentative, then per contract

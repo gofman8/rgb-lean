@@ -78,7 +78,7 @@ inductive RgbPsbtError where
   | tooManyContracts
   /-- Stored transition data of more than `2^24 - 1` bytes. -/
   | tooManyTransitionsInBundle
-  /-- Never raised: the model does not size transitions. -/
+  /-- A pushed transition whose strict encoding passes `2^24 - 1` bytes. -/
   | transitionTooBig (o : OpId)
   /-- Stored transition data that does not decode. -/
   | invalidTransition
@@ -503,9 +503,15 @@ def setRgbContractConsumer (p : RgbPsbt) (c : ContractId) (o : Opout) (op : OpId
   | some e => if e != op then throw .doubleSpend else return (p, false)
   | none => return ({ p with consumers := p.consumers.insert c (.val (m.insert o op)) }, true)
 
+/-- `to_strict_serialized::<U24>` of a transition: it fails exactly when the transition's strict
+encoding passes `2^24 - 1` bytes (`TransitionTooBig`). -/
+def serializeTransition (opid : OpId) (t : Transition) : Except RgbPsbtError Unit :=
+  if t.strictLen > Bound.u24 then .error (.transitionTooBig opid) else .ok ()
+
 /-- Add transitions (`push_rgb_transitions`): a transition already present must merge with
-the pushed copy, and stays as it is; every spent opout gets its spender, and an opout spent by
-another transition is a double spend. All or nothing; returns the number added. -/
+the pushed copy, and stays as it is; the merged copy must serialize within `2^24 - 1` bytes;
+every spent opout gets its spender, and an opout spent by another transition is a double spend.
+All or nothing; returns the number added. -/
 def pushTransitions (p : RgbPsbt) (ts : List Transition) :
     Except RgbPsbtError (RgbPsbt × Nat) := do
   let mut known : OrdMap OpId Transition := {}
@@ -516,8 +522,12 @@ def pushTransitions (p : RgbPsbt) (ts : List Transition) :
     if !known.contains opid then
       if let some stored ← p.rgbTransition opid then known := known.insert opid stored
     let prev := known.find? opid
-    if let some stored := prev then
-      if let .error e := t.mergeReveal stored then throw (.unrelatedTransitions stored.id opid e)
+    let merged ← match prev with
+      | some stored => match t.mergeReveal stored with
+        | .ok m => pure m
+        | .error e => throw (.unrelatedTransitions stored.id opid e)
+      | none => pure t
+    serializeTransition opid merged
     let mut cc ← match cons.find? t.contractId with
       | some m => pure m
       | none => p.rgbContractConsumers t.contractId

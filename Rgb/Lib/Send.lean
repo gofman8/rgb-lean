@@ -924,9 +924,12 @@ def sendBeginImpl (w : Wallet) (recipientMap : List (String × List Recipient))
     let changeVout? : Option Nat :=
       if tx0.outputs.length > 1 + witnessOuts.length then some (1 + witnessOuts.length) else none
     let colored ← w.colorOperation now tx0 changeVout? .transfer plans rejected
+    Net.ofResult (pushedTransitionsFit colored.bundles)
     let committed := colored.bundles.map fun (c, ts) => (c, TransitionBundle.ofTransitions ts)
-    let fascia ← Net.ofResult
-      ((commitBundles tx0 committed now.toUInt64).mapError fun e => .internal (reprStr e))
+    let fascia ← Net.ofResult ((commitBundles tx0 committed now.toUInt64).mapError fun e =>
+      .internal s!"Error creating RGB commitment: {e.message}")
+    -- the stripped PSBT must parse back before anything is saved (`check_psbt_parsable`)
+    Net.ofResult (checkPsbtParsable (w.psbtOf fascia.sealWitness.tx) false)
     let (found, lists') ← w.rejectedInputs world .transfer fascia plans colored lists
     lists := lists'
     match found with

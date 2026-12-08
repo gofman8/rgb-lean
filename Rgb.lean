@@ -75,6 +75,7 @@ import Rgb.Properties.Invariants
 import Rgb.Examples.States
 import Rgb.Properties.Vm
 import Rgb.Properties.Wallet
+import Rgb.Properties.Sizes
 import Rgb.Examples.SafeHeight
 import Rgb.Lib.Contracts
 import Rgb.Examples.Contracts
@@ -119,3 +120,4 @@ import Rgb.Examples.Indexer
 import Rgb.Examples.Signing
 import Rgb.Lib.RustOnly
 import Rgb.Examples.RustOnly
+import Rgb.Examples.Sizes

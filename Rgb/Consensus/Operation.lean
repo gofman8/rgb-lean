@@ -320,4 +320,46 @@ def Genesis.discloseHash (g : Genesis) : DiscloseHash := g.disclose.commitId
 def Transition.disclose (t : Transition) : OpDisclose := (Operation.transition t).disclose
 def Transition.discloseHash (t : Transition) : DiscloseHash := t.disclose.commitId
 
+/-! ## Strict-encoded sizes
+
+As rgb-consensus encodes a transition: maps and lists after a count as wide as their bound needs
+(`Tiny` 1 byte, `Small` and `U16` 2), enums and options after a tag byte. -/
+
+section
+open StrictLen
+
+/-- A transition seal: its `TxPtr` (a tag, then the txid it names), vout and blinding. -/
+def GraphSeal.strictLen (s : GraphSeal) : Nat :=
+  (match s.txptr with | .witnessTx => 1 | .txid _ => 33) + 4 + 8
+
+/-- A seal revealed or concealed (32 bytes), after its tag. -/
+def BuilderSeal.strictLenWith {σ : Type} (f : σ → Nat) : BuilderSeal σ → Nat
+  | .revealed s => 1 + f s
+  | .concealed _ => 33
+
+/-- A data value: a `SmallBlob` of its value's strict encoding. -/
+def RevealedData.strictLen (d : RevealedData) : Nat := prefixed Bound.u16 d.v.strictLen
+
+/-- The assignments of one type: tag, count, then each seal and state (fungible state is a
+tagged `u64`). -/
+def TypedAssigns.strictLenWith {σ : Type} (f : σ → Nat) : TypedAssigns σ → Nat
+  | .declarative xs => 1 + prefixed Bound.u16 (xs.map (BuilderSeal.strictLenWith f)).sum
+  | .fungible xs => 1 + prefixed Bound.u16 (xs.map fun (s, _) => s.strictLenWith f + 9).sum
+  | .structured xs =>
+    1 + prefixed Bound.u16 (xs.map fun (s, d) => s.strictLenWith f + d.strictLen).sum
+
+/-- The size of a transition's strict encoding (`to_strict_serialized`): version, contract id,
+nonce, type, metadata, globals, inputs (36 bytes each), assignments and signature. -/
+def Transition.strictLen (t : Transition) : Nat :=
+  2 + 32 + 8 + 2
+    + prefixed Bound.u8 (t.metadata.toList.map fun (_, v) => 2 + v.strictLen).sum
+    + prefixed Bound.u8 (t.globals.toList.map fun (_, vs) =>
+        2 + prefixed Bound.u16 (vs.map (·.strictLen)).sum).sum
+    + prefixed Bound.u16 (36 * t.inputs.size)
+    + prefixed Bound.u16 (t.assignments.toList.map fun (_, ta) =>
+        2 + ta.strictLenWith GraphSeal.strictLen).sum
+    + opt (fun _ => 64) t.signature
+
+end
+
 end Rgb
