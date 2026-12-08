@@ -114,7 +114,8 @@ inductive ContractOp where
   | cnp (t : AssignmentType) (r : Nat)
   /-- `cns t,a16[r]`: number of outputs of type `t`. -/
   | cns (t : AssignmentType) (r : Nat)
-  /-- `cng t,a8[r]`: number of global values of type `t` in this operation. -/
+  /-- `cng t,a8[r]`: number of global values of type `t` in this operation; 256 or more panic in
+  the `a8` store. -/
   | cng (t : GlobalStateType) (r : Nat)
   /-- `cnc t,a32[r]`: number of contract global values of type `t`. -/
   | cnc (t : GlobalStateType) (r : Nat)
@@ -344,7 +345,7 @@ def ContractOp.exec (ctx : VmContext) (s : VmState) : ContractOp → Step
   | .cns t r => .next (s.set .a16 r (some (ctx.ownStates t).length))
   | .cng t r =>
     let n := (ctx.glob t).length
-    if n < 256 then .next (s.set .a8 r (some n)) else s.halt
+    if n < 256 then .next (s.set .a8 r (some n)) else .panic
   | .cnc t r => .next (s.set .a32 r (some ((ctx.contractGlobal t).map List.length |>.getD 0)))
   | .ldp t i k =>
     match s.a16 i with

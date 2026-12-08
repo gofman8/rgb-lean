@@ -164,9 +164,9 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
 - `AluVm`: every AluVM instruction group on its registers and `st0` (AluVM's own
   `bitwise.rs`, `bytes_con_test` and `vm.rs` cases among them), the stores that drop the
   top bytes of negative values, the panics, amplify's signed division, `i1024::MIN` and
-  shift right, routines and calls between libraries, the call depth and complexity limits;
-  a hash-locked custom schema whose routine checks a SHA-256 preimage and calls a helper
-  library, refused without it.
+  shift right, routines and calls between libraries, the call depth and complexity limits, a
+  `nop` the run never leaves, `cng`'s panic from 256 values; a hash-locked custom schema whose
+  routine checks a SHA-256 preimage and calls a helper library, refused without it.
 - `AluFloat`: the soft floats (amplify_apfloat's own `to_string` and `from_decimal_string`
   cases, rgb-aluvm's own float and bf16 arithmetic cases): ties to even, overflow by rounding
   mode, exact and inexact underflow, NaN results, signed zeros, x87 values without their
@@ -540,12 +540,14 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   check. An anchor's MPC proof of 32 hashes passes the bounds; its validation fails as an
   invalid MPC proof, where rgb-consensus panics taking its depth as a `u5`.
 - An entry or a jump into the middle of an instruction fails, where AluVM decodes from that
-  byte. An x87 division by a value whose fraction is zero follows a release build, where
-  `sig::div` wraps a `usize` that a debug build checks and panics on. A routine that makes
-  AluVM panic fails with its error code, where rgb-lib's process aborts; so does one that reaches
-  a `nop` (the byte 0xFF, which AluVM's decoder does not read), where rgb-consensus, which sets no
-  complexity limit, runs it forever. Library ids are symbolic: call targets are ordered by their
-  text, where AluVM orders them by hash.
+  byte; code holds whole instructions, where AluVM also runs code that ends inside one (a
+  register `put` cut there reads no value, any other fails). An x87 division by a value whose
+  fraction is zero follows a release build, where `sig::div` wraps a `usize` that a debug build
+  checks and panics on. A routine that makes AluVM panic fails with its error code, where
+  rgb-lib's process aborts; so does one that reaches a `nop` (the byte 0xFF, which AluVM's
+  decoder does not read), where rgb-consensus, which sets no complexity limit, runs it forever.
+  Library ids are symbolic: call targets are ordered by their text, where AluVM orders them by
+  hash.
 - An issuance whose name or reject list URL holds an ASCII control character returns an
   `internal` error where rgb-lib's contract builder panics. A reject list URL is read by its
   scheme only, where rgb-lib parses the whole URL first (`RejectListService` with the parser's

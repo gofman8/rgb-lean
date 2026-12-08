@@ -134,7 +134,7 @@ def bits (x : Nat) : Nat :=
 
 /-- `div_rem` by a nonzero `y`: quotient and remainder by long division of the absolute values,
 `some none` for `MIN / -1`; none where amplify panics: the signs differ and the dividend needs
-fewer bits than the divisor (its shift underflows), or it negates or subtracts past `MIN`. -/
+fewer bits than the divisor (its shift underflows), or the remainder to negate is `MIN`. -/
 def divRem (x y : Nat) : Option (Option (Nat × Nat)) :=
   if isNeg y && x == MIN && y == 2 ^ 1024 - 1 then some none else
   let me := if isNeg x then wneg x else x
@@ -585,7 +585,8 @@ end MoveOp
 
 /-- `CmpOp`. -/
 inductive CmpOp where
-  /-- `st0 :=` the first value is greater; `signed` compares two's complement values. -/
+  /-- `st0 :=` the first value is greater in `Num.cmp`'s order of the unsigned or (`signed`)
+  signed layout; false with an empty register. -/
   | gtA (signed : Bool) (reg : RegA) (idx1 idx2 : Nat)
   | ltA (signed : Bool) (reg : RegA) (idx1 idx2 : Nat)
   /-- `st0 :=` the first float is greater (`RegF.order`, exact or `rounding`); false with an
@@ -603,7 +604,7 @@ inductive CmpOp where
   | ifzR (reg : RegR) (idx : Nat)
   | ifnA (reg : RegA) (idx : Nat)
   | ifnR (reg : RegR) (idx : Nat)
-  /-- Merge `st0` (as 0 or 1) into a register. -/
+  /-- Merge `st0` (as 0 or 1) into a register; adding it to a register above `a8` panics. -/
   | st (flag : MergeFlag) (reg : RegA) (idx : Nat)
   | stInv
   deriving DecidableEq, Repr, Inhabited
@@ -613,7 +614,8 @@ namespace CmpOp
 def size : CmpOp → Nat
   | .ifzA .. | .ifzR .. | .ifnA .. | .ifnR .. | .st .. => 2 | .stInv => 1 | _ => 3
 
-/-- `st0 :=` the comparison of two set values is `o`; false with an empty one. -/
+/-- `st0 :=` the comparison of two set values is `o`; false with an empty one; a value over 1024
+bits panics. -/
 def order (r : CoreRegs) (a b : Option Num) (o : Ordering) : AluStep :=
   match a, b with
   | some x, some y => match x.cmp y with
@@ -754,7 +756,8 @@ inductive BitwiseOp where
   | not (reg : RegAR) (idx : Nat)
   /-- Shift left by `a8`/`a16[shift]`; `st0 :=` the top bit before. -/
   | shl (a2 : RegA2) (shift : Nat) (reg : RegAR) (idx : Nat)
-  /-- Shift right, arithmetic when `signed`; `st0 :=` the low bit before. -/
+  /-- Shift right, by amplify's `i1024` rule (`I1024.shr`) when `signed`; `st0 :=` the low bit
+  before. -/
   | shrA (signed : Bool) (a2 : RegA2) (shift : Nat) (reg : RegA) (idx : Nat)
   | shrR (a2 : RegA2) (shift : Nat) (reg : RegR) (idx : Nat)
   /-- Rotate left; `st0 :=` the top bit before. -/
@@ -847,7 +850,7 @@ inductive BytesOp where
   | mov (src dst : Nat)
   | swp (reg1 reg2 : Nat)
   /-- Fill `a16[off1] … a16[off2]` (exclusive) with `a8[val]`, creating an empty string first;
-  without `extend` a string not longer than the end fails. -/
+  without `extend` a string not longer than the end fails; a start past the end panics. -/
   | fill (reg off1 off2 val : Nat) (extend : Bool)
   /-- `reg[dst] :=` the length. -/
   | len (src : Nat) (reg : RegA) (dst : Nat)
@@ -857,7 +860,8 @@ inductive BytesOp where
   /-- The `a16[n]`-th fragment where both strings hold the same bytes: offset and length into
   `a16[off]` and `a16[len]` (`con`). -/
   | con (reg1 reg2 n off len : Nat)
-  /-- `a16[0] :=` overlapping occurrences of `s16[reg2]` in `s16[reg1]`. -/
+  /-- `a16[0] :=` overlapping occurrences of `s16[reg2]` in `s16[reg1]`; an empty `s16[reg2]`
+  panics. -/
   | find (reg1 reg2 : Nat)
   /-- `reg[idx] :=` the little-endian number at offset `a16[off]`; a read past the end keeps the
   bytes it has and fails. -/

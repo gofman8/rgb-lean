@@ -228,6 +228,9 @@ def shifted (v s : Nat) (op : Instr) : Option Nat := (regs [.put .a8 0 v, .put .
   ok c && (regs c).getR .r128 0 == some 1
 #guard (regs [putR .r128 0 1, .put .a8 0 1, .bitOp (.scr .a8 0 (.r .r128) 0)]).getR .r128 0 ==
   some (2 ^ 127)
+-- a byte register rotated right sets `st0` to its low bit before
+#guard ok [putR .r128 0 1, .bitOp (.scr .a8 0 (.r .r128) 0)] &&
+  !ok [putR .r128 0 (2 ^ 127), .bitOp (.scr .a8 0 (.r .r128) 0)]
 -- an empty byte register stays empty and leaves `st0`
 #guard ok [.bitOp (.shrR .a8 0 .r128 0)] &&
   (regs [.bitOp (.shrR .a8 0 .r128 0)]).getR .r128 0 == none
@@ -263,6 +266,9 @@ def con (n : Nat) : Option Nat × Option Nat :=
 #guard (regs [puts 0 "banana", .bytesOp (.len 0 .a8 3)]).a8 3 == some 6
 #guard let c := [.bytesOp (.put 0 (List.replicate 300 0) false), .bytesOp (.len 0 .a8 3)]
   !ok c && (regs c).a8 3 == none
+-- the bound is the register's: 255 bytes fit `a8`, 256 do not
+#guard (regs [.bytesOp (.put 0 (List.replicate 255 0) false), .bytesOp (.len 0 .a8 3)]).a8 3 ==
+  some 255 && !ok [.bytesOp (.put 0 (List.replicate 256 0) false), .bytesOp (.len 0 .a8 3)]
 #guard (regs [puts 0 "banana", .put .a8 0 97, .bytesOp (.cnt 0 0 1)]).a16 1 == some 3
 #guard ok [.bytesOp (.eq 0 1)] && ok [puts 0 "a", puts 1 "a", .bytesOp (.eq 0 1)] &&
   !ok [puts 0 "a", .bytesOp (.eq 0 1)]
@@ -273,9 +279,16 @@ def con (n : Nat) : Option Nat × Option Nat :=
 #guard (regs [puts 0 "ab", .bytesOp (.mov 0 0)]).s16 0 == some (Bytes.ofString "ab")
 #guard (regs [puts 0 "abc", .bytesOp (.rev 0 1)]).s16 1 == some (Bytes.ofString "cba")
 #guard (regs [puts 0 "a", .bytesOp (.swp 0 1)]).s16 1 == some (Bytes.ofString "a")
--- `extr` into a byte register reads a little-endian number
+-- `extr` into a byte register reads a little-endian number; a read past the end keeps the bytes
+-- it has and fails; an offset at the end clears the register and fails
 #guard (regs [.bytesOp (.put 0 [1, 2] false), .put .a16 0 0, .bytesOp (.extr 0 (.r .r128) 0 0)]
   ).getR .r128 0 == some 513
+#guard let c := [.bytesOp (.put 0 [1, 2, 3] false), .put .a16 0 1,
+  .bytesOp (.extr 0 (.a .a32) 0 0)]
+  !ok c && (regs c).a32 0 == some 0x0302
+#guard let c := [.bytesOp (.put 0 [1, 2, 3] false), .put .a16 0 3, .put .a32 0 9,
+  .bytesOp (.extr 0 (.a .a32) 0 0)]
+  !ok c && (regs c).a32 0 == none
 -- `join` copies a first string onto an empty second; a nonempty second panics
 #guard (regs [puts 0 "ab", puts 1 "", .bytesOp (.join 0 1 2)]).s16 2 == some (Bytes.ofString "ab")
 #guard panics [puts 0 "ab", puts 1 "c", .bytesOp (.join 0 1 2)]
@@ -338,6 +351,18 @@ def helperSite : LibSite := ⟨"alu:helper", 0⟩
 #guard let e := runE [.ctrlOp .test, .nop] { cl0 := some 10 }
   !e.endless && !e.result.ok && e.state.ca0 == 10
 #guard ok [.ret, .nop] && !(runE [.ret, .nop]).endless
+
+/-! ## RGB opcodes -/
+
+/-- A genesis context with `k` global values of type 9. -/
+def globalsCtx (k : Nat) : VmContext :=
+  let g : Genesis := { bg with globals := OrdMap.ofList [(⟨9⟩, List.replicate k default)] }
+  { ctx with op := .genesis g }
+
+-- `cng` stores its count in `a8`: 256 global values of a type make the store panic
+#guard match exec (globalsCtx 256) ⟨"alu:test", 0⟩ {} (.cng ⟨9⟩ 0) with
+  | .panic => true | _ => false
+#guard (exec (globalsCtx 255) ⟨"alu:test", 0⟩ {} (.cng ⟨9⟩ 0)).state.a8 0 == some 255
 
 /-! ## A custom schema: a hash-locked asset -/
 
