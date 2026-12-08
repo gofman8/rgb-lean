@@ -187,7 +187,8 @@ def size : Instr → Nat
 
 /-- Complexity added to `ca0` (`InstructionSet::complexity`). -/
 def complexity : Instr → Nat
-  | .ctrlOp _ | .putOp _ => 2 | .moveOp _ | .cmpOp _ | .arithOp _ | .bitOp _ | .nop => 1
+  | .ctrlOp _ | .putOp _ => 2 | .moveOp _ | .cmpOp _ | .bitOp _ | .nop => 1
+  | .arithOp op => op.complexity
   | .bytesOp _ => 5 | .digestOp _ => 100 | .rgbOp op => op.complexity | .reserved _ => Bound.u64
 
 /-! Assembly names of the instructions the scripts use. -/

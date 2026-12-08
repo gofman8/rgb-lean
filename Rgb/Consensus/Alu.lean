@@ -1,4 +1,5 @@
 import Rgb.Consensus.Schema
+import Rgb.Consensus.Float
 
 /-!
 # AluVM
@@ -8,8 +9,9 @@ enables: no `secp256k1`): its registers, the `Number` arithmetic behind them and
 groups in the crate's order, each with its encoded size, its complexity and its semantics.
 
 * Integer registers `a8` … `a1024` and byte registers `r128` … `r8192` hold a number or nothing,
-  32 per width; the 16 string registers `s16` hold at most 65 535 bytes. Float registers and
-  instructions are not modelled.
+  32 per width; the 16 string registers `s16` hold at most 65 535 bytes; float registers
+  `f16b` … `f512`, 32 per width, hold the bits last stored and read through `RegF.read`
+  (`Rgb.Consensus.Float` computes their values).
 * An instruction reads registers as `Number`s (`Num`: bytes and a signed or unsigned layout) and
   stores results through `From<Number>`, which keeps `(min_bit_len + 7) / 8` bytes: a negative
   result in a signed layout loses the 0xFF bytes at its top (`Num.store`).
@@ -42,6 +44,12 @@ inductive RegAR where
 /-- The registers a shift amount is read from (`RegA2`). -/
 inductive RegA2 where
   | a8 | a16
+  deriving DecidableEq, Repr, Inhabited
+
+/-- An integer or a float register width (`RegAF`). -/
+inductive RegAF where
+  | a (reg : RegA)
+  | f (reg : RegF)
   deriving DecidableEq, Repr, Inhabited
 
 def RegA.ord : RegA → Nat
@@ -236,6 +244,8 @@ structure CoreRegs where
   rRegs : Array (Option Nat) := .replicate 256 none
   /-- String registers `s16`. -/
   sRegs : Array (Option Bytes) := .replicate 16 none
+  /-- Float registers, 32 per width in `RegF.ord` order: the bits last stored. -/
+  fRegs : Array (Option Nat) := .replicate 256 none
   st0 : Bool := true
   /-- Jumps, calls and `exec`s taken (a `u16`). -/
   cy0 : Nat := 0
@@ -265,6 +275,13 @@ def s16 (r : CoreRegs) (i : Nat) : Option Bytes := r.sRegs.getD (i % 16) none
 
 def setS16 (r : CoreRegs) (i : Nat) (v : Option Bytes) : CoreRegs :=
   { r with sRegs := r.sRegs.setIfInBounds (i % 16) v }
+
+def setF (r : CoreRegs) (b : RegF) (i : Nat) (v : Option Nat) : CoreRegs :=
+  { r with fRegs := r.fRegs.setIfInBounds (b.ord * 32 + i % 32) v }
+
+/-- `get_n` of a float register: the stored bits as `RegF.read` reads them. -/
+def getF (r : CoreRegs) (b : RegF) (i : Nat) : Option Nat :=
+  (r.fRegs.getD (b.ord * 32 + i % 32) none).bind b.read
 
 def a8 (r : CoreRegs) (i : Nat) : Option Nat := r.getA .a8 i
 def a16 (r : CoreRegs) (i : Nat) : Option Nat := r.getA .a16 i
@@ -375,8 +392,11 @@ end ControlFlowOp
 register reads the same way. -/
 inductive PutOp where
   | clrA (reg : RegA) (idx : Nat)
+  | clrF (reg : RegF) (idx : Nat)
   | clrR (reg : RegR) (idx : Nat)
   | putA (reg : RegA) (idx : Nat) (val : Option Nat)
+  /-- A float register keeps the bits as they are; a NaN reads as empty. -/
+  | putF (reg : RegF) (idx : Nat) (val : Option Nat)
   | putR (reg : RegR) (idx : Nat) (val : Option Nat)
   /-- Put into an empty register; a set one is kept and fails a value. -/
   | putIfA (reg : RegA) (idx : Nat) (val : Option Nat)
@@ -386,12 +406,17 @@ inductive PutOp where
 namespace PutOp
 
 def size : PutOp → Nat
-  | .clrA .. | .clrR .. => 2 | _ => 4
+  | .clrA .. | .clrF .. | .clrR .. => 2 | _ => 4
 
 def eval (r : CoreRegs) : PutOp → CoreRegs
   | .clrA reg i => r.setA reg i none
+  | .clrF reg i => r.setF reg i none
   | .clrR reg i => r.setR reg i none
   | .putA reg i v => put (.a reg) i (v.filter (· < 2 ^ reg.bits))
+  | .putF reg i v =>
+    let v := v.filter (· < 2 ^ reg.bits)
+    let r := r.setF reg i v
+    if v.isSome then r else r.failed
   | .putR reg i v => put (.r reg) i (v.filter (· < 2 ^ reg.bits))
   | .putIfA reg i v => putIf (.a reg) i (v.filter (· < 2 ^ reg.bits))
   | .putIfR reg i v => putIf (.r reg) i (v.filter (· < 2 ^ reg.bits))
@@ -408,21 +433,31 @@ end PutOp
 
 /-! ## Move -/
 
-/-- `MoveOp` (the float moves are not modelled). -/
+/-- `MoveOp`. -/
 inductive MoveOp where
   /-- Copy `idx1` to `idx2`, then clear `idx1`. -/
   | movA (reg : RegA) (idx1 idx2 : Nat)
   | dupA (reg : RegA) (idx1 idx2 : Nat)
   | swpA (reg : RegA) (idx1 idx2 : Nat)
+  /-- Float moves copy the read value: a NaN empties, -0 becomes +0. -/
+  | movF (reg : RegF) (idx1 idx2 : Nat)
+  | dupF (reg : RegF) (idx1 idx2 : Nat)
+  | swpF (reg : RegF) (idx1 idx2 : Nat)
   | movR (reg : RegR) (idx1 idx2 : Nat)
   | dupR (reg : RegR) (idx1 idx2 : Nat)
   /-- Copy into another width: `st0` says the value fit; a wider one keeps its low bytes. -/
   | cpyA (sreg : RegA) (sidx : Nat) (dreg : RegA) (didx : Nat)
   /-- `cpy` into a signed layout, stored through `From<Number>`. -/
   | cnvA (sreg : RegA) (sidx : Nat) (dreg : RegA) (didx : Nat)
+  /-- Between float widths (`RegF.cnv`). -/
+  | cnvF (sreg : RegF) (sidx : Nat) (dreg : RegF) (didx : Nat)
   | cpyR (sreg : RegR) (sidx : Nat) (dreg : RegR) (didx : Nat)
   /-- Swap an integer and a byte register, each reshaped to the other's width. -/
   | spyAR (sreg : RegA) (sidx : Nat) (dreg : RegR) (didx : Nat)
+  /-- Integer to float: a set register panics (`todo!`). -/
+  | cnvAF (sreg : RegA) (sidx : Nat) (dreg : RegF) (didx : Nat)
+  /-- Float to integer (`RegF.toInt`). -/
+  | cnvFA (sreg : RegF) (sidx : Nat) (dreg : RegA) (didx : Nat)
   deriving DecidableEq, Repr, Inhabited
 
 namespace MoveOp
@@ -445,10 +480,18 @@ def eval (r : CoreRegs) : MoveOp → AluStep
   | .movA reg i j => .next ((r.setA reg j (r.getA reg i)).setA reg i none)
   | .dupA reg i j => .next (r.setA reg j (r.getA reg i))
   | .swpA reg i j => .next ((r.setA reg j (r.getA reg i)).setA reg i (r.getA reg j))
+  | .movF reg i j => .next ((r.setF reg j (r.getF reg i)).setF reg i none)
+  | .dupF reg i j => .next (r.setF reg j (r.getF reg i))
+  | .swpF reg i j => .next ((r.setF reg j (r.getF reg i)).setF reg i (r.getF reg j))
   | .movR reg i j => .next ((r.setR reg j (r.getR reg i)).setR reg i none)
   | .dupR reg i j => .next (r.setR reg j (r.getR reg i))
   | .cpyA s i d j => copy r (.a s) i (.a d) j false
   | .cnvA s i d j => copy r (.a s) i (.a d) j true
+  | .cnvF s i d j => match r.getF s i with
+    | none => .next ((r.withSt true).setF d j none)
+    | some a => match s.cnv d a with
+      | some (v, ok) => .next ((r.withSt ok).setF d j (some v))
+      | none => .panic
   | .cpyR s i d j => copy r (.r s) i (.r d) j false
   | .spyAR s i d j =>
     -- the second reshape runs only when the first value fit (`&&`)
@@ -457,20 +500,34 @@ def eval (r : CoreRegs) : MoveOp → AluStep
     .ofOpt do
       let r ← ({ r with st0 := ok1 && ok2 } : CoreRegs).setNum (.r d) j v1
       r.setNum (.a s) i v2
+  | .cnvAF s i d j => match r.getA s i with
+    | none => .next ((r.withSt true).setF d j none)
+    | some _ => .panic
+  | .cnvFA s i d j => match r.getF s i with
+    | none => .next ((r.withSt true).setA d j none)
+    | some a => match s.toInt a d.bytes with
+      | some (v, ok) => .next ((r.withSt ok).setA d j (some v))
+      | none => .panic
 
 end MoveOp
 
 /-! ## Compare -/
 
-/-- `CmpOp` (the float comparisons are not modelled). -/
+/-- `CmpOp`. -/
 inductive CmpOp where
   /-- `st0 :=` the first value is greater; `signed` compares two's complement values. -/
   | gtA (signed : Bool) (reg : RegA) (idx1 idx2 : Nat)
   | ltA (signed : Bool) (reg : RegA) (idx1 idx2 : Nat)
+  /-- `st0 :=` the first float is greater (`RegF.order`, exact or `rounding`); false with an
+  empty register. -/
+  | gtF (rounding : Bool) (reg : RegF) (idx1 idx2 : Nat)
+  | ltF (rounding : Bool) (reg : RegF) (idx1 idx2 : Nat)
   | gtR (reg : RegR) (idx1 idx2 : Nat)
   | ltR (reg : RegR) (idx1 idx2 : Nat)
   /-- `st0 :=` equal values; `noneEq` where either register is empty. -/
   | eqA (noneEq : Bool) (reg : RegA) (idx1 idx2 : Nat)
+  /-- `st0 :=` both floats set with the same read bits, under either flag. -/
+  | eqF (rounding : Bool) (reg : RegF) (idx1 idx2 : Nat)
   | eqR (noneEq : Bool) (reg : RegR) (idx1 idx2 : Nat)
   | ifzA (reg : RegA) (idx : Nat)
   | ifzR (reg : RegR) (idx : Nat)
@@ -497,9 +554,12 @@ def order (r : CoreRegs) (a b : Option Num) (o : Ordering) : AluStep :=
 def eval (r : CoreRegs) : CmpOp → AluStep
   | .gtA sg reg i j => order r (signedAs sg (r.numA reg i)) (signedAs sg (r.numA reg j)) .gt
   | .ltA sg reg i j => order r (signedAs sg (r.numA reg i)) (signedAs sg (r.numA reg j)) .lt
+  | .gtF rd reg i j => orderF rd reg i j .gt
+  | .ltF rd reg i j => orderF rd reg i j .lt
   | .gtR reg i j => order r (r.numR reg i) (r.numR reg j) .gt
   | .ltR reg i j => order r (r.numR reg i) (r.numR reg j) .lt
   | .eqA e reg i j => .next { r with st0 := eq e (r.getA reg i) (r.getA reg j) }
+  | .eqF _ reg i j => .next { r with st0 := eq false (r.getF reg i) (r.getF reg j) }
   | .eqR e reg i j => .next { r with st0 := eq e (r.getR reg i) (r.getR reg j) }
   | .ifzA reg i => .next { r with st0 := r.getA reg i == some 0 }
   | .ifzR reg i => .next { r with st0 := r.getR reg i == some 0 }
@@ -518,6 +578,12 @@ def eval (r : CoreRegs) : CmpOp → AluStep
   | .stInv => .next { r with st0 := !r.st0 }
 where
   signedAs (sg : Bool) (n : Option Num) : Option Num := n.map fun n => { n with signed := sg }
+  orderF (rd : Bool) (reg : RegF) (i j : Nat) (o : Ordering) : AluStep :=
+    match r.getF reg i, r.getF reg j with
+    | some a, some b => match reg.order rd a b with
+      | some c => .next { r with st0 := c == o }
+      | none => .panic
+    | _, _ => .next { r with st0 := false }
   eq (noneEq : Bool) : Option Nat → Option Nat → Bool
     | some x, some y => x == y
     | _, _ => noneEq
@@ -526,24 +592,28 @@ end CmpOp
 
 /-! ## Arithmetic -/
 
-/-- `ArithmeticOp` on integer registers (the float operations are not modelled). Each sets `st0`
-to whether it stored a value. -/
+/-- `ArithmeticOp`. Each sets `st0` to whether it stored a value. -/
 inductive ArithmeticOp where
   /-- `reg[srcdst] := reg[src] + reg[srcdst]`. -/
   | addA (flags : IntFlags) (reg : RegA) (src srcdst : Nat)
+  /-- `reg[srcdst] := reg[src] + reg[srcdst]`, rounded by `round` (`RegF.arith`). -/
+  | addF (round : FRound) (reg : RegF) (src srcdst : Nat)
   /-- `reg[srcdst] := reg[src] - reg[srcdst]`. -/
   | subA (flags : IntFlags) (reg : RegA) (src srcdst : Nat)
+  | subF (round : FRound) (reg : RegF) (src srcdst : Nat)
   | mulA (flags : IntFlags) (reg : RegA) (src srcdst : Nat)
+  | mulF (round : FRound) (reg : RegF) (src srcdst : Nat)
   /-- `reg[srcdst] := reg[src] / reg[srcdst]`. -/
   | divA (flags : IntFlags) (reg : RegA) (src srcdst : Nat)
+  | divF (round : FRound) (reg : RegF) (src srcdst : Nat)
   /-- `reg2[idx2] := reg1[idx1] % reg2[idx2]`. -/
   | rem (reg1 : RegA) (idx1 : Nat) (reg2 : RegA) (idx2 : Nat)
   /-- Add a step in `-128 … 127`, unsigned and checked. -/
   | stp (reg : RegA) (idx : Nat) (step : Int)
-  /-- Negation of an unsigned value: none. -/
-  | neg (reg : RegA) (idx : Nat)
-  /-- Absolute value of an unsigned value: the value. -/
-  | abs (reg : RegA) (idx : Nat)
+  /-- Negation: none for an unsigned integer; a float flips its sign (`RegF.neg`). -/
+  | neg (reg : RegAF) (idx : Nat)
+  /-- Absolute value: an unsigned integer is kept; a float loses its sign (`RegF.abs`). -/
+  | abs (reg : RegAF) (idx : Nat)
   deriving DecidableEq, Repr, Inhabited
 
 namespace ArithmeticOp
@@ -551,15 +621,27 @@ namespace ArithmeticOp
 def size : ArithmeticOp → Nat
   | .neg .. | .abs .. => 2 | _ => 3
 
+/-- `InstructionSet::complexity`: float operations 10, the rest 1. -/
+def complexity : ArithmeticOp → Nat
+  | .addF .. | .subF .. | .mulF .. | .divF .. => 10 | _ => 1
+
 /-- Store a result in `reg[idx]` and set `st0` to whether there was one. -/
 def result (r : CoreRegs) (reg : RegA) (idx : Nat) (n : Option Num) : AluStep :=
   .ofOpt (({ r with st0 := n.isSome } : CoreRegs).setNum (.a reg) idx n)
 
+/-- Store a float result in `reg[idx]` and set `st0` to whether there was one. -/
+def resultF (r : CoreRegs) (reg : RegF) (idx : Nat) (v : Option Nat) : AluStep :=
+  .next ((r.withSt v.isSome).setF reg idx v)
+
 def eval (r : CoreRegs) : ArithmeticOp → AluStep
   | .addA f reg s d => result r reg d (both reg s d fun x y => Num.intOp .add f x y)
+  | .addF rd reg s d => floatOp reg .add rd s d
   | .subA f reg s d => result r reg d (both reg s d fun x y => Num.intOp .sub f x y)
+  | .subF rd reg s d => floatOp reg .sub rd s d
   | .mulA f reg s d => result r reg d (both reg s d fun x y => Num.intOp .mul f x y)
+  | .mulF rd reg s d => floatOp reg .mul rd s d
   | .divA f reg s d => result r reg d (both reg s d fun x y => Num.intDiv f x y)
+  | .divF rd reg s d => floatOp reg .div rd s d
   | .rem reg1 i reg2 j => match r.numA reg1 i, r.numA reg2 j with
     | some x, some y => match Num.rem x y with
       | some n => result r reg2 j n
@@ -570,13 +652,21 @@ def eval (r : CoreRegs) : ArithmeticOp → AluStep
       let k : Num := ⟨step.natAbs, x.bytes, false⟩
       if step < 0 then Num.intOp .sub {} x k else Num.intOp .add {} x k
     result r reg i n
-  | .neg reg i => result r reg i none
-  | .abs reg i => result r reg i (r.numA reg i)
+  | .neg (.a reg) i => result r reg i none
+  | .neg (.f reg) i => resultF r reg i ((r.getF reg i).bind reg.neg)
+  | .abs (.a reg) i => result r reg i (r.numA reg i)
+  | .abs (.f reg) i => resultF r reg i ((r.getF reg i).bind reg.abs)
 where
   both (reg : RegA) (s d : Nat) (f : Num → Num → Option Num) : Option Num :=
     match r.numA reg s, r.numA reg d with
     | some x, some y => f x y
     | _, _ => none
+  floatOp (reg : RegF) (o : FOp) (rd : FRound) (s d : Nat) : AluStep :=
+    match r.getF reg s, r.getF reg d with
+    | some a, some b => match reg.arith o rd a b with
+      | some v => resultF r reg d v
+      | none => .panic
+    | _, _ => resultF r reg d none
 
 end ArithmeticOp
 

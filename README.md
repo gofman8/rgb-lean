@@ -68,7 +68,7 @@ sealed with (`Lib.ProxyCrypto`, `Lib.Backup`); secrecy is assumed, not modelled.
 | Seals | `Consensus.Seal` | genesis and graph seals, witness-output seals, concealment |
 | Operations | `Consensus.Ids`, `Consensus.Operation`, `Consensus.Bundle` | genesis, transitions, assignments, global state, metadata, operation ids, transition bundles; disclosures of operations and bundles (`OpDisclose`, `BundleDisclosure`) and their disclose hashes |
 | Schemas | `Consensus.Schema`, `Consensus.Occurrences`, `Schemas.Numbers`, `Schemas.Standard`, `Schemas.Wrappers` | schema structure, occurrences; NIA, CFA, UDA, IFA, BFA and PFA with their AluVM scripts written out instruction by instruction; the rgb-schemas wrappers reading a contract's data (spec, terms, supplies, burns and their reasons, maximum supply, allocations, inflation allowances, mint rights, token data, links; the panics of a wrapper of another schema, a missing value and a burn type without a burned global, with their messages) |
-| VM | `Consensus.Alu`, `Consensus.Vm`, `Consensus.Float` | AluVM as rgb-consensus builds it: integer, byte and string registers, the soft floats its float registers would hold (amplify_apfloat's IEEE and x87 formats with their rounding modes, status, NaN, infinities, signed zeros and subnormals; half's bf16 through `f32`; the decimal text of conversions), `Number` layouts and their stores, the control flow, put, move, compare, arithmetic, bitwise, byte string and digest instructions with their sizes, complexity, `st0` and panics; the RGB opcodes (`svs`, `sas`, `sps`, `ldg`, `ldc`, `ldm`, `vts`, `plc`, ...); routines and calls between a schema's libraries; error codes from `a8[0]`; the jump counter and call stack that bound a run; bridge lock claims |
+| VM | `Consensus.Alu`, `Consensus.Vm`, `Consensus.Float` | AluVM as rgb-consensus builds it: integer, byte, string and float registers, the soft floats of the float registers (amplify_apfloat's IEEE and x87 formats with their rounding modes, status, NaN, infinities, signed zeros and subnormals; half's bf16 through `f32`; the decimal text of conversions), `Number` layouts and their stores, the control flow, put, move, compare, arithmetic, bitwise, byte string and digest instructions with their sizes, complexity, `st0` and panics; the RGB opcodes (`svs`, `sas`, `sps`, `ldg`, `ldc`, `ldm`, `vts`, `plc`, ...); routines and calls between a schema's libraries; error codes from `a8[0]`; the jump counter and call stack that bound a run; bridge lock claims |
 | Commitments | `Commit.Mpc`, `Commit.Dbc` | multi-protocol commitment trees, proofs and the merkle blocks witnesses keep (cross-sections of concealed subtrees and revealed leaves: concealment down to chosen contracts, merges, proofs and known messages); opret and tapret commitments, each in the first `OP_RETURN` or taproot output when that output is of its kind; anchors; SPV proofs, refused through a node that is a transaction |
 | Container files | `Consensus.SchemaDef`, `Ops.Container` | files with the `RGB` prefix and the magic bytes of schema definitions, contracts, transfers and validated consignments, the universal loader; the ASCII armor with its headers, checksum and base85 data, and every parse error; schema definitions with their type libraries, verified, imported into the stash and exported; legacy V0 consignments and their conversion; the files of the legacy V0 store (`stash.dat`, `state.dat`, `index.dat`) read by strict deserialization |
 | Builders | `Ops.Builder` | contract and transition builders: state named by its schema field, the strict-types check of global and metadata values, the state kind of each owned type, full inputs, values and types refused, assignments sorted by seal, the genesis validated on issue, the panics of a name or type the schema lacks |
@@ -101,7 +101,7 @@ under Model simplifications.
 | bundles of a consignment | at most `u32` | `Ops.Consignment` (checked on ingestion), `Ops.Stock` (composition) |
 | fungible amounts | `u64`, every output at least 1 | `Consensus.Vm` |
 | jumps, calls and `exec`s of a validation routine / open calls | at most 65 535 / at most 65 535 | `Consensus.Alu` |
-| a string register / integer and byte registers | at most 65 535 bytes / 32 per width | `Consensus.Alu` |
+| a string register / integer, byte and float registers | at most 65 535 bytes / 32 per width | `Consensus.Alu` |
 | MPC tree depth / cofactor attempts per depth | 0 to 31, built from 3 by default / 500 | `Commit.Mpc` |
 | ticker / unicode ticker (BFA) / name / details | 1–8 / 1–8 chars / 1–40 / 1–255 bytes | `Stl.Types` |
 | precision / attachments of a token / reject list URL | 0–18 / at most 20 / 1–8 000 | `Stl.Types` |
@@ -168,7 +168,9 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
 - `AluFloat`: the soft floats (amplify_apfloat's own `to_string` and `from_decimal_string`
   cases, rgb-aluvm's own float and bf16 arithmetic cases): ties to even, overflow by rounding
   mode, exact and inexact underflow, NaN results, signed zeros, x87 values without their
-  integer bit and their panics, orders, and conversions between widths through decimal text.
+  integer bit and their panics, orders, and conversions between widths through decimal text;
+  the float instructions in runs (sizes, complexity, `st0`, panics) and a custom schema whose
+  routine bounds a transfer's outputs with float division and conversion.
 - `Stock`: stashes through a transfer and a reorganisation; seal witnesses that
   do not merge; the SPV proofs a stash stores, keeps or drops; stored and
   composed bundle order; ancestors spending several outputs of one parent;
@@ -507,9 +509,10 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   the bound, where rgb-ops reports the decoder's error at that point; the wallet's receive
   paths do not call it. Value blobs above 65 535 bytes are left to validation's strict-types
   check.
-- The VM has no float registers or instructions. An entry or a jump into the middle of
-  an instruction fails, where AluVM decodes from that byte. A routine that makes AluVM
-  panic fails with its error code, where rgb-lib's process aborts. Library ids are
+- An entry or a jump into the middle of an instruction fails, where AluVM decodes from that
+  byte. An x87 division by a value whose fraction is zero follows a release build, where
+  `sig::div` wraps a `usize` that a debug build checks and panics on. A routine that makes
+  AluVM panic fails with its error code, where rgb-lib's process aborts. Library ids are
   symbolic: call targets are ordered by their text, where AluVM orders them by hash.
 - An issuance whose name or reject list URL holds an ASCII control character returns an
   `internal` error where rgb-lib's contract builder panics.

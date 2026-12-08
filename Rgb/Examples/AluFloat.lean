@@ -1,4 +1,4 @@
-import Rgb.Consensus.Float
+import Rgb.Examples.AluVm
 
 /-!
 # AluVM float scenarios
@@ -6,12 +6,13 @@ import Rgb.Consensus.Float
 The soft floats behind AluVM's float registers (amplify_apfloat's own `to_string` and
 `from_decimal_string` cases, rgb-aluvm's own float and bf16 arithmetic cases), the edge cases of
 rounding, overflow, underflow, NaN and signed zeros, the x87 format as its `from_bits` reads it,
-and the conversions between widths through decimal text.
+and the conversions between widths through decimal text; the float instructions in runs of the
+VM, and a custom schema whose routine bounds a transfer's outputs with float arithmetic.
 -/
 
 namespace Rgb.Examples.AluFloatScenarios
 
-open Rgb
+open Rgb Rgb.Schemas Rgb.Examples.SchemaScenarios Rgb.Examples.AluVmScenarios
 
 /-! ## Formats -/
 
@@ -186,5 +187,117 @@ def op (reg : RegF) (o : FOp) (r : FRound) (a b : Nat) : Option (Option Nat) := 
 #guard RegF.f32.neg 0x3F800000 == some 0xBF800000 && RegF.f32.neg 0 == some 0
 #guard RegF.f32.abs 0xC0000000 == some 0x40000000 && RegF.f16b.neg 0x7F80 == some 0xFF80
 #guard RegF.f512.neg 5 == none && RegF.f512.abs 5 == some 5
+
+/-! ## The instructions in the VM -/
+
+def putF (b : RegF) (i v : Nat) : Instr := .putOp (.putF b i (some v))
+
+-- sizes and complexity: clr 2 and put 4 (2); moves, conversions and comparisons 3 (1); the
+-- four operations 3 (10); neg and abs 2 (1)
+#guard [Instr.putOp (.clrF .f32 0), putF .f32 0 0].map Instr.size == [2, 4]
+#guard (Instr.moveOp (.cnvFA .f32 0 .a8 0)).size == 3 &&
+  (Instr.cmpOp (.eqF false .f64 0 1)).size == 3
+#guard (Instr.arithOp (.addF .nearestEven .f32 0 1)).complexity == 10
+#guard (Instr.arithOp (.neg (.f .f32) 0)).size == 2 &&
+  (Instr.arithOp (.neg (.f .f32) 0)).complexity == 1
+#guard (runE [putF .f32 0 0x3F800000, putF .f32 1 0x3F800000,
+  .arithOp (.addF .nearestEven .f32 0 1)]).state.ca0 == 14
+-- put keeps the bits: a NaN reads as empty without failing; a missing value fails; clr empties
+#guard (regs [putF .f32 0 0x3F800000]).getF .f32 0 == some 0x3F800000
+#guard ok [putF .f32 0 0x7FC00000] && (regs [putF .f32 0 0x7FC00000]).getF .f32 0 == none
+#guard !ok [.putOp (.putF .f32 0 none)]
+#guard (regs [putF .f32 0 0x3F800000, .putOp (.clrF .f32 0)]).getF .f32 0 == none
+-- moves copy the read value (-0 arrives as +0, a NaN empties); mov clears its source
+#guard let r := regs [putF .f64 0 0x3FF0000000000000, .moveOp (.movF .f64 0 1)]
+  r.getF .f64 0 == none && r.getF .f64 1 == some 0x3FF0000000000000
+#guard (regs [putF .f32 0 0x80000000, .moveOp (.dupF .f32 0 1)]).fRegs[2 * 32 + 1]! == some 0
+#guard (regs [putF .f32 0 0x7FC00000, putF .f32 1 1, .moveOp (.dupF .f32 0 1)]).getF .f32 1 ==
+  none
+#guard let r := regs [putF .f16 0 0x3C00, putF .f16 1 0x4000, .moveOp (.swpF .f16 0 1)]
+  r.getF .f16 0 == some 0x4000 && r.getF .f16 1 == some 0x3C00
+-- conversions: between widths `st0` is false even when exact, within one it is true; an
+-- integer register converts only when empty; a float into an integer keeps its low bytes
+-- (-2.5 is -2, inexact); bf16 into an integer and an infinite half into f32 panic
+#guard let c := [putF .f32 0 0x3F800000, .moveOp (.cnvF .f32 0 .f64 1)]
+  !ok c && (regs c).getF .f64 1 == some 0x3FF0000000000000
+#guard ok [putF .f32 0 0x3F800000, .moveOp (.cnvF .f32 0 .f32 1)]
+#guard panics [.put .a8 0 1, .moveOp (.cnvAF .a8 0 .f32 0)] && ok [.moveOp (.cnvAF .a8 0 .f32 0)]
+#guard let c := [putF .f32 0 0xC0200000, .moveOp (.cnvFA .f32 0 .a8 1)]
+  !ok c && (regs c).a8 1 == some 0xFE
+#guard panics [putF .f16b 0 0x3F80, .moveOp (.cnvFA .f16b 0 .a8 1)]
+#guard panics [putF .f16 0 0x7C00, .moveOp (.cnvF .f16 0 .f32 1)]
+-- comparisons: false with an empty register; the rounding order flips the exponent's low
+-- bit (1 is not above 0.5); eq compares read bits (-0 equals +0); an exact f256 order panics
+#guard ok [putF .f32 0 0x40000000, putF .f32 1 0x3F800000, .cmpOp (.gtF false .f32 0 1)]
+#guard !ok [putF .f32 0 0x3F800000, putF .f32 1 0x3F000000, .cmpOp (.gtF true .f32 0 1)]
+#guard !ok [putF .f32 0 0x3F800000, .cmpOp (.ltF false .f32 0 1)]
+#guard ok [putF .f32 0 0x80000000, putF .f32 1 0, .cmpOp (.eqF false .f32 0 1)]
+#guard !ok [.cmpOp (.eqF false .f32 0 1)]
+#guard panics [putF .f256 0 1, putF .f256 1 2, .cmpOp (.gtF false .f256 0 1)]
+-- arithmetic: 7 / 2 = 3.5; an overflow empties to nearest and keeps the largest value toward
+-- zero; f512 panics; neg flips the sign, and empties an f512 integer, which abs keeps
+#guard (regs [putF .f32 0 0x40E00000, putF .f32 1 0x40000000,
+  .arithOp (.divF .nearestEven .f32 0 1)]).getF .f32 1 == some 0x40600000
+#guard !ok [putF .f32 0 0x7F7FFFFF, putF .f32 1 0x40000000, .arithOp (.mulF .nearestEven .f32 0 1)]
+#guard ok [putF .f32 0 0x7F7FFFFF, putF .f32 1 0x40000000, .arithOp (.mulF .towardZero .f32 0 1)]
+#guard panics [putF .f512 0 1, putF .f512 1 2, .arithOp (.addF .nearestEven .f512 0 1)]
+#guard (regs [putF .f64 0 0x3FF0000000000000, .arithOp (.neg (.f .f64) 0)]).getF .f64 0 ==
+  some 0xBFF0000000000000
+#guard !ok [putF .f512 0 5, .arithOp (.neg (.f .f512) 0)] &&
+  ok [putF .f512 0 5, .arithOp (.abs (.f .f512) 0)]
+
+/-! ## A custom schema: outputs bounded in float arithmetic -/
+
+/-- Transfer: conservation (error 60), then at most `7 / 2` outputs, the bound divided in
+`f32` and converted toward zero into `a16` (error 61). -/
+def fcaLib : Lib where
+  id := "alu:fca"
+  code :=
+    [ .put .a8 0 60, .svs osAsset, .test, .put .a8 0 61
+    , putF .f32 0 0x40E00000, putF .f32 1 0x40000000, .arithOp (.divF .nearestEven .f32 0 1)
+    , .test, .moveOp (.cnvFA .f32 1 .a16 2), .cns osAsset 1
+    , .cmpOp (.gtA false .a16 1 2), .inv, .test, .ret ]
+
+def fca : Schema where
+  name := "FloatCappedAsset"
+  globalTypes := OrdMap.ofList
+    [ (gsNominal, global .assetSpec "spec"), (gsTerms, global .contractTerms "terms")
+    , (gsIssuedSupply, global .amount "issuedSupply") ]
+  ownedTypes := OrdMap.ofList [(osAsset, asset)]
+  genesis :=
+    { globals := OrdMap.ofList [(gsNominal, .once), (gsTerms, .once), (gsIssuedSupply, .once)]
+      assignments := OrdMap.ofList [(osAsset, .onceOrMore)]
+      validator := some niaGenesisSite }
+  transitions := OrdMap.ofList
+    [(tsTransfer, ⟨transferOf osAsset .onceOrMore (some ⟨fcaLib.id, 0⟩), "transfer"⟩)]
+  defaultAssignment := some osAsset
+
+def fcaRules : SchemaRules := ⟨fca, [niaLib, fcaLib]⟩
+
+def fg : Genesis :=
+  { schemaId := fca.schemaId, timestamp := 1713261744, chainNet := .bitcoinRegtest
+    globals := OrdMap.ofList
+      [ (gsNominal, [⟨.assetSpec spec⟩]), (gsTerms, [⟨.contractTerms terms⟩])
+      , (gsIssuedSupply, [amt 12]) ]
+    assignments := OrdMap.ofList [(osAsset, .fungible [(gseal 1, ⟨12⟩)])] }
+
+/-- Spend the genesis output into outputs of `outs`. -/
+def fcaMove (outs : List UInt64) : Transition :=
+  { contractId := fg.contractId, transitionType := tsTransfer
+    inputs := OrdSet.ofList [⟨fg.id, osAsset, 0⟩]
+    assignments := OrdMap.ofList
+      [(osAsset, .fungible (outs.zipIdx.map fun (a, i) => (wseal (i + 1), ⟨a⟩)))] }
+
+def fcaCheck (t : Transition) : Except ValidationError Status :=
+  check fcaRules fg [witness fg.contractId [coin 1] [t]]
+
+-- the rules hold the routine's library; the genesis and a transfer into three outputs validate
+#guard SchemaRules.make fca [niaLib, fcaLib] matches .ok _
+#guard check fcaRules fg [] matches .ok _
+#guard fcaCheck (fcaMove [4, 4, 4]) matches .ok _
+-- four outputs pass the float bound of 3 (error 61); a sum other than the input fails first
+-- (error 60)
+#guard failsWith (fcaCheck (fcaMove [3, 3, 3, 3])) (fcaMove [3, 3, 3, 3]).id 61
+#guard failsWith (fcaCheck (fcaMove [4, 4, 3])) (fcaMove [4, 4, 3]).id 60
 
 end Rgb.Examples.AluFloatScenarios

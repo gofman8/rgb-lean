@@ -155,10 +155,10 @@ def div (sg wr : Bool) (b : RegA) (s d : Nat) : Instr := .arithOp (.divA ⟨sg, 
 #guard (regs [.put .a8 0 200, .arithOp (.stp .a8 0 (-128))]).a8 0 == some 72
 #guard !ok [.put .a8 0 100, .arithOp (.stp .a8 0 (-128))]
 -- an unsigned value has no negation; its absolute value is itself
-#guard !ok [.put .a8 0 5, .arithOp (.neg .a8 0)] &&
-  (regs [.put .a8 0 5, .arithOp (.neg .a8 0)]).a8 0 == none
-#guard ok [.put .a8 0 5, .arithOp (.abs .a8 0)] &&
-  (regs [.put .a8 0 5, .arithOp (.abs .a8 0)]).a8 0 == some 5
+#guard !ok [.put .a8 0 5, .arithOp (.neg (.a .a8) 0)] &&
+  (regs [.put .a8 0 5, .arithOp (.neg (.a .a8) 0)]).a8 0 == none
+#guard ok [.put .a8 0 5, .arithOp (.abs (.a .a8) 0)] &&
+  (regs [.put .a8 0 5, .arithOp (.abs (.a .a8) 0)]).a8 0 == some 5
 
 /-! ## Bitwise -/
 
