@@ -287,8 +287,8 @@ def AddressNet.validFor : AddressNet → BitcoinNetwork → Bool
 /-- `Address::from_str` on the model's address text, with the text of its error. Segwit text is
 a prefix, a kind and a payload that decode (a key's name, the hex of a taproot digest's text),
 the prefix a known one (`UnknownHrp`). Any other text is read as base58, which the model writes
-as hex with no checksum: at most 50 bytes, hex, 21 bytes, a known version byte. Gives where the
-address is valid and its script. -/
+as hex with no checksum: at most 50 bytes, not empty (too short for a checksum), hex, 21 bytes, a
+known version byte. Gives where the address is valid and its script. -/
 def parseAddress (s : String) : Except String (AddressNet × Script) :=
   let segwit : Option (String × Script) := match s.splitOn ":" with
     | [hrp, kind, payload] => match kind, digestOfHex? payload with
@@ -302,6 +302,7 @@ def parseAddress (s : String) : Except String (AddressNet × Script) :=
     else .error "tried to parse an unknown hrp"
   | none =>
     if s.utf8ByteSize > 50 then .error "legacy address base58 string"
+    else if s.isEmpty then .error "base58 error"
     else match Hex.toBytes? s with
       | none => .error "base58 error"
       | some data =>

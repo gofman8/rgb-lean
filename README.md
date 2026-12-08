@@ -111,7 +111,7 @@ under Model simplifications.
 | fee rate | at least 1 sat/vB, `rate × 250` fits `u64` | `Lib.Vanilla` |
 | outputs of a transaction | at most 21 million bitcoin together | `Bitcoin.Chain` |
 | fee rate of a relayed transaction | at least the mempool's minimum (none by default); through `sendrawtransaction` at most `maxfeerate` (10 000 sat/vB by default) | `Bitcoin.Chain` |
-| coinbase maturity | 100 confirmations before a spend; until then out of the settled and spendable balances and of BDK's coin selection | `Bitcoin.Chain`, `Lib.Wallet` |
+| coinbase maturity | 100 confirmations before a spend; until then out of the settled and spendable balances and of BDK's coin selection (`create_utxos` spends it and the mempool refuses the transaction) | `Bitcoin.Chain`, `Lib.Wallet`, `Lib.Vanilla` |
 | fee estimation target | 1 to 1 008 blocks | `Lib.Contracts` |
 | a colored PSBT's output map / the allocations its inputs hold | amounts at most `u64` in total, vouts at most `u32` once shifted / at most `u64` in total | `Lib.RustOnly` |
 | full scan stop gap | 20 unused scripts in a row from index 0; Esplora checks the count after each batch of 5 scripts | `Lib.Constants`, `Lib.Bdk` |
@@ -220,14 +220,17 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   consignment its end kept handed over out of band and its transaction broadcast by the
   receiver; unspents (with their derivation indexes), transfers and assets as the listings show them; vanilla
   transactions ended twice; fee rates a node refuses; drains BDK refuses; an immature
-  coinbase output in the balances and out of the coin selection; a donated
+  coinbase output in the balances and out of the coin selection, spent by `create_utxos`, whose
+  transaction the mempool refuses; the change address `create_utxos` takes; a donated
   witness output that a Bitcoin Core sync finds and `send_btc` does not spend before its
   receive is refreshed; the
   operations that make a backup required; the sync of going online. Here and in
   `SafeHeight`, `ProxyTransfer`, `Mint` and `Multisig`, the statuses a transfer
   takes in the successive wallets are checked to be a path of the status machine.
-- `Vanilla`: sending bitcoin and draining, begun and ended: reservations, dry runs,
-  concurrent begins with disjoint inputs, BDK's branch and bound, drains spending reserved
+- `Vanilla`: sending bitcoin and draining, begun and ended: the order of a send's checks,
+  reservations, dry runs, concurrent begins with disjoint inputs, BDK's branch and bound and its
+  cost of change, dust limits by script kind, a send paying the wallet's own witness receive,
+  drains spending reserved
   inputs (a begun burn's: the asset's balance then panics) and the reservation index, which also refuses an RGB begin and a dry-run send's end
   selecting colored UTXOs a drain reserved, ends refusing another operation's PSBT, ends twice, a
   drained witness receive; `list_transactions` newest first, by type, with amounts, fees and
@@ -329,7 +332,8 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   transfers saved as plain V1 files, validated transfers removed, other files kept, a bare txid
   or undecodable data refused, the walk of a tree capped.
 - `Addresses`: segwit and base58 (P2PKH, P2SH) address text read back as scripts, of the
-  wallet's network only (base58 ones of its network kind); text that is not an address, unknown
+  wallet's network only (base58 ones of its network kind); text that is not an address (the
+  empty text too), unknown
   prefixes, base58 data of another length or version byte and unknown network names refused;
   the addresses `send_btc`, `drain_to` and a witness receive reusing an address refuse, a base58
   address paid at its output type's dust limit; another vanilla keychain giving other vanilla
@@ -506,8 +510,9 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   amount) passes the builders' check in rgb-ops.
 - Fees use a fixed size formula; dust limits are those of the output type, and an
   external script not named by its kind gets the P2WPKH limit. BDK's coin selection runs on these sizes: branch
-  and bound by effective value (ties in BDK's listing order: keychain, index, outpoint), then
-  the single random draw in that order; outputs keep the recipient first and the change last, where BDK
+  and bound by effective value (ties in the order of the blocks confirming the UTXOs, the
+  unconfirmed last, where BDK's unstable sort takes any), then the single random draw in that
+  order; outputs keep the recipient first and the change last, where BDK
   shuffles them; a payment's change takes a new vanilla address, where BDK takes its first
   revealed unused one.
 - `list_transactions` lists one block's transactions in BDK's canonical order, where BDK's

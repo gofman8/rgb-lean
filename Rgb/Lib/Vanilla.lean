@@ -119,7 +119,7 @@ def bnb (pool : List (Coin × Int)) (target costOfChange : Int) : Option (List (
   return best.map fun (b, _) =>
     (arr.toList.zip b.toList).filterMap fun (c, keep) => if keep then some c else none
 
-/-- `SingleRandomDraw` in listing order (BDK shuffles first): UTXOs taken while short of the
+/-- `SingleRandomDraw` in the order given (BDK shuffles first): UTXOs taken while short of the
 target and their own fees. -/
 def singleDraw (cands : List Coin) (feeRate target : Nat) (change : Script) :
     Result CoinSelection := Id.run do
@@ -170,8 +170,10 @@ def vanillaChange (w : Wallet) : Script × Wallet := w.vanillaAddress
 
 /-- `create_utxos_begin_impl`: the fee rate, then a vanilla fast sync unless skipped, how many
 colored outputs to make (each address taken, from the hub for a multisig wallet, before the
-transaction is built) and the PSBT of the unsigned transaction spending BDK's selectable vanilla
-outputs; unless a dry run, its inputs are reserved and a backup becomes required. -/
+transaction is built) and the PSBT of the unsigned transaction spending every vanilla UTXO BDK
+lists that no pending vanilla transaction reserves, immature coinbase outputs too (`add_utxos`,
+`manually_selected_only`); the change address is taken when there is change or with vanilla
+reuse. Unless a dry run, its inputs are reserved and a backup becomes required. -/
 def createUtxosBeginImpl (w : Wallet) (upTo : Bool) (num : Option Nat := none)
     (size : Option Nat := none) (feeRate : Nat) (dryRun : Bool := false)
     (skipSync : Bool := false) : Net (Wallet × Psbt) := do
@@ -183,7 +185,8 @@ def createUtxosBeginImpl (w : Wallet) (upTo : Bool) (num : Option Nat := none)
     let free := (w.availableAllocations w.db.reservedColored (now := some world.now)).length
     if free ≥ n then throw .allocationsAlreadyAvailable
     n := n - free
-  let inputs := w.selectableVanilla
+  let inputs := (w.localUnspents.filter fun u => u.keychain == .internal &&
+    !w.db.reservedVanilla.contains u.outpoint).map fun u => (u.outpoint, u.txout.value.toNat)
   let usable := (inputs.map (·.2)).sum
   let sz := size.getD utxoSize
   if sz == 0 then throw .invalidAmountZero
@@ -194,8 +197,7 @@ def createUtxosBeginImpl (w : Wallet) (upTo : Bool) (num : Option Nat := none)
     let (a, w') ← w.coloredOutputAddressN
     addrs := addrs ++ [a]
     w := w'
-  let (chg, w1) := w.vanillaChange
-  w := w1
+  let (chg, wChg) := w.vanillaChange
   -- drop one output at a time until the transaction is affordable
   let mut result : Option Tx := none
   let mut lastErr : Error := .insufficientBitcoins (sz * n + 1000) 0
@@ -206,6 +208,7 @@ def createUtxosBeginImpl (w : Wallet) (upTo : Bool) (num : Option Nat := none)
     | .error .outputBelowDustLimit => throw .outputBelowDustLimit
     | .error e => lastErr := e; count := count - 1
   let some tx := result | throw lastErr
+  if tx.outputs.length > count || w.data.addressReuseVanilla then w := wChg
   if !dryRun then
     w := { w with db := ← w.db.reserveVanilla tx .createUtxos }
     w := w.updateBackupInfo world.now
@@ -226,17 +229,18 @@ def checkVanillaEnd (w : Wallet) (txid : Txid) (type : WalletTransactionType) : 
     if wt.type != type then throw (.wrongOperation (toString txid))
 
 /-- End a vanilla operation with its signed PSBT (`create_utxos_end_impl`, `send_btc_end_impl`,
-`drain_to_end_impl`): `checkVanillaEnd`, finalize its row, register the wallet's colored
-outputs, extract the signed transaction (`broadcast_psbt`), broadcast it (`broadcastOn`) and
-apply it (`afterBroadcast`); a backup becomes required. Finalizing and registering cannot fail,
-so the order rgb-lib gives each end leaves the same result. Returns the colored outputs BDK
-lists for the transaction. -/
+`drain_to_end_impl`): `checkVanillaEnd`, finalize its row, register the colored outputs of a
+`create_utxos` (not taken for the payment of a witness receive), extract the signed transaction
+(`broadcast_psbt`), broadcast it (`broadcastOn`) and apply it (`afterBroadcast`); a backup becomes
+required. Finalizing and registering cannot fail, so the order rgb-lib gives each end leaves the
+same result. Returns the colored outputs BDK lists for the transaction. -/
 def vanillaEndImpl (w : Wallet) (world : World) (p : Psbt) (type : WalletTransactionType) :
     Result (Wallet × World × Nat) := do
   let txid := p.tx.txid
   w.checkVanillaEnd txid type
   let mut db := w.db.finalizeVanilla txid type
-  let colored := p.tx.outputs.zipIdx.filter fun (o, _) => w.isColored o.script
+  let colored := p.tx.outputs.zipIdx.filter fun (o, _) =>
+    type == .createUtxos && w.isColored o.script
   for (o, i) in colored do
     db := (db.setTxo (p.tx.outpoint i) o.value.toNat (exists_ := false)).2
   let tx ← extractSigned p

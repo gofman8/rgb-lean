@@ -47,6 +47,15 @@ def rowTypes (w : Wallet) : List WalletTransactionType := w.db.walletTransaction
 #guard (alice2.sendBtcBegin world0 onl payee 294 1).map (·.2.tx.outputs.length) == .ok 2
 #guard txidOf (alice2.sendBtcBegin world0 onl payee 200000 1)
   == .error (.insufficientBitcoins 200112 100000)
+-- each check before the next: online, fee rate, address, dust limit
+#guard txidOf (alice1.sendBtcBegin world0 onl "zz" 0 0) == .error .offline
+#guard txidOf (alice2.sendBtcBegin world0 onl "zz" 0 0)
+  == .error (.invalidFeeRate "value under minimum 1")
+#guard txidOf (alice2.sendBtcBegin world0 onl "zz" 0 1) == .error (.invalidAddress "base58 error")
+-- dust limits of external scripts named by their kind
+#guard [("wsh:" ++ "".pushn '0' 64, 330), ("tr:" ++ "".pushn '0' 64, 330),
+    ("pkh:" ++ "".pushn '0' 40, 546), ("sh:" ++ "".pushn '0' 40, 540), ("zz", 294)].all
+  fun (t, d) => dustLimit (.other t) == d
 
 /-- A send begin that reserves its inputs. -/
 def sb : Wallet × Psbt := (alice2.sendBtcBegin later onl payee 1000 1).toOption.get!
@@ -81,6 +90,12 @@ def bnbSend (amount : Nat) : Result (Wallet × Psbt) :=
 #guard (bnbSend 2000).map (fun (_, p) => (p.tx.inputs.map (bnbWorld.chain.output? ·.prevout),
     p.tx.outputs.length)) == .ok ([some ⟨5000, fundScript⟩], 2)
 #guard txidOf (bnbSend 6000) == .error (.insufficientBitcoins 6170 6120)
+-- the cost of change bounds a match: the 1 120-sat UTXO's excess over the target of 977 sats
+-- equals it, over that of 976 sats exceeds it
+#guard (bnbSend 977).map (fun (_, p) => (p.tx.inputs.map (bnbWorld.chain.output? ·.prevout),
+    p.tx.outputs.length)) == .ok ([some ⟨1120, fundScript⟩], 1)
+#guard (bnbSend 976).map (fun (_, p) => (p.tx.inputs.map (bnbWorld.chain.output? ·.prevout),
+    p.tx.outputs.length)) == .ok ([some ⟨5000, fundScript⟩], 2)
 
 -- the change takes vanilla #0 with vanilla reuse, else the next vanilla address
 def reuser : Wallet := { alice2 with data := { alice2.data with addressReuseVanilla := true } }
@@ -138,6 +153,15 @@ def cuDry : Wallet × Psbt :=
   (alice2.sendBtc world0 onl payee 1000 1).toOption.get!.2.2 world0.now).map (·.vanillaNext)
   == .error .cannotAbortPendingVanillaTx
 #guard (wo.sendBtc world0 ⟨0⟩ payee 1000 1).map (·.2.2) == .error .watchOnly
+/-- The script of Bob's witness receive. -/
+def witScript : Script :=
+  ((scriptBufFromRecipientId TransferScenario.witRecv.2.recipientId).toOption.join).get!
+-- Bob paying his own witness receive's script: the end registers no output before the broadcast,
+-- so the new UTXO is the receive's pending payment and its script is dropped
+#guard (TransferScenario.witRecv.1.sendBtc TransferScenario.world2 TransferScenario.bobO
+    (TransferScenario.witRecv.1.addressOf witScript) 1000 1).map (fun (w, _, t) =>
+  ((w.db.txos.find? (·.outpoint.txid == t)).map (·.pendingWitness),
+    w.db.pendingWitnessScripts.contains witScript)) == .ok (some true, false)
 
 /-! ## drain_to_begin -/
 
@@ -149,6 +173,9 @@ def cuDry : Wallet × Psbt :=
   == .error (.invalidFeeRate "value overflows")
 -- nothing to drain; inputs that do not pay the fee; an output below dust
 def emptyOn : Wallet × Online × Result Unit := alice1.goOnline { world0 with chain := {} }
+-- the recipient's dust limit before the coin selection
+#guard txidOf (emptyOn.1.sendBtcBegin { world0 with chain := {} } emptyOn.2.1 payee 293 1)
+  == .error .outputBelowDustLimit
 #guard txidOf (emptyOn.1.drainToBegin { world0 with chain := {} } emptyOn.2.1 payee 2)
   == .error (.insufficientBitcoins 22 0)
 #guard txidOf (alice2.drainToBegin world0 onl payee 1450)

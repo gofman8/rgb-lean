@@ -35,6 +35,8 @@ def onNetwork (n : BitcoinNetwork) : String := (alice0.vanillaScript 0).address?
 -- what is not an address: base58 text, too long for one, an unknown prefix; segwit text that
 -- does not decode is read as base58
 #guard Address.new "invalid" .regtest == .error (.invalidAddress "base58 error")
+-- an empty text decodes to fewer bytes than a checksum
+#guard Address.new "" .regtest == .error (.invalidAddress "base58 error")
 #guard Address.new ("".pushn 'a' 51) .regtest
   == .error (.invalidAddress "legacy address base58 string")
 #guard Address.new "xy:wpkh:payee" .regtest

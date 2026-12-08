@@ -97,6 +97,11 @@ def world1 : World := { created.2.1 with chain := created.2.1.chain.mine }
   == .error (.invalidFeeRate "value under minimum 1")
 #guard (alice3.createUtxosBegin world1 onl false (size := some 0) (feeRate := 1)).map (·.2.txid)
   == .error .invalidAmountZero
+-- the change address is taken only when there is change
+#guard (alice2.createUtxosBegin world0 onl false (some 1) (some 99800) (feeRate := 1)).map
+  (fun (w, p) => (p.tx.outputs.length, w.vanillaNext)) == .ok (1, alice2.vanillaNext)
+#guard (alice2.createUtxosBegin world0 onl false (some 1) (some 1000) (feeRate := 1)).map
+  (fun (w, p) => (p.tx.outputs.length, w.vanillaNext)) == .ok (2, alice2.vanillaNext + 1)
 -- the begin needs the wallet's session first
 #guard (alice1.createUtxosBegin world1 onl false (feeRate := 0)).map (·.2.txid) == .error .offline
 #guard (alice3.createUtxosBegin world1 ⟨0⟩ false (feeRate := 0)).map (·.2.txid)
@@ -330,6 +335,13 @@ def cbWorld (blocks : Nat) : World := { world0 with chain := cbMined.1.mineN blo
 #guard (cbAddr.2.sendBtc (cbWorld 99) onl payee 120000 1).map (·.2.2) matches .ok _
 #guard (cbAddr.2.drainTo (cbWorld 98) onl payee 1).map
   (fun (_, w, t) => (w.chain.findTx? t).map (·.inputs.length)) == .ok (some 1)
+-- `create_utxos` spends every vanilla UTXO, so the mempool refuses its transaction until then
+#guard (cbAddr.2.createUtxosBegin (cbWorld 98) onl false (feeRate := 1)).map
+  (·.2.tx.inputs.length) == .ok 2
+#guard (cbAddr.2.createUtxos (cbWorld 98) onl false (feeRate := 1)).map (·.2.2)
+  == .error (.failedBroadcast
+    s!"Electrum error: {(BroadcastError.prematureCoinbaseSpend cbMined.2).reason}")
+#guard (cbAddr.2.createUtxos (cbWorld 99) onl false (feeRate := 1)).map (·.2.2) == .ok 5
 
 /-! ## Backup info -/
 
