@@ -463,45 +463,47 @@ def kindOf (r : Result (Option OperationInfo)) : Option (Nat × String) :=
   | .ok (some i) => some (i.operationIdx, ((reprStr i.operation).takeWhile (· != '\n')).toString)
   | _ => none
 
-#guard g1.parties.map (·.hub.map (·.role)) == [some .cosigner, some .cosigner, some .cosigner,
-  some .watchOnly]
--- going online checks the hub URL, the hub (its info as the token's user), then the version
-#guard out g0 0 (fun _ => goOnline "ftp://hub.example" (.cosigner xA))
-  == .error (.multisigHubService "URL must be valid and start with http:// or https://")
-#guard out g0 0 (fun _ => goOnline "https://" (.cosigner xA))
-  == .error (.multisigHubService "URL must be valid and start with http:// or https://")
-#guard out g0 0 (fun _ => goOnline "https://:80" (.cosigner xA))
-  == .error (.multisigHubService "URL must be valid and start with http:// or https://")
-#guard out g0 0 (fun _ => goOnline "https://nohub.example" (.cosigner xA))
-  == .error (.multisigHubService "error sending request for url (https://nohub.example/info)")
--- the URL is parsed: the scheme in either case, a bracketed IPv6 host
-#guard ["HTTPS://hub.example", "https://[2001:db8:0:0:0:0:0:1]:3000"].all fun u =>
-  out { g0 with world := g0.world.withHub u (.ofKeys mkeys) } 0
-    (fun _ => goOnline u (.cosigner xA)) matches .ok _
-#guard ["http:hub.example", "https:\\hub.example", " https://hub.example/ ",
-  "https://u:p@hub.example:8080/api", "https://[::1]:3000", "https://hub%2Eexample"].all validHubUrl
-#guard !["https://a b", "https://u@", "https://hub.example:65536", "https://hub.example:8x",
-  "https://[::1", "https://[1:2]", "https://a%20b", "hub.example"].any validHubUrl
--- a host in brackets is a whole IPv6 address: eight groups, or fewer and one `::` for the rest
-#guard ["https://[1:2:3:4:5:6:7:8]:3000", "https://[::ffff:1.2.3.4]", "https://[1::]"].all
-  validHubUrl
-#guard !["https://[::1:2:3:4:5:6:7:8]", "https://[1:2:3:4:5:6:7:8:9]", "https://[::12345]",
-  "https://[ab:::ab]", "https://[::1]x", "https://[::1]]"].any validHubUrl
-#guard out g0 0 (fun _ => goOnline hubUrl (.cosigner xA) "0.2") == .error (.multisigHubService
-  "rgb-lib version mismatch: local version is 0.2 but hub requires 0.3")
-#guard out g0 0 (fun _ => goOnline hubUrl (.cosigner kD.accountXpubColored))
-  == .error (.multisigHubService "Missing or invalid credentials")
--- a wallet never online: every call that needs the hub or the session refuses
-#guard out g0 0 syncWithHub == .error .offline
-#guard out g0 0 getAddress == .error .offline
-#guard out g0 0 hubInfo == .error .offline
-#guard out g0 0 (fun o => createUtxosInit o false) == .error .offline
-#guard out g0 0 (fun o => issueAssetNia o "MSN" "Multisig NIA" 0 [1]) == .error .offline
-#guard out g0 0 (fun o => blindReceive o none .any .whatever 2000000000 []) == .error .offline
-#guard out g0 0 (fun o => respondToOperation o 1 .nack) == .error .offline
-#guard out g0 0 (fun o => failTransfers o) == .error .offline
-#guard out g0 0 (fun o => refresh o) == .error .offline
-#guard out g0 0 (fun _ => getBtcBalance none) == .error .onlineNeeded
+#guard
+  (g1.parties.map (·.hub.map (·.role)) == [some .cosigner, some .cosigner, some .cosigner,
+    some .watchOnly]) &&
+  -- going online checks the hub URL, the hub (its info as the token's user), then the version
+  (out g0 0 (fun _ => goOnline "ftp://hub.example" (.cosigner xA))
+    == .error (.multisigHubService "URL must be valid and start with http:// or https://")) &&
+  (out g0 0 (fun _ => goOnline "https://" (.cosigner xA))
+    == .error (.multisigHubService "URL must be valid and start with http:// or https://")) &&
+  (out g0 0 (fun _ => goOnline "https://:80" (.cosigner xA))
+    == .error (.multisigHubService "URL must be valid and start with http:// or https://")) &&
+  (out g0 0 (fun _ => goOnline "https://nohub.example" (.cosigner xA))
+    == .error (.multisigHubService "error sending request for url (https://nohub.example/info)")) &&
+  -- the URL is parsed: the scheme in either case, a bracketed IPv6 host
+  (["HTTPS://hub.example", "https://[2001:db8:0:0:0:0:0:1]:3000"].all fun u =>
+    out { g0 with world := g0.world.withHub u (.ofKeys mkeys) } 0
+      (fun _ => goOnline u (.cosigner xA)) matches .ok _) &&
+  (["http:hub.example", "https:\\hub.example", " https://hub.example/ ",
+    "https://u:p@hub.example:8080/api", "https://[::1]:3000", "https://hub%2Eexample"].all
+    validHubUrl) &&
+  (!["https://a b", "https://u@", "https://hub.example:65536", "https://hub.example:8x",
+    "https://[::1", "https://[1:2]", "https://a%20b", "hub.example"].any validHubUrl) &&
+  -- a host in brackets is a whole IPv6 address: eight groups, or fewer and one `::` for the rest
+  (["https://[1:2:3:4:5:6:7:8]:3000", "https://[::ffff:1.2.3.4]", "https://[1::]"].all
+    validHubUrl) &&
+  (!["https://[::1:2:3:4:5:6:7:8]", "https://[1:2:3:4:5:6:7:8:9]", "https://[::12345]",
+    "https://[ab:::ab]", "https://[::1]x", "https://[::1]]"].any validHubUrl) &&
+  (out g0 0 (fun _ => goOnline hubUrl (.cosigner xA) "0.2") == .error (.multisigHubService
+    "rgb-lib version mismatch: local version is 0.2 but hub requires 0.3")) &&
+  (out g0 0 (fun _ => goOnline hubUrl (.cosigner kD.accountXpubColored))
+    == .error (.multisigHubService "Missing or invalid credentials")) &&
+  -- a wallet never online: every call that needs the hub or the session refuses
+  (out g0 0 syncWithHub == .error .offline) &&
+  (out g0 0 getAddress == .error .offline) &&
+  (out g0 0 hubInfo == .error .offline) &&
+  (out g0 0 (fun o => createUtxosInit o false) == .error .offline) &&
+  (out g0 0 (fun o => issueAssetNia o "MSN" "Multisig NIA" 0 [1]) == .error .offline) &&
+  (out g0 0 (fun o => blindReceive o none .any .whatever 2000000000 []) == .error .offline) &&
+  (out g0 0 (fun o => respondToOperation o 1 .nack) == .error .offline) &&
+  (out g0 0 (fun o => failTransfers o) == .error .offline) &&
+  (out g0 0 (fun o => refresh o) == .error .offline) &&
+  (out g0 0 (fun _ => getBtcBalance none) == .error .onlineNeeded)
 
 /-! ### Addresses come from the hub -/
 
@@ -511,20 +513,21 @@ def gA3 : Group := step gA2 1 getAddress
 /-- The address text of vanilla index `i`. -/
 def vanillaAt (i : Nat) : String := (g1.party 0).addressOf ((g1.party 0).vanillaScript i)
 
--- each cosigner gets a fresh vanilla index; a watch-only user gets none
-#guard out g1 0 getAddress == .ok (vanillaAt 0) && out gA1 1 getAddress == .ok (vanillaAt 1)
-#guard out g1 3 getAddress == .error .multisigUserNotCosigner
-#guard (gA1.party 0).vanillaNext == 1 && (gA2.party 1).vanillaNext == 2
--- having revealed an address, a wallet reveals one index beyond the range it got
-#guard out gA2 1 getAddress == .ok (vanillaAt 2) && (gA3.party 1).vanillaNext == 4
--- a sync reveals up to the hub's last handed out index
-#guard ((step gA3 0 syncWithHub).party 0).vanillaNext == 3
--- every wallet of the group has the same scripts
-#guard (List.range 4).all fun i => (g1.party i).coloredScript 2 == (g1.party 0).coloredScript 2
--- a new address is a change to back up
-#guard (gA1.party 0).db.backupInfo.lastOperationTimestamp == g1.world.now
-#guard (hubOf g1).bumpAddressIndices (.cosigner xA) 0 true matches .error
-  ⟨"Invalid count: must be greater than 0", _⟩
+#guard
+  -- each cosigner gets a fresh vanilla index; a watch-only user gets none
+  (out g1 0 getAddress == .ok (vanillaAt 0) && out gA1 1 getAddress == .ok (vanillaAt 1)) &&
+  (out g1 3 getAddress == .error .multisigUserNotCosigner) &&
+  ((gA1.party 0).vanillaNext == 1 && (gA2.party 1).vanillaNext == 2) &&
+  -- having revealed an address, a wallet reveals one index beyond the range it got
+  (out gA2 1 getAddress == .ok (vanillaAt 2) && (gA3.party 1).vanillaNext == 4) &&
+  -- a sync reveals up to the hub's last handed out index
+  (((step gA3 0 syncWithHub).party 0).vanillaNext == 3) &&
+  -- every wallet of the group has the same scripts
+  ((List.range 4).all fun i => (g1.party i).coloredScript 2 == (g1.party 0).coloredScript 2) &&
+  -- a new address is a change to back up
+  ((gA1.party 0).db.backupInfo.lastOperationTimestamp == g1.world.now) &&
+  ((hubOf g1).bumpAddressIndices (.cosigner xA) 0 true matches .error
+    ⟨"Invalid count: must be greater than 0", _⟩)
 
 /-! ### UTXOs created: two ACKs, each wallet executes -/
 
@@ -540,26 +543,27 @@ def gU3 : Group := step (step gU2 2 syncWithHub) 2 (ackBy kC 1 psbtU)
 def gU4 : Group := syncAll gU3 [0, 1, 3]
 def gU : Group := { gU4 with world := mined gU4.world }
 
--- ten colored outputs at the colored indices the hub handed out, and the change
-#guard (out gF 0 utxosA).map (·.operationIdx) == .ok 1 && (hubOf gU1).nextExternal == 10
-#guard psbtU.tx.outputs.length == 11 && (List.range 10).all fun i =>
-  psbtU.tx.outputs.any (·.script == (gF.party 0).coloredScript i)
--- the PSBT names the cosigners' keys of each input; a cosigner's signer signs its own
-#guard psbtU.inputs.all (·.leafOrigins.length == 3)
-#guard (sign kB psbtU).inputs.all (·.tapScriptSigs.length == 1)
-#guard (sign kB psbtU).inputs.all (·.finalWitness.isNone)
--- B reviews it, ACKs it: still pending; C's ACK approves it and C executes it
-#guard kindOf (out gU1 1 syncWithHub) == some (1, "Rgb.Lib.Multisig.Operation.toReview")
-#guard (out (step gU1 1 syncWithHub) 1 (ackBy kB 1 psbtU)).map (·.operation)
-  == .ok (.pending .createUtxos none (status [xB] [] (some true)))
-#guard (out (step gU2 2 syncWithHub) 2 (ackBy kC 1 psbtU)).map (·.operation)
-  == .ok (.completed .createUtxos (toString psbtU.txid) none (status [xB, xC] [] (some true)))
-#guard gU3.world.chain.mempool.map (·.txid) == [psbtU.txid]
--- A, B and the watch-only user execute it as they sync: every wallet holds the ten UTXOs
-#guard [0, 1, 3].all fun i =>
-  kindOf (out gU3 i syncWithHub) == some (1, "Rgb.Lib.Multisig.Operation.completed")
-#guard gU.parties.all fun w => lastProcessed w == 1 &&
-  ((w.listUnspents).filter (·.utxo.colorable)).length == 10
+#guard
+  -- ten colored outputs at the colored indices the hub handed out, and the change
+  ((out gF 0 utxosA).map (·.operationIdx) == .ok 1 && (hubOf gU1).nextExternal == 10) &&
+  (psbtU.tx.outputs.length == 11 && (List.range 10).all fun i =>
+    psbtU.tx.outputs.any (·.script == (gF.party 0).coloredScript i)) &&
+  -- the PSBT names the cosigners' keys of each input; a cosigner's signer signs its own
+  (psbtU.inputs.all (·.leafOrigins.length == 3)) &&
+  ((sign kB psbtU).inputs.all (·.tapScriptSigs.length == 1)) &&
+  ((sign kB psbtU).inputs.all (·.finalWitness.isNone)) &&
+  -- B reviews it, ACKs it: still pending; C's ACK approves it and C executes it
+  (kindOf (out gU1 1 syncWithHub) == some (1, "Rgb.Lib.Multisig.Operation.toReview")) &&
+  ((out (step gU1 1 syncWithHub) 1 (ackBy kB 1 psbtU)).map (·.operation)
+    == .ok (.pending .createUtxos none (status [xB] [] (some true)))) &&
+  ((out (step gU2 2 syncWithHub) 2 (ackBy kC 1 psbtU)).map (·.operation)
+    == .ok (.completed .createUtxos (toString psbtU.txid) none (status [xB, xC] [] (some true)))) &&
+  (gU3.world.chain.mempool.map (·.txid) == [psbtU.txid]) &&
+  -- A, B and the watch-only user execute it as they sync: every wallet holds the ten UTXOs
+  ([0, 1, 3].all fun i =>
+    kindOf (out gU3 i syncWithHub) == some (1, "Rgb.Lib.Multisig.Operation.completed")) &&
+  (gU.parties.all fun w => lastProcessed w == 1 &&
+    ((w.listUnspents).filter (·.utxo.colorable)).length == 10)
 
 /-! ### An issuance: approved at once, imported by every wallet in order -/
 
@@ -568,30 +572,30 @@ def gI1 : Group := step gU 0 issueA
 def nia : String := ((out gU 0 issueA).map (·.assetId)).toOption.getD ""
 def gI : Group := syncAll gI1 [1, 2, 3]
 
-
--- without UTXOs an issuance fails before it is posted
-#guard out gA1 0 issueA == .error .insufficientAllocationSlots
-#guard (hubOf (step gA1 0 issueA)).operations.length == 0
-#guard ((hubOf gI1).operation? 2).map (·.status) == some .approved
-#guard lastProcessed (gI1.party 0) == 2 && (hubOf gI1).lastProcessed xA == 2
--- B, C and the watch-only user import it on their next sync
-#guard [1, 2, 3].all fun i => out gI1 i syncWithHub == .ok (some ⟨2, xA, .issuanceCompleted nia⟩)
-#guard gI.parties.all fun w => lastProcessed w == 2 &&
-  ((w.listAssets).nia.getD []).map (·.assetId) == [nia] &&
-  w.assetBalance nia == .ok ⟨150, 150, 150⟩
--- then they are in sync, and every cosigner marked it on the hub
-#guard out gI 1 syncWithHub == .ok none && [xA, xB, xC].all ((hubOf gI).lastProcessed · == 2)
-#guard out gI 3 hubInfo
-  == .ok { rgbLibVersion := "0.3", lastOperationIdx := some 2, userRole := .watchOnly }
--- the issued allocations sit on the same outpoints in every wallet
-#guard gI.parties.all fun w => (w.listUnspents.filter (!·.rgbAllocations.isEmpty)).map
-  (·.utxo.outpoint) == ((gI.party 0).listUnspents.filter (!·.rgbAllocations.isEmpty)).map
-  (·.utxo.outpoint)
--- the contract the hub holds, as `export_contract` writes it from any wallet
-#guard ((hubOf gI).operation? 2).map (·.files.map (·.fileType)) == some [.consignment]
-#guard ((gI.party 3).exportContract gI.world nia "/msW").map (·.2)
-  == .ok ("/msW/" ++ (nia.drop 4).toString ++ ".rgb")
-#guard out gI 3 (fun o => issueAssetNia o "X" "X" 0 [1]) == .error .multisigUserNotCosigner
+#guard
+  -- without UTXOs an issuance fails before it is posted
+  (out gA1 0 issueA == .error .insufficientAllocationSlots) &&
+  ((hubOf (step gA1 0 issueA)).operations.length == 0) &&
+  (((hubOf gI1).operation? 2).map (·.status) == some .approved) &&
+  (lastProcessed (gI1.party 0) == 2 && (hubOf gI1).lastProcessed xA == 2) &&
+  -- B, C and the watch-only user import it on their next sync
+  ([1, 2, 3].all fun i => out gI1 i syncWithHub == .ok (some ⟨2, xA, .issuanceCompleted nia⟩)) &&
+  (gI.parties.all fun w => lastProcessed w == 2 &&
+    ((w.listAssets).nia.getD []).map (·.assetId) == [nia] &&
+    w.assetBalance nia == .ok ⟨150, 150, 150⟩) &&
+  -- then they are in sync, and every cosigner marked it on the hub
+  (out gI 1 syncWithHub == .ok none && [xA, xB, xC].all ((hubOf gI).lastProcessed · == 2)) &&
+  (out gI 3 hubInfo
+    == .ok { rgbLibVersion := "0.3", lastOperationIdx := some 2, userRole := .watchOnly }) &&
+  -- the issued allocations sit on the same outpoints in every wallet
+  (gI.parties.all fun w => (w.listUnspents.filter (!·.rgbAllocations.isEmpty)).map
+    (·.utxo.outpoint) == ((gI.party 0).listUnspents.filter (!·.rgbAllocations.isEmpty)).map
+    (·.utxo.outpoint)) &&
+  -- the contract the hub holds, as `export_contract` writes it from any wallet
+  (((hubOf gI).operation? 2).map (·.files.map (·.fileType)) == some [.consignment]) &&
+  (((gI.party 3).exportContract gI.world nia "/msW").map (·.2)
+    == .ok ("/msW/" ++ (nia.drop 4).toString ++ ".rgb")) &&
+  (out gI 3 (fun o => issueAssetNia o "X" "X" 0 [1]) == .error .multisigUserNotCosigner)
 
 /-! ### A send: two ACKs needed -/
 
@@ -618,65 +622,66 @@ def doneS (i : Nat) (my : Option Bool) : Multisig.Operation :=
   .completed .sendRgb (toString psbtS.txid) (detailsOf i) (status [xA, xB] [] my)
 def gS4 : Group := syncAll gS3 [1, 2, 3]
 
--- an out-of-band recipient is refused: a multisig wallet has no out-of-band exchange
-#guard out gS0 0 (fun o => sendInit o [(nia, [{ toBob with transportEndpoints := [] }])] false 1
-  1 opExp endpoint) == .error .unsupportedTransportType
-#guard (out gS0 0 sendA).map (·.operationIdx) == .ok 3
-#guard ((hubOf gS1).operation? 3).map (·.status) == some .pending
--- the begin took its change address from the hub; the initiator's post is no ACK
-#guard (hubOf gS1).nextExternal == (hubOf gS0).nextExternal + 1
-#guard ((hubOf gS1).operation? 3).map (·.votes.all (·.2.ack.isNone)) == some true
--- the hub holds its fascia, its data and its PSBT, with the operation seed
-#guard ((hubOf gS1).operation? 3).map (·.files.map (·.fileType))
-  == some [.fascia, .operationData, .operationPsbt]
--- one pending operation at a time: a second init is refused, its addresses stay taken
-#guard out gS1 0 (fun o => createUtxosInit o false (some 1)) == .error .multisigOperationInProgress
-#guard out gS1 1 (fun o => sendBtcInit o (vanillaAt 0) 1000) == .error .multisigOperationInProgress
-#guard (hubOf (step gS1 0 fun o => createUtxosInit o false (some 1))).nextExternal
-  == (hubOf gS1).nextExternal + 1
--- a watch-only user cannot answer or initiate
-#guard out gS1 3 (fun o => respondToOperation o 3 .nack) == .error .multisigUserNotCosigner
-#guard out gS1 3 (fun o => createUtxosInit o false) == .error .multisigUserNotCosigner
--- B syncs: the send is to review, with its PSBT and its details
-#guard (out gS1 1 syncWithHub).map (·.map (·.operation))
-  == .ok (some (.toReview .sendRgb psbtS detailsS (status [] [] none)))
-#guard detailsS.map (fun d => (d.minConfirmations, d.isDonation, d.burnReason))
-  == some (1, false, none)
--- an ACK needs a PSBT that parses, with a signature, of the operation's transaction
-#guard out gS1 1 (fun o => respondToOperation o 3 (.ack (.ok psbtS)))
-  == .error (.invalidPsbt "PSBT has no signatures")
-#guard out gS1 1 (ackBy kB 3 psbtU) == .error (.invalidPsbt "PSBT unrelated to operation")
-#guard out gS1 1 (fun o => respondToOperation o 3 (.ack (.error psbtParseError)))
-  == .error (.invalidPsbt psbtParseError)
-#guard out gS1 1 (fun o => respondToOperation o 9 .nack) == .error (.multisigOperationNotFound 9)
--- B's ACK is one of two: the send stays pending, B's sync returns it again
-#guard (out (step gS1 1 syncWithHub) 1 (ackBy kB 3 psbtS)).map (·.operation)
-  == .ok (.pending .sendRgb detailsS (status [xB] [] (some true)))
-#guard (out gS2 1 syncWithHub).map (·.map (·.operation))
-  == .ok (some (.pending .sendRgb detailsS (status [xB] [] (some true))))
-#guard lastProcessed ((step gS2 1 syncWithHub).party 1) == 2
-#guard out gS2 1 (fun o => respondToOperation o 3 .nack)
-  == .error (.multisigCannotRespondToOperation "already responded")
--- A's ACK reaches the threshold: the hub approves, A executes the send and marks it
-#guard (out gS2 0 (ackBy kA 3 psbtS)).map (·.operation) == .ok (doneS 0 (some true))
-#guard ((hubOf gS3).operation? 3).map (·.status) == some .approved
-#guard lastProcessed (gS3.party 0) == 3
--- the hub lists B's PSBT twice and A's once: three PSBTs to combine
-#guard ((hubOf gS3).operation? 3).map (fun op =>
-  (((hubOf gS3).view op none).files.filter (·.fileType == .responsePsbt)).length) == some 3
--- C's NACK after the approval is refused and changes nothing
-#guard out gS3 2 (fun o => respondToOperation o 3 .nack)
-  == .error (.multisigCannotRespondToOperation "not pending")
-#guard hubOf (step gS3 2 fun o => respondToOperation o 3 .nack) == hubOf gS3
--- B, C and the watch-only user execute the send when they sync
-#guard (out gS3 1 syncWithHub).map (·.map (·.operation)) == .ok (some (doneS 1 (some true)))
-#guard (out gS3 2 syncWithHub).map (·.map (·.operation)) == .ok (some (doneS 2 none))
-#guard (out gS3 3 syncWithHub).map (·.map (·.operation)) == .ok (some (doneS 3 none))
--- every wallet has the send as batch 2, waiting for its recipient; the sync empties hub_ops
-#guard gS4.parties.all fun w => lastProcessed w == 3 &&
-  (w.db.batch? 2).map (·.status) == some .waitingCounterparty
-#guard (gS4.world.filesOf (gS4.party 1).walletDir).hubOps.isEmpty &&
-  !(gS4.world.filesOf (gS4.party 0).walletDir).hubOps.isEmpty
+#guard
+  -- an out-of-band recipient is refused: a multisig wallet has no out-of-band exchange
+  (out gS0 0 (fun o => sendInit o [(nia, [{ toBob with transportEndpoints := [] }])] false 1
+    1 opExp endpoint) == .error .unsupportedTransportType) &&
+  ((out gS0 0 sendA).map (·.operationIdx) == .ok 3) &&
+  (((hubOf gS1).operation? 3).map (·.status) == some .pending) &&
+  -- the begin took its change address from the hub; the initiator's post is no ACK
+  ((hubOf gS1).nextExternal == (hubOf gS0).nextExternal + 1) &&
+  (((hubOf gS1).operation? 3).map (·.votes.all (·.2.ack.isNone)) == some true) &&
+  -- the hub holds its fascia, its data and its PSBT, with the operation seed
+  (((hubOf gS1).operation? 3).map (·.files.map (·.fileType))
+    == some [.fascia, .operationData, .operationPsbt]) &&
+  -- one pending operation at a time: a second init is refused, its addresses stay taken
+  (out gS1 0 (fun o => createUtxosInit o false (some 1)) == .error .multisigOperationInProgress) &&
+  (out gS1 1 (fun o => sendBtcInit o (vanillaAt 0) 1000) == .error .multisigOperationInProgress) &&
+  ((hubOf (step gS1 0 fun o => createUtxosInit o false (some 1))).nextExternal
+    == (hubOf gS1).nextExternal + 1) &&
+  -- a watch-only user cannot answer or initiate
+  (out gS1 3 (fun o => respondToOperation o 3 .nack) == .error .multisigUserNotCosigner) &&
+  (out gS1 3 (fun o => createUtxosInit o false) == .error .multisigUserNotCosigner) &&
+  -- B syncs: the send is to review, with its PSBT and its details
+  ((out gS1 1 syncWithHub).map (·.map (·.operation))
+    == .ok (some (.toReview .sendRgb psbtS detailsS (status [] [] none)))) &&
+  (detailsS.map (fun d => (d.minConfirmations, d.isDonation, d.burnReason))
+    == some (1, false, none)) &&
+  -- an ACK needs a PSBT that parses, with a signature, of the operation's transaction
+  (out gS1 1 (fun o => respondToOperation o 3 (.ack (.ok psbtS)))
+    == .error (.invalidPsbt "PSBT has no signatures")) &&
+  (out gS1 1 (ackBy kB 3 psbtU) == .error (.invalidPsbt "PSBT unrelated to operation")) &&
+  (out gS1 1 (fun o => respondToOperation o 3 (.ack (.error psbtParseError)))
+    == .error (.invalidPsbt psbtParseError)) &&
+  (out gS1 1 (fun o => respondToOperation o 9 .nack) == .error (.multisigOperationNotFound 9)) &&
+  -- B's ACK is one of two: the send stays pending, B's sync returns it again
+  ((out (step gS1 1 syncWithHub) 1 (ackBy kB 3 psbtS)).map (·.operation)
+    == .ok (.pending .sendRgb detailsS (status [xB] [] (some true)))) &&
+  ((out gS2 1 syncWithHub).map (·.map (·.operation))
+    == .ok (some (.pending .sendRgb detailsS (status [xB] [] (some true))))) &&
+  (lastProcessed ((step gS2 1 syncWithHub).party 1) == 2) &&
+  (out gS2 1 (fun o => respondToOperation o 3 .nack)
+    == .error (.multisigCannotRespondToOperation "already responded")) &&
+  -- A's ACK reaches the threshold: the hub approves, A executes the send and marks it
+  ((out gS2 0 (ackBy kA 3 psbtS)).map (·.operation) == .ok (doneS 0 (some true))) &&
+  (((hubOf gS3).operation? 3).map (·.status) == some .approved) &&
+  (lastProcessed (gS3.party 0) == 3) &&
+  -- the hub lists B's PSBT twice and A's once: three PSBTs to combine
+  (((hubOf gS3).operation? 3).map (fun op =>
+    (((hubOf gS3).view op none).files.filter (·.fileType == .responsePsbt)).length) == some 3) &&
+  -- C's NACK after the approval is refused and changes nothing
+  (out gS3 2 (fun o => respondToOperation o 3 .nack)
+    == .error (.multisigCannotRespondToOperation "not pending")) &&
+  (hubOf (step gS3 2 fun o => respondToOperation o 3 .nack) == hubOf gS3) &&
+  -- B, C and the watch-only user execute the send when they sync
+  ((out gS3 1 syncWithHub).map (·.map (·.operation)) == .ok (some (doneS 1 (some true)))) &&
+  ((out gS3 2 syncWithHub).map (·.map (·.operation)) == .ok (some (doneS 2 none))) &&
+  ((out gS3 3 syncWithHub).map (·.map (·.operation)) == .ok (some (doneS 3 none))) &&
+  -- every wallet has the send as batch 2, waiting for its recipient; the sync empties hub_ops
+  (gS4.parties.all fun w => lastProcessed w == 3 &&
+    (w.db.batch? 2).map (·.status) == some .waitingCounterparty) &&
+  ((gS4.world.filesOf (gS4.party 1).walletDir).hubOps.isEmpty &&
+    !(gS4.world.filesOf (gS4.party 0).walletDir).hubOps.isEmpty)
 
 /-! ### Transfer decisions: the first one registered wins -/
 
@@ -693,25 +698,26 @@ def gD : Group :=
 def refreshed2 (g : Group) (i : Nat) : Result (Option TransferStatus) :=
   (out g i fun o => refresh o).map fun l => (l.lookup 2).bind (·.updatedStatus)
 
--- before any decision the watch-only user waits
-#guard refreshed2 gD0 3 == .ok none
--- A accepts the send first (its recipient ACKed) and broadcasts it
-#guard refreshed2 gD0 0 == .ok (some .waitingConfirmations)
-#guard ((hubOf gD1).transferStatus.lookup 2).map (fun s => (s.cosignerXpub, s.accepted))
-  == some (xA, true)
--- C can no longer register a failure; its fail refreshes the transfer, which moves on
-#guard out gD1 2 (fun _ => net ((gD1.party 2).setHubFailStatus 2))
-  == .error .multisigTransferStatusMismatch
-#guard out gD1 2 (fun o => failTransfers o (some 2)) == .error .cannotFailBatchTransfer
-#guard (((step gD1 2 fun o => failTransfers o (some 2)).party 2).db.batch? 2).map (·.status)
-  == some .waitingConfirmations
-#guard out gD1 3 (fun o => failTransfers o (some 2)) == .error .multisigUserNotCosigner
--- the others follow the acceptance; once mined, every wallet settles the send
-#guard [1, 2, 3].all fun i => refreshed2 gD1 i == .ok (some .waitingConfirmations)
-#guard gD.parties.all fun w => (w.db.batch? 2).map (·.status) == some .settled &&
-  w.assetBalance nia == .ok ⟨110, 110, 110⟩
--- A's send: executed, accepted, settled, a path of the status machine
-#guard validPath false [.waitingCounterparty, .waitingConfirmations, .settled]
+#guard
+  -- before any decision the watch-only user waits
+  (refreshed2 gD0 3 == .ok none) &&
+  -- A accepts the send first (its recipient ACKed) and broadcasts it
+  (refreshed2 gD0 0 == .ok (some .waitingConfirmations)) &&
+  (((hubOf gD1).transferStatus.lookup 2).map (fun s => (s.cosignerXpub, s.accepted))
+    == some (xA, true)) &&
+  -- C can no longer register a failure; its fail refreshes the transfer, which moves on
+  (out gD1 2 (fun _ => net ((gD1.party 2).setHubFailStatus 2))
+    == .error .multisigTransferStatusMismatch) &&
+  (out gD1 2 (fun o => failTransfers o (some 2)) == .error .cannotFailBatchTransfer) &&
+  ((((step gD1 2 fun o => failTransfers o (some 2)).party 2).db.batch? 2).map (·.status)
+    == some .waitingConfirmations) &&
+  (out gD1 3 (fun o => failTransfers o (some 2)) == .error .multisigUserNotCosigner) &&
+  -- the others follow the acceptance; once mined, every wallet settles the send
+  ([1, 2, 3].all fun i => refreshed2 gD1 i == .ok (some .waitingConfirmations)) &&
+  (gD.parties.all fun w => (w.db.batch? 2).map (·.status) == some .settled &&
+    w.assetBalance nia == .ok ⟨110, 110, 110⟩) &&
+  -- A's send: executed, accepted, settled, a path of the status machine
+  (validPath false [.waitingCounterparty, .waitingConfirmations, .settled])
 
 /-! ### NACKs: two of three discard -/
 
@@ -727,32 +733,33 @@ def gN : Group :=
   let g := step (step g 2 syncWithHub) 2 fun o => respondToOperation o 5 .nack
   syncAll g [0, 1, 2, 3, 3]
 
-#guard (out (step gN1 1 syncWithHub) 1 fun o => respondToOperation o 4 .nack).map (·.operation)
-  == .ok (.pending .createUtxos none (status [] [xB] (some false)))
--- the second NACK: the ACKs can no longer reach the threshold, the hub discards
-#guard (out (step gN2 2 syncWithHub) 2 fun o => respondToOperation o 4 .nack).map (·.operation)
-  == .ok (.discarded .createUtxos none (status [] [xB, xC] (some false)))
-#guard ((hubOf gN3).operation? 4).map (·.status) == some .discarded
--- a cosigner that has not processed every operation cannot initiate
-#guard out gN3 0 sendBtcA == .error .multisigOperationInProgress
--- the initiator skips it when syncing: nothing is executed
-#guard (out gN3 0 syncWithHub).map (·.map (·.operation))
-  == .ok (some (.discarded .createUtxos none (status [] [xB, xC] none)))
-#guard lastProcessed (gN4.party 0) == 4 && (gN4.party 0).db.walletTransactions.length
-  == (gN3.party 0).db.walletTransactions.length
--- a cosigner answers only the next operation it has to process: B has not processed 4
-#guard ((hubOf gN5).operation? 5).map (·.status) == some .pending
-#guard out gN5 1 (fun o => respondToOperation o 5 .nack) == .error
-  (.multisigCannotRespondToOperation
-    "Cannot respond to operation: operation is not the next one to be processed")
-#guard gN.parties.all (lastProcessed · == 5) && (hubOf gN).lastOperationIdx == some 5
--- the hub refuses to mark a pending operation, or the same one twice, and an ACK without PSBT
-#guard (hubOf gS1).markProcessed (.cosigner xB) 3 matches .error
-  ⟨"Cannot mark operation as processed: a pending operation cannot be marked as processed", _⟩
-#guard (hubOf gI).markProcessed (.cosigner xB) 2 matches .error
-  ⟨"Cannot mark operation as processed: already marked this operation as processed", _⟩
-#guard (hubOf gS1).respond (.cosigner xB) 3 true none matches .error
-  ⟨"Invalid request: ACK requires PSBT file", _⟩
+#guard
+  ((out (step gN1 1 syncWithHub) 1 fun o => respondToOperation o 4 .nack).map (·.operation)
+    == .ok (.pending .createUtxos none (status [] [xB] (some false)))) &&
+  -- the second NACK: the ACKs can no longer reach the threshold, the hub discards
+  ((out (step gN2 2 syncWithHub) 2 fun o => respondToOperation o 4 .nack).map (·.operation)
+    == .ok (.discarded .createUtxos none (status [] [xB, xC] (some false)))) &&
+  (((hubOf gN3).operation? 4).map (·.status) == some .discarded) &&
+  -- a cosigner that has not processed every operation cannot initiate
+  (out gN3 0 sendBtcA == .error .multisigOperationInProgress) &&
+  -- the initiator skips it when syncing: nothing is executed
+  ((out gN3 0 syncWithHub).map (·.map (·.operation))
+    == .ok (some (.discarded .createUtxos none (status [] [xB, xC] none)))) &&
+  (lastProcessed (gN4.party 0) == 4 && (gN4.party 0).db.walletTransactions.length
+    == (gN3.party 0).db.walletTransactions.length) &&
+  -- a cosigner answers only the next operation it has to process: B has not processed 4
+  (((hubOf gN5).operation? 5).map (·.status) == some .pending) &&
+  (out gN5 1 (fun o => respondToOperation o 5 .nack) == .error
+    (.multisigCannotRespondToOperation
+      "Cannot respond to operation: operation is not the next one to be processed")) &&
+  (gN.parties.all (lastProcessed · == 5) && (hubOf gN).lastOperationIdx == some 5) &&
+  -- the hub refuses to mark a pending operation, or the same one twice, and an ACK without PSBT
+  ((hubOf gS1).markProcessed (.cosigner xB) 3 matches .error
+    ⟨"Cannot mark operation as processed: a pending operation cannot be marked as processed", _⟩) &&
+  ((hubOf gI).markProcessed (.cosigner xB) 2 matches .error
+    ⟨"Cannot mark operation as processed: already marked this operation as processed", _⟩) &&
+  ((hubOf gS1).respond (.cosigner xB) 3 true none matches .error
+    ⟨"Invalid request: ACK requires PSBT file", _⟩)
 
 /-! ### A legacy operation blocks the sync -/
 
@@ -765,10 +772,11 @@ def legacyHub : Hub :=
   | .error _ => hubOf gN
 def gL : Group := { gN with world := gN.world.withHub hubUrl legacyHub }
 
-#guard out gL 1 syncWithHub == .error (.multisigLegacyOperation 6)
--- it is not marked processed, so every sync stops at it
-#guard out (step gL 1 syncWithHub) 1 syncWithHub == .error (.multisigLegacyOperation 6)
-#guard lastProcessed ((step gL 1 syncWithHub).party 1) == 5
+#guard
+  (out gL 1 syncWithHub == .error (.multisigLegacyOperation 6)) &&
+  -- it is not marked processed, so every sync stops at it
+  (out (step gL 1 syncWithHub) 1 syncWithHub == .error (.multisigLegacyOperation 6)) &&
+  (lastProcessed ((step gL 1 syncWithHub).party 1) == 5)
 
 /-! ### A witness receive every wallet imports, failed by its cosigner -/
 
@@ -779,25 +787,27 @@ def recvC : ReceiveData := (out gN 2 rcvC).toOption.getD default
 def gR2 : Group := syncAll gR1 [0, 1, 3]
 def gR3 : Group := step gR2 2 fun o => failTransfers o (some recvC.batchTransferIdx)
 
--- no out-of-band exchange; a receive amount policy other than `whatever` needs an amount
-#guard out gN 2 (fun o => witnessReceive o none .any .whatever (gN.world.now + 86400) [])
-  == .error .unsupportedTransportType
-#guard out gN 2 (fun o => blindReceive o none .any .exact (gN.world.now + 86400) [endpoint])
-  == .error .noReceiveAmount
--- C's receive takes the next colored address from the hub; it is approved at once
-#guard recvC.address == some ((gN.party 2).addressOf
-  ((gN.party 2).coloredScript (hubOf gN).nextExternal))
-#guard (hubOf gR1).nextExternal == (hubOf gN).nextExternal + 1 && recvC.batchTransferIdx == 3
--- the others import it as batch 3 with the same receive data
-#guard [0, 1, 3].all fun i =>
-  (out gR1 i syncWithHub).map (·.map (·.operation)) == .ok (some (.witnessReceiveCompleted recvC))
-#guard gR2.parties.all fun w => (w.db.batch? 3).map (·.status) == some .waitingCounterparty
--- C fails it first: the others fail it on their refresh
-#guard ((gR3.party 2).db.batch? 3).map (·.status) == some .failed
-#guard [0, 1, 3].all fun i => (out gR3 i fun o => refresh o).map (fun l =>
-  (l.lookup 3).bind (·.updatedStatus)) == .ok (some .failed)
--- B's acceptance would now be a mismatch: it fails the transfer
-#guard (out gR3 1 fun _ => net ((gR3.party 1).hubAcceptStatus 3)) == .ok (some false)
+#guard
+  -- no out-of-band exchange; a receive amount policy other than `whatever` needs an amount
+  (out gN 2 (fun o => witnessReceive o none .any .whatever (gN.world.now + 86400) [])
+    == .error .unsupportedTransportType) &&
+  (out gN 2 (fun o => blindReceive o none .any .exact (gN.world.now + 86400) [endpoint])
+    == .error .noReceiveAmount) &&
+  -- C's receive takes the next colored address from the hub; it is approved at once
+  (recvC.address == some ((gN.party 2).addressOf
+    ((gN.party 2).coloredScript (hubOf gN).nextExternal))) &&
+  ((hubOf gR1).nextExternal == (hubOf gN).nextExternal + 1 && recvC.batchTransferIdx == 3) &&
+  -- the others import it as batch 3 with the same receive data
+  ([0, 1, 3].all fun i =>
+    (out gR1 i syncWithHub).map (·.map (·.operation))
+      == .ok (some (.witnessReceiveCompleted recvC))) &&
+  (gR2.parties.all fun w => (w.db.batch? 3).map (·.status) == some .waitingCounterparty) &&
+  -- C fails it first: the others fail it on their refresh
+  (((gR3.party 2).db.batch? 3).map (·.status) == some .failed) &&
+  ([0, 1, 3].all fun i => (out gR3 i fun o => refresh o).map (fun l =>
+    (l.lookup 3).bind (·.updatedStatus)) == .ok (some .failed)) &&
+  -- B's acceptance would now be a mismatch: it fails the transfer
+  ((out gR3 1 fun _ => net ((gR3.party 1).hubAcceptStatus 3)) == .ok (some false))
 
 /-! ### Receive data the cosigners import -/
 
@@ -813,20 +823,6 @@ def rcvData (invoice : String) (secretSeal : Option GraphSeal := none)
 def imported (witness : Bool) (files : List FileMetadata) : Result ReceiveData :=
   ((importReceive (gN.party 1) witness files).exec gN.world).1.map (·.2)
 
--- the invoice is read first, before the seal and the seed
-#guard imported true (rcvData "rgb:inv") matches .error (.invalidInvoice _)
-#guard imported false (rcvData "rgb:inv" none (some "zz")) matches .error (.invalidInvoice _)
--- then a blind receive needs its seal and a witness receive pays an output
-#guard imported false (rcvData recvC.invoice) == .error (unexpected "secret seal not found")
--- the seed comes last
-#guard imported true (rcvData recvC.invoice none (some "zz"))
-  == .error (unexpected "invalid operation seed")
-#guard imported true [] == .error (unexpected "receive data not found")
-#guard imported true [FileMetadata.ofContent .operationData xC .invalid]
-  == .error (unexpected "invalid receive data")
--- the recipient id and the public key are the invoice's, whatever the seed
-#guard (imported true (rcvData recvC.invoice)).map (fun d => (d.recipientId, d.publicKey))
-  == .ok (recvC.recipientId, recvC.publicKey)
 
 /-- The hub after C posts a witness receive whose invoice does not parse. -/
 def badReceiveHub : Hub :=
@@ -837,20 +833,36 @@ def badReceiveHub : Hub :=
   | .error _ => hubOf gN
 def gBad : Group := { gN with world := gN.world.withHub hubUrl badReceiveHub }
 
--- it fails before it is marked processed, so every sync stops at it
-#guard out gBad 1 syncWithHub matches .error (.invalidInvoice _)
-#guard lastProcessed ((step gBad 1 syncWithHub).party 1) == 5
+#guard
+  -- the invoice is read first, before the seal and the seed
+  (imported true (rcvData "rgb:inv") matches .error (.invalidInvoice _)) &&
+  (imported false (rcvData "rgb:inv" none (some "zz")) matches .error (.invalidInvoice _)) &&
+  -- then a blind receive needs its seal and a witness receive pays an output
+  (imported false (rcvData recvC.invoice) == .error (unexpected "secret seal not found")) &&
+  -- the seed comes last
+  (imported true (rcvData recvC.invoice none (some "zz"))
+    == .error (unexpected "invalid operation seed")) &&
+  (imported true [] == .error (unexpected "receive data not found")) &&
+  (imported true [FileMetadata.ofContent .operationData xC .invalid]
+    == .error (unexpected "invalid receive data")) &&
+  -- the recipient id and the public key are the invoice's, whatever the seed
+  ((imported true (rcvData recvC.invoice)).map (fun d => (d.recipientId, d.publicKey))
+    == .ok (recvC.recipientId, recvC.publicKey)) &&
+  -- it fails before it is marked processed, so every sync stops at it
+  (out gBad 1 syncWithHub matches .error (.invalidInvoice _)) &&
+  (lastProcessed ((step gBad 1 syncWithHub).party 1) == 5)
 
 /-! ### A send failed before a cosigner processes it -/
 
 /-- A fails the send it executed; B has not processed it yet. -/
 def gF1 : Group := step gS3 0 fun o => failTransfers o (some 2)
 
-#guard out gS3 0 (fun o => failTransfers o (some 2)) == .ok true
-#guard ((hubOf gF1).transferStatus.lookup 2).map (·.accepted) == some false
--- B's sync executes the send, then its refresh fails it as registered
-#guard (out gF1 1 syncWithHub).map (·.map (·.operation)) == .ok (some (doneS 1 (some true)))
-#guard (((step gF1 1 syncWithHub).party 1).db.batch? 2).map (·.status) == some .failed
+#guard
+  (out gS3 0 (fun o => failTransfers o (some 2)) == .ok true) &&
+  (((hubOf gF1).transferStatus.lookup 2).map (·.accepted) == some false) &&
+  -- B's sync executes the send, then its refresh fails it as registered
+  ((out gF1 1 syncWithHub).map (·.map (·.operation)) == .ok (some (doneS 1 (some true)))) &&
+  ((((step gF1 1 syncWithHub).party 1).db.batch? 2).map (·.status) == some .failed)
 
 /-! ### An approved operation the wallet's descriptors cannot finalize -/
 
@@ -862,15 +874,16 @@ def psbtO : Psbt := ((out gN 0 sendBtcA).map (·.psbt)).toOption.getD default
 def gO1 : Group := step (step (step gN 0 sendBtcA) 1 syncWithHub) 1 (ackBy kB 6 psbtO)
 def gO2 : Group := step gO1 0 fun o => respondToOperation o 6 (.ack (.ok (outsider psbtO)))
 
--- the second ACK approves the operation, but B's signature alone does not satisfy `multi_a`
-#guard out gO1 0 (fun o => respondToOperation o 6 (.ack (.ok (outsider psbtO))))
-  == .error .cannotFinalizePsbt
-#guard ((hubOf gO2).operation? 6).map (·.status) == some .approved
--- it is not marked processed: every sync stops there
-#guard out gO2 0 syncWithHub == .error .cannotFinalizePsbt && lastProcessed (gO2.party 0) == 5
--- NIA supports no burn: the begin refuses it, nothing is posted
-#guard out gN 0 (fun o => burnInit o nia 1 none) == .error (.unsupportedBurn .nia)
-#guard out gN 0 (fun o => inflateInit o nia [5]) == .error (.unsupportedInflation .nia)
+#guard
+  -- the second ACK approves the operation, but B's signature alone does not satisfy `multi_a`
+  (out gO1 0 (fun o => respondToOperation o 6 (.ack (.ok (outsider psbtO))))
+    == .error .cannotFinalizePsbt) &&
+  (((hubOf gO2).operation? 6).map (·.status) == some .approved) &&
+  -- it is not marked processed: every sync stops there
+  (out gO2 0 syncWithHub == .error .cannotFinalizePsbt && lastProcessed (gO2.party 0) == 5) &&
+  -- NIA supports no burn: the begin refuses it, nothing is posted
+  (out gN 0 (fun o => burnInit o nia 1 none) == .error (.unsupportedBurn .nia)) &&
+  (out gN 0 (fun o => inflateInit o nia [5]) == .error (.unsupportedInflation .nia))
 
 /-! ### Inflation and burn of an IFA asset -/
 
@@ -888,22 +901,23 @@ def reason : String := String.ofList (List.replicate 64 'a')
 def burnA (o : Online) : WalletM InitOperationResult := burnInit o ifa 50 (some reason)
 def gV3 : Group := approved { gV2 with world := mined gV2.world } 8 burnA
 
-#guard gV1.parties.all fun w => w.assetBalance ifa == .ok ⟨100, 100, 100⟩
--- an inflation's details; every wallet executes it, its known supply grows by the amounts
-#guard (out (step gV1 0 inflateA) 1 syncWithHub).map (·.map fun i => match i.operation with
-    | .toReview t _ (some d) _ => some (t, d.minConfirmations, d.burnReason)
-    | _ => none) == .ok (some (some (.inflation, 1, none)))
-#guard gV2.parties.all fun w => lastProcessed w == 7
-#guard gV2.parties.all fun w => ((w.listAssets).ifa.getD []).map (·.knownCirculatingSupply)
-  == [151]
--- a burn's details carry its reason; a reason that is not 32 bytes of hex is refused unposted
-#guard (out (step gV2 0 burnA) 1 syncWithHub).map (·.map fun i => match i.operation with
-    | .toReview _ _ (some d) _ => d.burnReason
-    | _ => none) == .ok (some (some reason))
-#guard out gV2 0 (fun o => burnInit o ifa 50 (some "zz")) matches .error (.invalidBurnReason _)
-#guard (hubOf (step gV2 0 fun o => burnInit o ifa 50 (some "zz"))).operations.length
-  == (hubOf gV2).operations.length
-#guard gV3.parties.all fun w => lastProcessed w == 8
+#guard
+  (gV1.parties.all fun w => w.assetBalance ifa == .ok ⟨100, 100, 100⟩) &&
+  -- an inflation's details; every wallet executes it, its known supply grows by the amounts
+  ((out (step gV1 0 inflateA) 1 syncWithHub).map (·.map fun i => match i.operation with
+      | .toReview t _ (some d) _ => some (t, d.minConfirmations, d.burnReason)
+      | _ => none) == .ok (some (some (.inflation, 1, none)))) &&
+  (gV2.parties.all fun w => lastProcessed w == 7) &&
+  (gV2.parties.all fun w => ((w.listAssets).ifa.getD []).map (·.knownCirculatingSupply)
+    == [151]) &&
+  -- a burn's details carry its reason; a reason that is not 32 bytes of hex is refused unposted
+  ((out (step gV2 0 burnA) 1 syncWithHub).map (·.map fun i => match i.operation with
+      | .toReview _ _ (some d) _ => d.burnReason
+      | _ => none) == .ok (some (some reason))) &&
+  (out gV2 0 (fun o => burnInit o ifa 50 (some "zz")) matches .error (.invalidBurnReason _)) &&
+  ((hubOf (step gV2 0 fun o => burnInit o ifa 50 (some "zz"))).operations.length
+    == (hubOf gV2).operations.length) &&
+  (gV3.parties.all fun w => lastProcessed w == 8)
 
 /-! ### A restored wallet resumes at its backup's sync point -/
 
@@ -922,12 +936,13 @@ def gB : Group :=
   let g : Group := ⟨restoredB.2, gN.parties ++ [restoredB.1.toOption.getD default]⟩
   step g 4 fun _ => goOnline hubUrl (.cosigner xB)
 
--- the backup holds sync point 3; B went on to 5 afterwards
-#guard restoredB.1.map lastProcessed == .ok 3 && lastProcessed (gN.party 1) == 5
--- the restored wallet processes 4 again; marking it again on the hub is fine
-#guard (out gB 4 syncWithHub).map (·.map (·.operation))
-  == .ok (some (.discarded .createUtxos none (status [] [xB, xC] (some false))))
-#guard lastProcessed ((step gB 4 syncWithHub).party 4) == 4
+#guard
+  -- the backup holds sync point 3; B went on to 5 afterwards
+  (restoredB.1.map lastProcessed == .ok 3 && lastProcessed (gN.party 1) == 5) &&
+  -- the restored wallet processes 4 again; marking it again on the hub is fine
+  ((out gB 4 syncWithHub).map (·.map (·.operation))
+    == .ok (some (.discarded .createUtxos none (status [] [xB, xC] (some false))))) &&
+  (lastProcessed ((step gB 4 syncWithHub).party 4) == 4)
 
 /-! ### A hub threshold the descriptors do not share -/
 
@@ -937,23 +952,77 @@ def gT1 : Group := { gN with world := gN.world.withHub hubUrl hub1of3 }
 def g1of3 : Group := step gT1 0 sendBtcA
 def psbt1 : Psbt := ((out gT1 0 sendBtcA).map (·.psbt)).toOption.getD default
 
--- the initiator's ACK alone approves, but the hub lists its PSBT once and two are needed
-#guard out g1of3 0 (ackBy kA 6 psbt1) == .error (unexpected "insufficient PSBTs supplied")
-#guard ((hubOf (step g1of3 0 (ackBy kA 6 psbt1))).operation? 6).map (·.status) == some .approved
--- another cosigner's ACK is listed twice, enough to combine, not to finalize
-#guard out (step g1of3 1 syncWithHub) 1 (ackBy kB 6 psbt1) == .error .cannotFinalizePsbt
+#guard
+  -- the initiator's ACK alone approves, but the hub lists its PSBT once and two are needed
+  (out g1of3 0 (ackBy kA 6 psbt1) == .error (unexpected "insufficient PSBTs supplied")) &&
+  (((hubOf (step g1of3 0 (ackBy kA 6 psbt1))).operation? 6).map (·.status) == some .approved) &&
+  -- another cosigner's ACK is listed twice, enough to combine, not to finalize
+  (out (step g1of3 1 syncWithHub) 1 (ackBy kB 6 psbt1) == .error .cannotFinalizePsbt)
 
 /-! ### The offline API on the group's wallets -/
 
--- `inspect_psbt` of the send's PSBT: its inputs and the change are the wallet's
-#guard ((gS1.party 1).inspectPsbt (.ok psbtS)).map (fun i =>
-  (i.inputs.all (·.isMine), i.outputs.any (·.isMine))) == .ok (true, true)
--- `finalize_psbt` of the combined ACKs gives every input its witness
-#guard (combinePsbts ((hubOf gS3).view (((hubOf gS3).operation? 3).getD default) none).files).map
-  (fun p => ((gS3.party 3).finalizePsbt (.ok p)).isOk) == .ok true
-#guard ((gS3.party 3).finalizePsbt (.ok (sign kB psbtS))) == .error .cannotFinalizePsbt
--- the media directory of a multisig wallet
-#guard (gN.party 3).mediaDir == (gN.party 3).walletDir ++ "/media_files"
+#guard
+  -- `inspect_psbt` of the send's PSBT: its inputs and the change are the wallet's
+  (((gS1.party 1).inspectPsbt (.ok psbtS)).map (fun i =>
+    (i.inputs.all (·.isMine), i.outputs.any (·.isMine))) == .ok (true, true)) &&
+  -- `finalize_psbt` of the combined ACKs gives every input its witness
+  ((combinePsbts ((hubOf gS3).view (((hubOf gS3).operation? 3).getD default) none).files).map
+    (fun p => ((gS3.party 3).finalizePsbt (.ok p)).isOk) == .ok true) &&
+  (((gS3.party 3).finalizePsbt (.ok (sign kB psbtS))) == .error .cannotFinalizePsbt) &&
+  -- the media directory of a multisig wallet
+  ((gN.party 3).mediaDir == (gN.party 3).walletDir ++ "/media_files")
+
+/-! ### Media: a CFA issuance posts its file, the other wallets save it -/
+
+/-- A's media file. -/
+def gM0 : Group :=
+  { gN with world := { gN.world with fs := gN.world.fs.write "/msA/logo.txt" (.file "ms logo") } }
+def cfaA (o : Online) : WalletM AssetCFA :=
+  issueAssetCfa o "MS CFA" none 0 [10] (some "/msA/logo.txt")
+def gM : Group := syncAll (step gM0 0 cfaA) [1, 2, 3]
+/-- The issuance's files on the hub. -/
+def cfaFiles : List FileMetadata := (((hubOf gM).operation? 6).map (·.files)).getD []
+/-- `acceptIssuance` on B's wallet before the issuance. -/
+def accepted (files : List FileMetadata) : Result String :=
+  ((acceptIssuance (gN.party 1) files).exec gN.world).1.map (·.2)
+
+#guard
+  (cfaFiles.map (·.fileType) == [.consignment, .media]) &&
+  (gM.parties.all fun w =>
+    gM.world.fs.exists_ (Backup.join w.mediaDir (ProxyCrypto.sha256Hex "ms logo"))) &&
+  -- the contract first, then as many media files as its attachments, each of their digests
+  (accepted [] == .error (unexpected "issuance consignment not found")) &&
+  (accepted [FileMetadata.ofContent .consignment xA .invalid]
+    == .error (.internal "invalid contract")) &&
+  (accepted (cfaFiles.filter (·.fileType == .consignment))
+    == .error (unexpected "expected 1 media files, got 0")) &&
+  (accepted (cfaFiles.map fun f =>
+      if f.fileType == .media then FileMetadata.ofContent .media xA (.media "other") else f)
+    == .error (unexpected "media digest mismatch"))
+
+/-! ### Bitcoins sent: two ACKs on the vanilla side -/
+
+def gX : Group := approved gN 6 sendBtcA
+
+#guard
+  (gX.parties.all (lastProcessed · == 6)) &&
+  (gX.world.chain.mempool.any (·.txid == psbtO.txid))
+
+/-! ### More of the shared calls -/
+
+-- `inspect_fascia` of the send with the fascia the hub holds
+def fasciaS : Fascia :=
+  match (((hubOf gS1).operation? 3).bind fun op => op.files.find? (·.fileType == .fascia)) with
+  | some ⟨_, _, _, .fascia f⟩ => f
+  | _ => default
+
+#guard
+  -- `sync` of a multisig wallet, which does not ask the hub
+  (out gU 3 (fun o => sync o) == .ok ()) &&
+  -- C deletes the receive it failed
+  (out gR3 2 (fun _ => deleteTransfers (some recvC.batchTransferIdx)) == .ok true) &&
+  (((gS1.party 1).inspectFascia (.ok psbtS) "op.fascia" (.file 2000 (some fasciaS) false)
+    (detailsS.map (·.entropy.toUInt64)) 4096 4).isOk)
 
 end Group
 

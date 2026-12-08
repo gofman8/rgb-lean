@@ -310,8 +310,10 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
   legacy operation, a witness receive every wallet imports and its cosigner fails, the receive data
   cosigners import, a send failed before a cosigner processes it, an approved operation the
   descriptors cannot finalize, an IFA inflation and burn, a restored wallet resuming at its
-  backup's sync point, a hub threshold the descriptors do not share, `inspect_psbt`,
-  `finalize_psbt`, `export_contract` and the media directory of a multisig wallet.
+  backup's sync point, a hub threshold the descriptors do not share, a CFA issuance whose media
+  every wallet saves (and the contract and media checks of the import), bitcoins sent with two
+  ACKs, `inspect_psbt`, `inspect_fascia`, `finalize_psbt`, `export_contract`, `sync`,
+  `delete_transfers` and the media directory of a multisig wallet.
 - `Contracts`: contract import and export through files (the import's path, size and
   loading checks in rgb-lib's order, an export never overwriting its file), out-of-band
   consignment files (one out of the bounds of its types does not load), fee estimation through the session's indexer, from Esplora, Electrum or
