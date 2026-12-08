@@ -158,10 +158,10 @@ def fileBytes (text : String) : List UInt8 :=
     if c.toNat < 0x100 then [c.toNat.toUInt8] else (String.singleton c).toUTF8.toList
 
 /-- `FileFormat::from_file(..).media_type()` for the formats the model knows, on a file's bytes:
-the signatures of APNG (a PNG with `acTL` at offset 37), PNG, JPEG, GIF and PDF (an Adobe
-Illustrator file when `AIPrivateData` is in its first 32 MiB after the signature); else plain
-text when the first 16 lines of the first 64 KiB are UTF-8 with no control character but
-whitespace; else `application/octet-stream`. -/
+the signatures of APNG (a PNG with `acTL` at offset 37), PNG, JPEG-LS (a JPEG signature followed
+by `F7`), JPEG, GIF and PDF (an Adobe Illustrator file when `AIPrivateData` is in its first
+32 MiB after the signature); else plain text when the first 16 lines of the first 64 KiB are UTF-8
+with no control character but whitespace; else `application/octet-stream`. -/
 def fileMediaType (text : String) : String :=
   let bytes := fileBytes text
   let at_ (off : Nat) (sig : String) : Bool := sig.toUTF8.toList.isPrefixOf (bytes.drop off)
@@ -170,6 +170,7 @@ def fileMediaType (text : String) : String :=
   let png := "\x89PNG\r\n\x1a\n".toList.map (·.toNat.toUInt8)
   if png.isPrefixOf bytes then
     if at_ 37 "acTL" then "image/apng" else "image/png"
+  else if [0xff, 0xd8, 0xff, 0xf7].isPrefixOf bytes then "image/jls"
   else if [0xff, 0xd8, 0xff].isPrefixOf bytes then "image/jpeg"
   else if at_ 0 "GIF87a" || at_ 0 "GIF89a" then "image/gif"
   else if at_ 0 "%PDF-" then

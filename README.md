@@ -587,10 +587,12 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   fails with the transport error. The model's size of an exported contract file is its
   genesis' encoding and the container's head.
 - A file's media type is read from its bytes (a char below 256 standing for a byte, any other for
-  its UTF-8) as `file-format` reads the formats the model knows: APNG, PNG, JPEG, GIF, PDF and
-  Adobe Illustrator by their signatures and markers, then plain text in the first 16 lines and
-  64 KiB; any format of the many more `file-format` knows reads as text or binary. rgb-lib saves a token's attachments in no fixed order; the model saves them in id order,
-  which only matters when two attachments share a digest with different media types.
+  its UTF-8) as `file-format` reads the formats the model knows: APNG, PNG, JPEG-LS, JPEG, GIF,
+  PDF and Adobe Illustrator by their signatures and markers, then plain text in the first 16
+  lines and 64 KiB; a file of any of the many more formats `file-format` knows reads as text or
+  binary, unless it starts with one of these signatures. rgb-lib saves a token's attachments in
+  no fixed order; the model saves them in id order, which only matters when two attachments share
+  a digest with different media types.
 - The database logs every status change of a batch transfer (`Db.statusLog`), a record rgb-lib
   does not keep, for the wallet invariants to check it against the status machine.
 - Where pending outgoing amounts exceed the settled and pending incoming ones, rgb-lib's balance

@@ -33,8 +33,10 @@ def mediaOf (w : Wallet) (t mime : String) : Media :=
     fileMediaType
   == ["image/png", "text/plain", "text/plain", "application/octet-stream", "image/gif",
     "application/pdf", "image/jpeg"]
--- a PNG with an animation control chunk, a PDF marked as Illustrator's
+-- a PNG with an animation control chunk, a JPEG-LS file, a PDF marked as Illustrator's
 #guard fileMediaType ("\x89PNG\r\n\x1a\n" ++ "".pushn 'x' 29 ++ "acTL") == "image/apng"
+#guard fileMediaType "\xff\xd8\xff\xf7\x00" == "image/jls" &&
+  fileMediaType "\xff\xd8\xff\xe0\x00" == "image/jpeg"
 #guard fileMediaType "%PDF-1.4 AIPrivateData1" == "application/vnd.adobe.illustrator"
 -- text is UTF-8: a lone byte above 127 is not; a char above 255 stands for its UTF-8
 #guard fileMediaType "caf\xe9" == "application/octet-stream" && fileMediaType "₿" == "text/plain"
