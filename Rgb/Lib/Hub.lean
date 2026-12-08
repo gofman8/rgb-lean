@@ -271,6 +271,8 @@ structure Hub where
   nextExternal : Nat := 0
   /-- First decision registered per batch transfer index. -/
   transferStatus : List (Nat × TransferStatusInfo) := []
+  /-- Routes the hub gives no answer on, as when it stops answering between two calls. -/
+  unanswered : List String := []
   deriving DecidableEq, Repr, Inhabited
 
 namespace Hub

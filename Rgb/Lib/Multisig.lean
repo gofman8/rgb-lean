@@ -400,13 +400,10 @@ def hubOpsPath (w : Wallet) (id : String) : String :=
 
 /-- Cache files in `hub_ops`, downloading those missing (`get_or_download_files`). -/
 def cacheFiles (w : Wallet) (files : List FileMetadata) : Net Unit :=
-  modify fun world =>
-    let f := world.filesOf w.walletDir
-    world.setFiles w.walletDir { f with hubOps := (f.hubOps ++ files.map (·.fileId)).eraseDups }
+  w.modifyFiles fun f => { f with hubOps := (f.hubOps ++ files.map (·.fileId)).eraseDups }
 
 /-- Empty the `hub_ops` cache. -/
-def clearHubOps (w : Wallet) : Net Unit :=
-  modify fun world => world.setFiles w.walletDir { world.filesOf w.walletDir with hubOps := [] }
+def clearHubOps (w : Wallet) : Net Unit := w.modifyFiles fun f => { f with hubOps := [] }
 
 /-- The first file of a type. -/
 def findFile (files : List FileMetadata) (t : FileType) : Option FileMetadata :=

@@ -1161,8 +1161,9 @@ def provideOutOfBandAck (w : Wallet) (world : World) (o : Online) (recipientId :
 
 /-! ## Refresh -/
 
-/-- `refresh_transfer`: one waiting transfer, unless the filter leaves it out. A legacy transfer
-waiting for its counterparty fails. A proxy recipient waiting for the broadcast asks the sender
+/-- `refresh_transfer`: one waiting transfer, unless the filter leaves it out. A transfer waiting
+for its counterparty fails when its hub holds a failure (`get_hub_fail_status`), then when it is
+legacy (`wait_counterparty`). A proxy recipient waiting for the broadcast asks the sender
 proxy for the transaction when the chain does not show it yet. `skipSync` skips the sync of a
 witness receive reaching its confirmations. -/
 def refreshTransfer (w : Wallet) (b : DbBatchTransfer) (filter : List RefreshFilter)
@@ -1172,9 +1173,9 @@ def refreshTransfer (w : Wallet) (b : DbBatchTransfer) (filter : List RefreshFil
     if !(requested.any filter.contains) then return (w, none)
   match b.status with
   | .waitingCounterparty =>
-    if b.isLegacy then return (← w.failBatchN b.idx, some .failed)
     -- a failure another cosigner registered on the hub
     if ← w.hubFailStatus b.idx then return (← w.failBatchN b.idx, some .failed)
+    if b.isLegacy then return (← w.failBatchN b.idx, some .failed)
     if b.incoming then w.waitConsignment b else w.waitAck b
   | .waitingSafeHeight => w.waitSafeHeight b
   | .waitingBroadcast =>

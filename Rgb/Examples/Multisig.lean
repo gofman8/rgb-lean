@@ -963,9 +963,9 @@ def bakWorld : World :=
     gS4.world).2
 def restoredWorld : World :=
   let fs := gN.world.fs.write "/bak/msB.rgb" ((bakWorld.fs.get? "/bak/msB.rgb").getD .dir)
-  -- the database snapshot the backup holds
+  -- the database snapshot and the wallet files the backup holds
   ((restoreBackup "/bak/msB.rgb" "pw" "/restore").exec
-    { gN.world with fs, databases := bakWorld.databases }).2
+    { gN.world with fs, databases := bakWorld.databases, backupFiles := bakWorld.backupFiles }).2
 def restoredB : Result Wallet × World :=
   (mkeys.newWallet (msData "/restore")).exec { restoredWorld with fs := restoredWorld.fs }
 def gB : Group :=
@@ -975,6 +975,9 @@ def gB : Group :=
 #guard
   -- the backup holds sync point 3; B went on to 5 afterwards
   (restoredB.1.map lastProcessed == .ok 3 && lastProcessed (gN.party 1) == 5) &&
+  -- the restored wallet directory holds the files of the backup: the send's consignment
+  ((restoredB.1.map fun w => ((restoredB.2.filesOf w.walletDir).sentConsignments psbtS.txid).length)
+    == .ok 1) &&
   -- the restored wallet processes 4 again; marking it again on the hub is fine
   ((out gB 4 syncWithHub).map (·.map (·.operation))
     == .ok (some (.discarded .createUtxos none (status [] [xB, xC] (some false))))) &&
@@ -1059,6 +1062,83 @@ def fasciaS : Fascia :=
   (out gR3 2 (fun _ => deleteTransfers (some recvC.batchTransferIdx)) == .ok true) &&
   (((gS1.party 1).inspectFascia (.ok psbtS) "op.fascia" (.file 2000 (some fasciaS) false)
     (detailsS.map (·.entropy.toUInt64)) 4096 4).isOk)
+
+/-! ### Each wallet keeps its own files -/
+
+-- A executed the send when its ACK approved it and holds its consignment; B holds none until
+-- its sync executes the send
+#guard
+  (((gS3.world.filesOf (gS3.party 0).walletDir).sentConsignments psbtS.txid).length == 1) &&
+  ((gS3.world.filesOf (gS3.party 1).walletDir).sentConsignments psbtS.txid).isEmpty &&
+  (((gS4.world.filesOf (gS4.party 1).walletDir).sentConsignments psbtS.txid).length == 1)
+
+/-! ### A recipient's NACK of a send the hub holds as accepted -/
+
+/-- The world with every proxy keeping a released transaction an hour only. -/
+def shortGrace (w : World) : World :=
+  { w with proxies := w.proxies.map fun (u, s) =>
+      (u, s.configure fun c => { c with retentionGraceSecs := 3600 }) }
+/-- Bob refuses the send: its sender proxy's retention grace is too short. -/
+def bobNack : Wallet × World × List (Nat × RefreshedTransfer) :=
+  (bobR.1.refresh (shortGrace gS4.world) TransferScenario.bobO).toOption.get!
+/-- The hub holding A's acceptance of the send. -/
+def acceptedHub : Hub :=
+  match (hubOf gS4).setTransferStatus (.cosigner xA) 2 true gS4.world.now with
+  | .ok (_, h) => h
+  | .error _ => default
+def gK : Group := { gS4 with world := bobNack.2.1.withHub hubUrl acceptedHub }
+/-- What a refresh of wallet `i` reports for batch 2. -/
+def report2 (g : Group) (i : Nat) : Result (Option RefreshedTransfer) :=
+  (out g i fun o => refresh o).map (·.lookup 2)
+
+#guard
+  (bobNack.2.2.lookup 1 == some ⟨some .failed, none⟩) &&
+  -- a cosigner reads the NACK, the hub refuses its failure: the send waits, the NACK not kept
+  ([0, 1, 2].all fun i => report2 gK i == .ok (some ⟨none, some (.multisigUnexpectedData
+    "hub reports accepted=true but recipient sent a NACK")⟩)) &&
+  ((((step gK 1 fun o => refresh o).party 1).db.transfersOfBatch 2).map (·.ack) == [none]) &&
+  -- the watch-only user registers no decision: it fails the send
+  (report2 gK 3 == .ok (some ⟨some .failed, none⟩))
+
+/-! ### A hub that stops answering in the middle of an init -/
+
+/-- The group's hub giving no answer on `routes`. -/
+def silent (g : Group) (routes : List String) : Group :=
+  { g with world := g.world.withHub hubUrl { hubOf g with unanswered := routes } }
+def utxos2 (o : Online) : WalletM InitOperationResult := createUtxosInit o false (some 2)
+/-- A's init: the hub hands out the begin's addresses, then gives no answer to the post. -/
+def gH1 : Group := step (silent gN ["postoperation"]) 0 utxos2
+
+#guard
+  (out (silent gN ["postoperation"]) 0 utxos2 == .error (hubUnreachable hubUrl "postoperation")) &&
+  -- the addresses the begin took stay taken; no operation is posted
+  ((hubOf gH1).nextExternal == (hubOf (step gN 0 utxos2)).nextExternal) &&
+  ((hubOf gH1).nextExternal > (hubOf gN).nextExternal) &&
+  ((hubOf gH1).operations == (hubOf gN).operations) &&
+  -- answering again, the hub hands out the addresses after them
+  (match (out (silent gH1 []) 0 utxos2) with
+    | .ok r =>
+      r.psbt.tx.outputs.any (·.script == (gN.party 0).coloredScript (hubOf gH1).nextExternal)
+    | .error _ => false) &&
+  -- a hub answering the sync but no address request: nothing is taken
+  (out (silent gN ["bumpaddressindices"]) 0 utxos2
+    == .error (hubUnreachable hubUrl "bumpaddressindices")) &&
+  ((hubOf (step (silent gN ["bumpaddressindices"]) 0 utxos2)).nextExternal
+    == (hubOf gN).nextExternal)
+
+/-! ### A legacy transfer while the hub does not answer -/
+
+/-- The watch-only user's send as a legacy transfer, the hub answering no transfer status. -/
+def gLeg : Group :=
+  let w := gS4.party 3
+  let db := { w.db with batchTransfers := w.db.batchTransfers.map fun b =>
+    if b.idx == 2 then { b with operationSecretKey := none } else b }
+  { silent gS4 ["transferstatus"] with parties := gS4.parties.set 3 { w with db } }
+
+-- the hub's failure status is asked first: its error stops the transfer's refresh; answering, the
+-- hub holds no failure and the legacy transfer fails
+#guard report2 gLeg 3 == .ok (some ⟨none, some (hubUnreachable hubUrl "transferstatus")⟩) &&
+  report2 { gLeg with world := (silent gS4 []).world } 3 == .ok (some ⟨some .failed, none⟩)
 
 end Group
 

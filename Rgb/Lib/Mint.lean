@@ -79,8 +79,8 @@ def mintBegin (w : Wallet) (world : World) (o : Online) (assetId : String) (reci
     (some (w.spvResolver world))).mapError stockError
   let w := { w with stock := w.stock.storeSpvProofs proofs }
   let hash := (ProxyCrypto.Payload.consignment c).hash
-  let world := world.setFiles w.fingerprint
-    ((world.filesOf w.fingerprint).writeSent op.txid [(assetId, c)])
+  let world := world.setFiles w.walletDir
+    ((world.filesOf w.walletDir).writeSent op.txid [(assetId, c)])
   -- the media of the contract terms only
   let medias := ((w.db.asset? assetId).map (w.assetMedias · none)).getD []
   let (posted, world) :=
@@ -151,7 +151,7 @@ def mintEnd (w : Wallet) (world : World) (o : Online) (psbt : Except String Psbt
 transfers that did not fail, from their files in `world`: what each needs locked. -/
 def getReceivedMint (w : Wallet) (world : World) (recipientId : String) :
     List Evm.ReceivedMint :=
-  let files := world.filesOf w.fingerprint
+  let files := world.filesOf w.walletDir
   w.db.transfers.filterMap fun t =>
     let receiving := (w.db.batchOfAssetTransfer? t.assetTransferIdx).any fun b =>
       b.incoming && b.status != .failed

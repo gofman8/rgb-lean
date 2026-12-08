@@ -113,7 +113,7 @@ def wk : World := rlW0.withRejectList rkUrl
 the burn keeps. -/
 def burnMined (n : Nat) (body : String) : World × Consignment :=
   let r := (aliceRl.burn (wr body) aliceO rj n).toOption.get!
-  let kept := (r.2.1.filesOf r.1.fingerprint).sentConsignments r.2.2.txid
+  let kept := (r.2.1.filesOf r.1.walletDir).sentConsignments r.2.2.txid
   (mined r.2.1, (kept.headD default).2)
 /-- The 30 burned in full. -/
 def burnFull : World × Consignment := burnMined 30 ""

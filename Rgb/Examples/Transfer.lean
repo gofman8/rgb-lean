@@ -248,7 +248,7 @@ def lostEnd : Result (Wallet × OperationResult) × World :=
   (lostBegun.1.sendEndStep (lostBegun.1.signed lostBegun.2.psbt).toOption.get!).run
     (wAI.dropIndexer aliceIdxUrl)
 /-- The consignment the failed end kept in its directory. -/
-def kept : Option Consignment := (lostEnd.2.filesOf alice5.fingerprint).sentConsignmentAt? usdt lostTx
+def kept : Option Consignment := (lostEnd.2.filesOf alice5.walletDir).sentConsignmentAt? usdt lostTx
 /-- The consignment path `list_transfers` gives for the donation in `world`. -/
 def lostPath (world : World) : Option (Option String) :=
   ((lostBegun.1.listTransfers world (.id usdt)).toOption.bind fun l =>
@@ -638,19 +638,31 @@ def sendAllAfter (secs : Nat) : Option TransferStatus :=
 /-! ## Wallet invariants -/
 
 -- the invariant checks refuse each rule broken by hand: a status change the status machine lacks,
--- a fresh index already taken, an incoming batch without its transfer, a reservation for a
--- settled batch, a UTXO over its allocation slots, a settled allocation the stash lacks
+-- a fresh index already taken, an incoming batch without its transfer or with two, a reservation
+-- for a settled outgoing batch or for an incoming one, a UTXO over its allocation slots, a settled
+-- allocation the stash lacks
 #guard bobDone.1.broken == []
 #guard ({ bobDone.1 with db := { bobDone.1.db with statusLog := bobDone.1.db.statusLog ++
-    [({ batch := 1, incoming := true, src := some .settled, dst := .failed } : StatusChange)] } }
+    [({ batch := 1, incoming := true, src := some .settled, dst := .settled } : StatusChange)] } }
   ).broken == ["statusLog"]
 #guard ({ bobDone.1 with db := { bobDone.1.db with next := 1 } }).broken == ["keys"]
 #guard ({ bobDone.1 with db := { bobDone.1.db with transfers := [] } }).broken == ["incomingShape"]
-#guard ({ bobDone.1 with db := { bobDone.1.db with reserved := [⟨⟨default, 0⟩, none, some 1⟩] } }
-  ).broken == ["reservations"]
+/-- The wallet with its first transfer copied under a fresh index. -/
+def withSecondTransfer (w : Wallet) : Wallet :=
+  let d := w.db
+  let copy := (d.transfers.take 1).map fun t => { t with idx := d.next }
+  { w with db := { d with transfers := d.transfers ++ copy, next := d.next + 1 } }
+#guard (withSecondTransfer bobDone.1).broken == ["incomingShape"]
+/-- Alice's send, settled. -/
+def aliceSend : Option Nat :=
+  (aliceDone.1.db.batchByTxid? begun.2.txid false).map DbBatchTransfer.idx
+#guard ({ aliceDone.1 with db := { aliceDone.1.db with reserved :=
+    [⟨⟨default, 0⟩, none, aliceSend⟩] } }).broken == ["reservations"]
+#guard ({ bob2 with db := { bob2.db with
+    reserved := [⟨⟨default, 0⟩, none, some recv.2.batchTransferIdx⟩] } }).broken == ["reservations"]
 #guard ({ bobDone.1 with data := { bobDone.1.data with maxAllocationsPerUtxo := 0 } }).broken
   == ["utxoSlots"]
-#guard ({ bobDone.1 with stock := {} }).broken == ["stashBacked"]
+#guard ({ bobDone.1 with stock := { bobDone.1.stock with allocs := [] } }).broken == ["stashBacked"]
 -- a consignment kept under another operation's txid: its witness is neither on chain nor that
 -- operation's, and its receiver refuses it
 #guard (({ ended.2.1 with files := ended.2.1.files.map fun (d, f) =>

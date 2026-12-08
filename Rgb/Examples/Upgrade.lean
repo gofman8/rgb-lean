@@ -24,7 +24,8 @@ def rewriteDb (world : World) (dir : String) (f : Wallet → Wallet) : World :=
 
 def proxyV1 : String := "m20261020_142324_proxy_v1"
 /-- `w` with the migration record `names`; a record without the proxy protocol has no TXO reserved
-by a colored operation, which came in the same release. -/
+by a colored operation: an rgb-lib writing such a record reserves TXOs for wallet transactions
+only. -/
 def recorded (names : List String) (w : Wallet) : Wallet :=
   let reserved := if names.contains proxyV1 then w.db.reserved
     else w.db.reserved.filter (·.forColored.isNone)

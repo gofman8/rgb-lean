@@ -149,7 +149,7 @@ def bobRef : Refreshed := refreshed bobR wS bobO
 #guard (bobRef.1.db.batch? inv1.batchTransferIdx).bind (·.broadcastDeadline)
   == some (opExp + 86400)
 -- the released transaction is kept, to be broadcast again if it goes missing
-#guard (bobRef.2.1.filesOf bobR.fingerprint).releasedTxs.map (·.2.txid) == [begunP.2.txid]
+#guard (bobRef.2.1.filesOf bobR.walletDir).releasedTxs.map (·.2.txid) == [begunP.2.txid]
 -- the proxy may drop the consignment; the transfer keeps its quota slot
 #guard (proxyOf bobRef.2.1).transferList iid1 == .ok [(tidP, .retrieved)]
 -- the payment is pending in Bob's balance
@@ -1051,5 +1051,10 @@ def burnAt (t : Nat) : Result Txid :=
 #guard burnAt (exp + 86400 + 299) matches .error (.insufficientAssignments _ _)
 -- once its deadline passed the slot goes: the burn spends them
 #guard burnAt (exp + 86400 + 300) matches .ok _
+
+-- every wallet state of this file keeps the wallet invariants
+#guard brokenStates scenario_wallets% == []
+-- every consignment a wallet of this file sent validates as its receiver checks it
+#guard refusedSentIn scenario_worlds% == []
 
 end Rgb.Examples.ProxyTransferScenario

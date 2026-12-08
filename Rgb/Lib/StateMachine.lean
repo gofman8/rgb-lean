@@ -14,7 +14,7 @@ its expiration plus the longest retention grace among them. An out-of-band ACK l
 the batch waiting while other recipients still have to ACK, or broadcasts it; one that
 would fail the batch makes the call fail and roll back, so no outgoing out-of-band edge
 leads to failed. The migration to the proxy protocol fails the outgoing operations it finds
-not ended. Settled and failed are final.
+not ended, and the ended ones waiting for their counterparty. Settled and failed are final.
 
 The theorems below are properties of this table. The wallet functions do not read it: the
 database logs every status change they make (`Db.statusLog`), which `Lib.Invariants` checks

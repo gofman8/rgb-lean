@@ -89,7 +89,7 @@ def burnIdx : Nat := batchOf burned.1 burned.2.2.txid
     (l.filter (·.kind == .burn)).map (·.assignments)) == .ok [[.fungible 90]]
 /-- The consignments wallet `w` keeps in `world` with the operation of transaction `t`. -/
 def keptOf (w : Wallet) (world : World) (t : Txid) : List (String × Consignment) :=
-  (world.filesOf w.fingerprint).sentConsignments t
+  (world.filesOf w.walletDir).sentConsignments t
 /-- The hash of each consignment, as a transfer row records it. -/
 def hashesOf (cs : List (String × Consignment)) : List (Option String) :=
   cs.map fun (_, c) => some (ProxyCrypto.Payload.consignment c).hash

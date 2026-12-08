@@ -401,7 +401,7 @@ def handOver (w : World) (c : Consignment) : World :=
 /-- The consignment of the first asset of the operation an end reports, read back from the
 operation's directory. -/
 def sentOf (e : Wallet × World × OperationResult) : Consignment :=
-  (((e.2.1.filesOf e.1.fingerprint).sentConsignments e.2.2.txid).headD default).2
+  (((e.2.1.filesOf e.1.walletDir).sentConsignments e.2.2.txid).headD default).2
 
 /-- The operation of `t` that wallet `w` prepared, read back from its directory. -/
 def opOf (w : Wallet) (t : Txid) : PendingOp := (w.operation? t).getD default

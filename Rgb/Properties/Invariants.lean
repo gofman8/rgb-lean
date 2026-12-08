@@ -141,8 +141,8 @@ theorem dropped_target (f : Db → Nat → Db)
   · exact hc
   · exact absurd (List.mem_filter.mpr ⟨hb, by simpa using hc⟩) hgone
 
-/-- `delete_transfers` deletes failed batches only: a batch it removes shares its index with a
-failed one. -/
+/-- `delete_transfers` deletes failed batches only, batch indices being unique (`Db.keysOk`): a
+batch it removes shares its index with a failed one. -/
 theorem Wallet.deleteTransfers_failed (w w' : Wallet) (now : Nat) (bi : Option Nat)
     (noAssetOnly changed : Bool) (h : w.deleteTransfers now bi noAssetOnly = .ok (w', changed))
     (b : DbBatchTransfer) (hb : b ∈ w.db.batchTransfers) (hgone : b ∉ w'.db.batchTransfers) :

@@ -203,8 +203,10 @@ structure World where
   evm : List (String × Evm.EvmLedger) := []
   /-- The proxy answering at each HTTP URL; a call to any other URL gets no answer. -/
   proxies : List (String × Proxy.Server) := []
-  /-- The files of each wallet, by its data directory (its master fingerprint). -/
+  /-- The files of each wallet, by its wallet directory (`Wallet.walletDir`). -/
   files : List (String × WalletFiles) := []
+  /-- The wallet files each backup holds, by its path, with the wallet directory's name. -/
+  backupFiles : List (String × String × WalletFiles) := []
   /-- Files and directories by path, with the wallet directories open wallets hold. -/
   fs : Backup.Fs := {}
   /-- Wallet database snapshots: a database file holds the index of one (`Lib.Lifecycle`). -/
@@ -259,10 +261,10 @@ def World.rejectListWeb (w : World) (url : String) : Except Error (Nat × String
   | none, some r => .ok r
   | none, none => .error (.rejectListService s!"error sending request for url ({url})")
 
-/-- The files of the wallet whose data directory is `dir`. -/
+/-- The files of the wallet whose wallet directory is `dir`. -/
 def World.filesOf (w : World) (dir : String) : WalletFiles := (w.files.lookup dir).getD {}
 
-/-- Replace the files of the wallet whose data directory is `dir`. -/
+/-- Replace the files of the wallet whose wallet directory is `dir`. -/
 def World.setFiles (w : World) (dir : String) (f : WalletFiles) : World :=
   { w with files := (w.files.filter (·.1 != dir)) ++ [(dir, f)] }
 
@@ -899,7 +901,7 @@ def listTransfers (w : Wallet) (world : World) (filter : AssetFilter)
     let _ ← w.asset? x
   if let .batchTransfer i := scope then
     if (w.db.batch? i).isNone then throw (.batchTransferNotFound i)
-  let files := world.filesOf w.fingerprint
+  let files := world.filesOf w.walletDir
   return ((w.transferRows filter).filter fun (_, _, b) =>
     scope.admits b.idx (b.txid.map toString)).map fun (t, a, b) => w.transferView files t a b
 

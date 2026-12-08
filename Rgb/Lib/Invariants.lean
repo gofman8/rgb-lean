@@ -122,6 +122,19 @@ def balancesOk (w : Wallet) : Bool :=
     let s := w.balanceSums id
     s.pendingOutgoing ≤ s.settled + s.pendingIncoming && s.unspendable ≤ s.settled
 
+/-- The states of valid operations of a contract the stash holds at an outpoint, those whose
+witness it archived included: `upsert_witness` and `update_witnesses` archive a witness and leave
+the database's allocations as they were. -/
+def stashHeldAt (w : Wallet) (cid : ContractId) (outpoint : Outpoint) : List Assignment :=
+  (w.stock.allocs.filter fun r => r.contractId == cid && !w.stock.invalidOps.contains r.opout.op)
+    |>.flatMap fun r =>
+      let txids := match r.sealTxid, r.bundleId with
+        | some t, _ => [t]
+        | none, some b => w.stock.witnessIdsOf b
+        | none, none => []
+      (txids.filter fun t => (⟨t, r.vout⟩ : Outpoint) == outpoint).map fun _ =>
+        assignmentOf r.opout r.state
+
 /-- Each settled allocation on an unspent TXO is state of its contract the stash holds at the
 TXO's outpoint, as many times as the database holds it. -/
 def stashBackedOk (w : Wallet) : Bool :=
@@ -130,9 +143,8 @@ def stashBackedOk (w : Wallet) : Bool :=
     settled.all fun a => match a.assetId.bind w.contractIdOf? with
       | none => false
       | some cid =>
-        let held := (w.stock.allocationsAt cid [t.outpoint]).map fun (_, o, st) => assignmentOf o st
         (settled.filter fun b => b.assetId == a.assetId && b.assignment == a.assignment).length ≤
-          (held.filter (· == a.assignment)).length
+          ((w.stashHeldAt cid t.outpoint).filter (· == a.assignment)).length
 
 /-- The invariants a wallet breaks, by name. -/
 def broken (w : Wallet) : List String :=
@@ -140,9 +152,6 @@ def broken (w : Wallet) : List String :=
    ("incomingShape", w.db.incomingShapeOk), ("reservations", w.db.reservationsOk),
    ("utxoSlots", w.db.utxoSlotsOk w.data.maxAllocationsPerUtxo), ("balances", w.balancesOk),
    ("stashBacked", w.stashBackedOk)].filterMap fun (n, ok) => if ok then none else some n
-
-/-- The wallet keeps every invariant. -/
-def invariantsHold (w : Wallet) : Bool := w.broken.isEmpty
 
 end Wallet
 

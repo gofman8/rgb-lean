@@ -260,8 +260,8 @@ def wm3 : World := ended1.2.1
 #guard (aliceE1.mintEnd wm3 aliceMO mintSigned).2.2
   == .error (.cannotEndTransfer (toString mintOp.txid))
 -- the end hashes the consignment file the begin wrote: without it, the mint does not end
-#guard (aliceB1.mintEnd (bobC3.2.1.setFiles aliceB1.fingerprint
-    { bobC3.2.1.filesOf aliceB1.fingerprint with sent := [] }) aliceMO mintSigned).2.2
+#guard (aliceB1.mintEnd (bobC3.2.1.setFiles aliceB1.walletDir
+    { bobC3.2.1.filesOf aliceB1.walletDir with sent := [] }) aliceMO mintSigned).2.2
   == .error (.io Backup.notFound)
 
 /-! ## Both settle after mining -/

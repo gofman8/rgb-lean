@@ -234,8 +234,8 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   reservations, dry runs, concurrent begins with disjoint inputs, BDK's branch and bound and its
   cost of change, dust limits by script kind, unconfirmed outputs of version 3 transactions left
   out of a send and a drain, a send paying the wallet's own witness receive,
-  drains spending reserved
-  inputs (a begun burn's: the asset's balance then panics) and the reservation index, which also refuses an RGB begin and a dry-run send's end
+  drains spending reserved inputs (a begun burn's: the asset's balance then panics) and the
+  reservation index, which also refuses an RGB begin and a dry-run send's end
   selecting colored UTXOs a drain reserved, ends refusing another operation's PSBT, ends twice, a
   drained witness receive; `list_transactions` newest first (confirmed ones by height), by type,
   with amounts, fees and
@@ -368,7 +368,9 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   backup's sync point, a hub threshold the descriptors do not share, a CFA issuance whose media
   every wallet saves (and the contract and media checks of the import), bitcoins sent with two
   ACKs, `inspect_psbt`, `inspect_fascia`, `finalize_psbt`, `export_contract`, `sync`,
-  `delete_transfers` and the media directory of a multisig wallet.
+  `delete_transfers` and the media directory of a multisig wallet; the files each wallet keeps
+  apart, a recipient's NACK of a send the hub holds as accepted, a hub that stops answering in the
+  middle of an init (`Hub.unanswered`) and a legacy transfer while the hub does not answer.
 - `Contracts`: contract import and export through files (the import's path, size and
   loading checks in rgb-lib's order, an export never overwriting its file), out-of-band
   consignment files (one out of the bounds of its types does not load), fee estimation through the session's indexer, from Esplora, Electrum or
@@ -624,9 +626,9 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   a backup and when it is closed, where rgb-lib commits each change. The manifest is text of
   `key=value` lines in place of JSON, with serde's errors as model texts. Paths are canonical once
   a trailing `/` is dropped (no symbolic links), a restore stages in `.tmp` where rgb-lib draws a
-  random name, and concurrent opens are shown one after the other. The files of `World.files`
-  stay apart from the file system: backups leave them out and a wallet's restored copy shares
-  them.
+  random name, and concurrent opens are shown one after the other. The files of `World.files`,
+  by wallet directory, stay apart from the file system: a backup keeps a copy of the wallet's
+  (`World.backupFiles`), which its restore gives the restored wallet directory.
   A migration changes the snapshot as its SQL changes the tables: a table it creates is empty and
   a column it adds takes its default; the record lists the migrations in the order they were
   applied. A legacy BDK store is text: the magic bytes, then one changeset entry per line with

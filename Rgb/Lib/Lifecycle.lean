@@ -221,7 +221,8 @@ def close (w : Wallet) (world : World) : World :=
   Lifecycle.release w.walletDir ((Lifecycle.writeDb w.walletDir w).exec world).2
 
 /-- `backup(backup_path, password)`: the backup time is committed, then the wallet directory is
-archived and encrypted; on error the previous `backup_info` row is put back. `salt` and `nonce`
+archived and encrypted, the wallet's files with it; on error the previous `backup_info` row is put
+back. `salt` and `nonce`
 stand for rgb-lib's random characters, `scryptParams` for those of `backup_customize`. -/
 def backup (w : Wallet) (backupPath password salt nonce : String)
     (scryptParams : Backup.ScryptParams := {}) : Net Wallet := do
@@ -229,7 +230,11 @@ def backup (w : Wallet) (backupPath password salt nonce : String)
   let w' := { w with db := { w.db with backupInfo := info } }
   Lifecycle.writeDb w.walletDir w'
   match Backup.backupRaw (← get).fs w.walletDir backupPath password salt nonce scryptParams with
-  | .ok fs => modify fun world => { world with fs := fs }; return w'
+  | .ok fs =>
+    modify fun world =>
+      let held := (backupPath, w.fingerprint, world.filesOf w.walletDir)
+      { world with fs, backupFiles := world.backupFiles.filter (·.1 != backupPath) ++ [held] }
+    return w'
   | .error e => Lifecycle.writeDb w.walletDir w; throw e
 
 end Wallet
@@ -247,8 +252,10 @@ def MultisigKeys.newWallet (k : MultisigKeys) (data : WalletData) : Net Wallet :
   Lifecycle.newLocked data (.multisig k d) dir
 
 /-- `restore_backup(backup_path, password, target_dir)` on the world's file system; the log is
-named by the world's clock. -/
+named by the world's clock. The restored wallet directory gets the wallet files the backup holds. -/
 def restoreBackup (backupPath password targetDir : String) : Net Unit := do
   Lifecycle.onFs (Backup.restore backupPath password targetDir (← Net.now))
+  if let some (name, f) := (← get).backupFiles.lookup backupPath then
+    modify (·.setFiles (Backup.join (Backup.norm targetDir) name) f)
 
 end Rgb.Lib

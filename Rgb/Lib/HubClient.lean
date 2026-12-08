@@ -15,7 +15,7 @@ namespace Rgb.Lib
 
 open Multisig
 
-/-- The error of a call to a URL where no hub answers (reqwest's text, `req_err`). -/
+/-- The error of a call no hub answers (reqwest's text, `req_err`). -/
 def hubUnreachable (url route : String) : Error :=
   .multisigHubService s!"error sending request for url ({url}/{route})"
 
@@ -31,6 +31,7 @@ def hubAt {α : Type} (url route : String) (u : HubUser)
     (f : Hub → HubUser → Except HubError (α × Hub)) : Net α := do
   let world ← get
   let some h := world.hubs.lookup url | throw (hubUnreachable url route)
+  if h.unanswered.contains route then throw (hubUnreachable url route)
   match f h u with
   | .ok (a, h') => set (world.withHub url h'); return a
   | .error e => throw e.toError
@@ -71,7 +72,8 @@ def hubAcceptStatus (w : Wallet) (bi : Nat) : Net (Option Bool) := do
   if !w.isMultisig then return some true
   if w.isCosigner then
     let now ← Net.now
-    match ← Net.attempt (w.hubCall "transferstatus" fun h u => h.setTransferStatus u bi true now) with
+    let accept := w.hubCall "transferstatus" fun h u => h.setTransferStatus u bi true now
+    match ← Net.attempt accept with
     | .ok _ => return some true
     | .error .multisigTransferStatusMismatch => return some false
     | .error e => throw e

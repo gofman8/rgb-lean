@@ -400,8 +400,8 @@ def createConsignments (w : Wallet) (world : World) (psbt : Except String Psbt) 
   let p ← readPsbt psbt
   let (op, fascia) ← transferEndData w p
   let (stock, cons) ← genConsignments w world op fascia
-  let files := (world.filesOf w.fingerprint).writeSent op.txid cons
-  return ({ w with stock }, world.setFiles w.fingerprint files)
+  let files := (world.filesOf w.walletDir).writeSent op.txid cons
+  return ({ w with stock }, world.setFiles w.walletDir files)
 
 /-- `send_end_db_update_only` as a step on the signed PSBT: an operation saved by a begin ends only
 while initiated (`cannotEndTransfer`); its end data; a donation send only (`wrongOperation`);

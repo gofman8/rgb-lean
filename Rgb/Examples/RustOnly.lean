@@ -267,6 +267,9 @@ def atBob (w : Wallet) : List AllocatedState := (w.stock.allocationsAt cid [⟨t
 -- archived by hand, the transfer's state goes; tentative again, it comes back (RBF)
 def aliceA : Wallet := upsertWitness aliceI txidC .archived
 #guard atBob aliceA == [] && atBob (upsertWitness aliceA txidC .tentative) == [.amount 600]
+-- archiving a settled receive's witness leaves its database rows: the wallet invariants hold
+#guard (upsertWitness TransferScenario.bobDone.1 TransferScenario.begun.2.txid .archived).broken
+  == []
 -- a witness the stash does not know gets a status as well
 #guard (upsertWitness alice5 txidC .tentative).stock.ord? txidC == some .tentative
 
@@ -330,8 +333,8 @@ def donEnded : Result (Wallet × World × OperationResult) :=
   sendEndDbUpdateOnly aliceDC createdD.2 aliceO signedD
 
 #guard aliceDF.stock.ord? donTx == some .tentative
-#guard ((world2.filesOf alice5.fingerprint).sentConsignmentAt? usdt donTx).isNone
-#guard ((createdD.2.filesOf alice5.fingerprint).sentConsignmentAt? usdt donTx).map
+#guard ((world2.filesOf alice5.walletDir).sentConsignmentAt? usdt donTx).isNone
+#guard ((createdD.2.filesOf alice5.walletDir).sentConsignmentAt? usdt donTx).map
     (·.bundles.map (·.witnessId)) == some [donTx]
 -- broadcast, waiting for confirmations, with the begin's batch and entropy
 #guard donEnded.map (·.2.2) == .ok ⟨donTx, donIdx, donBegun.2.details.entropy⟩
