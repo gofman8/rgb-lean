@@ -130,8 +130,9 @@ types that validation does not check and `UncheckedConsignment.intoChecked`
 ## Scenarios (`Rgb/Examples`)
 
 Each scenario file that names wallet states ends with a check of the wallet invariants on all of
-them, and of the consignments its worlds hold as sent; two states made to break an invariant are
-named in their file's check (`ReceiveInvoice`, `Vanilla`).
+them, and of the consignments its worlds hold as sent. Two states that break one are named in their
+file's check: a database edited by hand (`ReceiveInvoice`), and a drain over the inputs of a begun
+burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
 
 - `Chain`: broadcast, double spend, duplicate inputs, output and fee limits, input signatures
   (missing, by another key, over another transaction, on an `OP_RETURN` output, after the fee
@@ -210,7 +211,7 @@ named in their file's check (`ReceiveInvoice`, `Vanilla`).
   takes in the successive wallets are checked to be a path of the status machine.
 - `Vanilla`: sending bitcoin and draining, begun and ended: reservations, dry runs,
   concurrent begins with disjoint inputs, BDK's branch and bound, drains spending reserved
-  inputs and the reservation index, which also refuses an RGB begin and a dry-run send's end
+  inputs (a begun burn's: the asset's balance then panics) and the reservation index, which also refuses an RGB begin and a dry-run send's end
   selecting colored UTXOs a drain reserved, ends refusing another operation's PSBT, ends twice, a
   drained witness receive; `list_transactions` newest first, by type, with amounts, fees and
   confirmation times; `inspect_psbt` of a create-UTXOs and an RGB send PSBT, its refusals and
