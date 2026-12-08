@@ -206,7 +206,8 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
 - `Media`: media types read from files (signatures, markers, text in UTF-8 within its line and
   byte limits); UDA and CFA issuance with media files and every file
   error in rgb-lib's order; a UDA with media sent through a proxy (the media posted, a proxy
-  accepting too few media refused, one not telling skipped) and received (fetched and saved;
+  accepting too few media refused, one not telling skipped, an HTTP client that cannot be built
+  failing a donation before any proxy is asked) and received (fetched and saved;
   missing, undecryptable or forged media refused or failing the refresh); an out-of-band
   consignment with and without its media files; going online with a media file missing.
 - `Wallet`, `Transfer`, `Operations2`: two rgb-lib wallets: setup, issuance,

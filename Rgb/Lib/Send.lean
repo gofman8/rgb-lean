@@ -1016,9 +1016,10 @@ def postRefusals : List Error :=
 
 /-- `post_transfer_data`: post an asset's consignment, then its media, for each proxy recipient,
 encrypted for it unless it does not support encryption, to the first usable endpoint that takes
-them, with the proof of work the proxy asks for. With media, an endpoint whose proxy does not tell
-its `max_media` (`server.info`) is skipped, and one accepting fewer media than the digests posted
-is refused (`proxyTooManyMedia`). A recipient no endpoint takes fails the send; a proxy that does
+them, with the proof of work the proxy asks for. Each usable endpoint's client is built first;
+then, with media, an endpoint whose proxy does not tell its `max_media` (`server.info`) is
+skipped, and one accepting fewer media than the digests posted is refused (`proxyTooManyMedia`).
+A recipient no endpoint takes fails the send; a client that cannot be built, a proxy that does
 not answer, a media file missing from the media directory or a media the proxy refuses aborts
 it. -/
 def postTransferData (recipients : List LocalRecipient) (c : Consignment) (medias : List Media)
@@ -1047,6 +1048,7 @@ def postTransferData (recipients : List LocalRecipient) (c : Consignment) (media
     let mut found := false
     for (e, j) in lr.endpoints.zipIdx do
       if !e.usable then continue
+      ProxyClient.buildClient
       if mediaCount > 0 then
         let maxMedia := ((← get).proxies.lookup e.endpoint).bind fun s =>
           s.serverInfo.result.bind Proxy.proxyMaxMedia

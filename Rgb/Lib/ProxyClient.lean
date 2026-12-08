@@ -25,12 +25,16 @@ namespace ProxyClient
 client's text, which names the URL). -/
 def unreachable (url : String) : Error := .proxy s!"error sending request for url ({url})"
 
-/-- The proxy at `url`: a client that cannot be built fails first (`RestClientBuild`), then the
-transport error when none answers there. -/
+/-- `ProxyClient::new`: the HTTP client of a proxy call, which fails (`RestClientBuild`) when no
+client can be built. -/
+def buildClient : Net Unit := do
+  if let some e := (← get).clientBuildError then throw (.restClientBuild e)
+
+/-- The proxy at `url`: its client built first, then the transport error when none answers
+there. -/
 def proxyAt (url : String) : Net Server := do
-  let world ← get
-  if let some e := world.clientBuildError then throw (.restClientBuild e)
-  match world.proxies.lookup url with
+  buildClient
+  match (← get).proxies.lookup url with
   | some s => pure s
   | none => throw (unreachable url)
 
@@ -67,7 +71,7 @@ def signAndPostAck (senderProxy transferId : String) (ack : Bool) (consignmentHa
 
 /-- `get_consignment`: every failure reads as no consignment. -/
 def getConsignment (url transferId : String) : Net (Result ConsignmentGetResult) := do
-  if let some e := (← get).clientBuildError then throw (.restClientBuild e)
+  buildClient
   return match (← get).proxies.lookup url with
     | none => .error .noConsignment
     | some s => s.consignmentGet transferId

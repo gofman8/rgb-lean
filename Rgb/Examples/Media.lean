@@ -161,6 +161,20 @@ def withProxies (world : World) (f : Proxy.Server → Proxy.Server) : World :=
 -- a media file missing from the sender's media directory fails the send
 #guard (sendU { rU.2.1 with fs := {} }).map (·.2.2)
   == .error (.io "No such file or directory (os error 2)")
+/-- Alice's donation of the UDA to Bob, begun in the world of Bob's receive, ended in `world`. -/
+def donateU (world : World) : Result (Wallet × World × OperationResult) := do
+  let (w, op) ← aliceU.1.toOption.get!.1.sendBegin rU.2.1 aliceO [(udaId, [toU])] true 1 1 opExp
+    (some endpoint)
+  w.sendEnd world aliceO (w.signed op.psbt)
+/-- That world with each proxy changed by `f` and no HTTP client built. -/
+def noClient (f : Proxy.Server → Proxy.Server) : World :=
+  { withProxies rU.2.1 f with clientBuildError := some "builder error" }
+-- an endpoint's client is built before its proxy is asked for its max_media: a donation, which
+-- registers nothing on the sender proxy, fails there whatever the proxy tells
+#guard (donateU rU.2.1).isOk
+#guard [noClient id, noClient fun s => { s with info := { s.info with maxMedia := none } },
+    noClient (·.configure fun c => { c with maxMedia := 1 })].all fun world =>
+  (donateU world).map (·.2.2) == .error (.restClientBuild "builder error")
 -- media the proxy no longer has: Bob refuses the transfer, which fails
 def mediaDropped : World := withProxies sentU.2.1 fun s =>
   { s with
