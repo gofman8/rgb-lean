@@ -621,6 +621,28 @@ def sendAllAfter (secs : Nat) : Option TransferStatus :=
 #guard !validPath false [.settled, .failed]
 #guard !validPath true [.initiated]
 
+/-! ## Wallet invariants -/
+
+-- the invariant checks refuse each rule broken by hand: a status change the status machine lacks,
+-- a fresh index already taken, an incoming batch without its transfer, a reservation for a
+-- settled batch, a UTXO over its allocation slots, a settled allocation the stash lacks
+#guard bobDone.1.broken == []
+#guard ({ bobDone.1 with db := { bobDone.1.db with statusLog := bobDone.1.db.statusLog ++
+    [({ batch := 1, incoming := true, src := some .settled, dst := .failed } : StatusChange)] } }
+  ).broken == ["statusLog"]
+#guard ({ bobDone.1 with db := { bobDone.1.db with next := 1 } }).broken == ["keys"]
+#guard ({ bobDone.1 with db := { bobDone.1.db with transfers := [] } }).broken == ["incomingShape"]
+#guard ({ bobDone.1 with db := { bobDone.1.db with reserved := [⟨⟨default, 0⟩, none, some 1⟩] } }
+  ).broken == ["reservations"]
+#guard ({ bobDone.1 with data := { bobDone.1.data with maxAllocationsPerUtxo := 0 } }).broken
+  == ["utxoSlots"]
+#guard ({ bobDone.1 with stock := {} }).broken == ["stashBacked"]
+-- a consignment kept under another operation's txid: its witness is neither on chain nor that
+-- operation's, and its receiver refuses it
+#guard (({ ended.2.1 with files := ended.2.1.files.map fun (d, f) =>
+    (d, { f with sent := f.sent.map fun (_, cs) => (default, cs) }) } : World).refusedSent.map
+      (·.2.2)) == [usdt]
+
 -- every wallet state of this file keeps the wallet invariants
 #guard brokenStates scenario_wallets% == []
 -- every consignment a wallet of this file sent validates as its receiver checks it
