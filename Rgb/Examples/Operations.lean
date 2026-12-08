@@ -156,6 +156,10 @@ def sigA : Signature := Signature.sign "d979ef8c2873e673" transfer.id.d
 #guard sigA.verify (pubkeyOf "d979ef8c2873e673") transfer.id.d
 #guard !sigA.verify (pubkeyOf "ff12095340efacb7") transfer.id.d
 #guard !sigA.verify (pubkeyOf "d979ef8c2873e673") chained.id.d
+-- the key verifies in each encoding secp256k1 parses (uncompressed and hybrid too), not under
+-- another prefix
+#guard (pubkeyEncodings "d979ef8c2873e673").all (sigA.verify · transfer.id.d)
+#guard !sigA.verify (0x05 :: ((pubkeyEncodings "d979ef8c2873e673")[1]!).drop 1) transfer.id.d
 -- a key whose name the public key cannot hold signs nothing
 def longName : String := String.ofList (List.replicate (maxSignerLen + 1) 'k')
 #guard !(Signature.sign longName transfer.id.d).verify (pubkeyOf longName) transfer.id.d

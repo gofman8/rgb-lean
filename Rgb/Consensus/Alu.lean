@@ -84,6 +84,10 @@ structure IntFlags where
   wrap : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
+/-- The flags decoding reads back (`IntFlags::from_u2`): `wrap` comes from the bit of `signed`,
+so assembled code wraps exactly when it is signed. -/
+def IntFlags.decoded (f : IntFlags) : IntFlags := { f with wrap := f.signed }
+
 /-- How `st` merges `st0` into a register (`MergeFlag`). -/
 inductive MergeFlag where
   | set | add | and | or
@@ -692,6 +696,14 @@ namespace ArithmeticOp
 
 def size : ArithmeticOp → Nat
   | .neg .. | .abs .. => 2 | _ => 3
+
+/-- The instruction decoding its bytes yields: integer flags as `IntFlags.decoded` reads them. -/
+def decoded : ArithmeticOp → ArithmeticOp
+  | .addA f r s d => .addA f.decoded r s d
+  | .subA f r s d => .subA f.decoded r s d
+  | .mulA f r s d => .mulA f.decoded r s d
+  | .divA f r s d => .divA f.decoded r s d
+  | op => op
 
 /-- `InstructionSet::complexity`: float operations 10, the rest 1. -/
 def complexity : ArithmeticOp → Nat

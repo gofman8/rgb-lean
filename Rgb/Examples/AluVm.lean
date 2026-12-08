@@ -30,6 +30,10 @@ def add (sg wr : Bool) (b : RegA) (s d : Nat) : Instr := .arithOp (.addA ⟨sg, 
 def sub (sg wr : Bool) (b : RegA) (s d : Nat) : Instr := .arithOp (.subA ⟨sg, wr⟩ b s d)
 def mul (sg wr : Bool) (b : RegA) (s d : Nat) : Instr := .arithOp (.mulA ⟨sg, wr⟩ b s d)
 def div (sg wr : Bool) (b : RegA) (s d : Nat) : Instr := .arithOp (.divA ⟨sg, wr⟩ b s d)
+/-- The registers after `code`, then `i` run as an instruction value (`exec`), which keeps both
+integer flags where a library's bytecode keeps one (`IntFlags.decoded`). -/
+def execAfter (code : List Instr) (i : Instr) : CoreRegs :=
+  (exec ctx ⟨"alu:test", 0⟩ (runE code).state i).state.toCoreRegs
 
 /-! ## Put -/
 
@@ -118,7 +122,11 @@ def div (sg wr : Bool) (b : RegA) (s d : Nat) : Instr := .arithOp (.divA ⟨sg, 
 -- checked addition clears the result and fails on overflow; wrapping keeps the low byte
 #guard !ok [.put .a8 0 200, .put .a8 1 100, .addUc .a8 0 1] &&
   (regs [.put .a8 0 200, .put .a8 1 100, .addUc .a8 0 1]).a8 1 == none
-#guard (regs [.put .a8 0 200, .put .a8 1 100, add false true .a8 0 1]).a8 1 == some 44
+#guard (execAfter [.put .a8 0 200, .put .a8 1 100] (add false true .a8 0 1)).a8 1 == some 44
+-- a library's bytecode keeps one flag bit, which decoding reads as both: its unsigned wrapping
+-- addition is checked and its signed checked one wraps
+#guard (regs [.put .a8 0 200, .put .a8 1 100, add false true .a8 0 1]).a8 1 == none
+#guard (regs [.put .a8 0 100, .put .a8 1 100, add true false .a8 0 1]).a8 1 == some 200
 -- an unsigned difference below zero is none, even wrapping
 #guard !ok [.put .a8 0 3, .put .a8 1 5, .subUc .a8 0 1] &&
   !ok [.put .a8 0 3, .put .a8 1 5, sub false true .a8 0 1]
@@ -128,28 +136,33 @@ def div (sg wr : Bool) (b : RegA) (s d : Nat) : Instr := .arithOp (.divA ⟨sg, 
 #guard (regs [.put .a16 0 0, .put .a16 1 1, sub true false .a16 0 1]).a16 1 == some 255
 #guard (regs [.put .a16 0 0, .put .a16 1 2, sub true false .a16 0 1]).a16 1 == some 254
 -- signed overflow is none unless wrapping
-#guard !ok [.put .a8 0 100, .put .a8 1 100, add true false .a8 0 1]
+#guard !(execAfter [.put .a8 0 100, .put .a8 1 100] (add true false .a8 0 1)).st0
+#guard ok [.put .a8 0 100, .put .a8 1 100, add true false .a8 0 1]
 #guard (regs [.put .a8 0 100, .put .a8 1 100, add true true .a8 0 1]).a8 1 == some 200
 #guard !ok [.put .a16 0 300, .put .a16 1 300, mul false false .a16 0 1] &&
-  (regs [.put .a16 0 300, .put .a16 1 300, mul false true .a16 0 1]).a16 1 == some 24464
+  (execAfter [.put .a16 0 300, .put .a16 1 300] (mul false true .a16 0 1)).a16 1 == some 24464
+#guard (regs [.put .a16 0 300, .put .a16 1 300, mul false true .a16 0 1]).a16 1 == none
 -- division: by zero fails; zero divided is zero; the unsigned quotient takes a signed layout,
 -- so 0xFFFF / 1 keeps one byte
 #guard !ok [.put .a8 0 7, .put .a8 1 0, div false false .a8 0 1]
 #guard (regs [.put .a8 0 0, .put .a8 1 5, div false false .a8 0 1]).a8 1 == some 0
 #guard (regs [.put .a8 0 7, .put .a8 1 2, div false false .a8 0 1]).a8 1 == some 3
 #guard (regs [.put .a16 0 65535, .put .a16 1 1, div false false .a16 0 1]).a16 1 == some 255
--- signed: -7 / 2 is -3 toward zero, -4 Euclidean; -128 / -1 does not fit
-#guard (regs [.put .a8 0 249, .put .a8 1 2, div true false .a8 0 1]).a8 1 == some 253
+-- signed: -7 / 2 is -3 toward zero, -4 Euclidean (a library's checked division too); -128 / -1
+-- does not fit
+#guard (execAfter [.put .a8 0 249, .put .a8 1 2] (div true false .a8 0 1)).a8 1 == some 253
+#guard (regs [.put .a8 0 249, .put .a8 1 2, div true false .a8 0 1]).a8 1 == some 252
 #guard (regs [.put .a8 0 249, .put .a8 1 2, div true true .a8 0 1]).a8 1 == some 252
 #guard !ok [.put .a8 0 128, .put .a8 1 255, div true false .a8 0 1]
 -- amplify's signed division panics when the signs differ and the dividend needs fewer bits:
 -- -1 / 2 and -1 / 127 (Euclidean); -2 / 3 needs as many bits, 0 toward zero and -1 Euclidean
 #guard panics [.put .a8 0 255, .put .a8 1 2, div true false .a8 0 1]
 #guard panics [.put .a8 0 255, .put .a8 1 127, div true true .a8 0 1]
-#guard (regs [.put .a8 0 254, .put .a8 1 3, div true false .a8 0 1]).a8 1 == some 0
+#guard (execAfter [.put .a8 0 254, .put .a8 1 3] (div true false .a8 0 1)).a8 1 == some 0
+#guard (regs [.put .a8 0 254, .put .a8 1 3, div true false .a8 0 1]).a8 1 == some 255
 #guard (regs [.put .a8 0 254, .put .a8 1 3, div true true .a8 0 1]).a8 1 == some 255
 -- `i1024::MIN` in `a1024`: MIN + -1 and 2^1022 - MIN wrap unnoticed, MIN * 1 overflows,
--- MIN * -1 is MIN, MIN / -2 is 0
+-- MIN * -1 is MIN, MIN / -2 is 0 (1 in a library, where the division is Euclidean)
 #guard (regs [.put .a1024 0 (2 ^ 1023), .put .a1024 1 (2 ^ 1024 - 1),
   add true false .a1024 0 1]).getA .a1024 1 == some (2 ^ 1023 - 1)
 #guard (regs [.put .a1024 0 (2 ^ 1022), .put .a1024 1 (2 ^ 1023),
@@ -157,8 +170,10 @@ def div (sg wr : Bool) (b : RegA) (s d : Nat) : Instr := .arithOp (.divA ⟨sg, 
 #guard !ok [.put .a1024 0 (2 ^ 1023), .put .a1024 1 1, mul true false .a1024 0 1]
 #guard (regs [.put .a1024 0 (2 ^ 1023), .put .a1024 1 (2 ^ 1024 - 1),
   mul true false .a1024 0 1]).getA .a1024 1 == some (2 ^ 1023)
+#guard (execAfter [.put .a1024 0 (2 ^ 1023), .put .a1024 1 (2 ^ 1024 - 2)]
+  (div true false .a1024 0 1)).getA .a1024 1 == some 0
 #guard (regs [.put .a1024 0 (2 ^ 1023), .put .a1024 1 (2 ^ 1024 - 2),
-  div true false .a1024 0 1]).getA .a1024 1 == some 0
+  div true false .a1024 0 1]).getA .a1024 1 == some 1
 -- `rem` reads both values as signed: 200 % 10 is -56 % 10 = -6, stored as 250
 #guard (regs [.put .a8 0 17, .put .a8 1 5, .arithOp (.rem .a8 0 .a8 1)]).a8 1 == some 2
 #guard (regs [.put .a8 0 200, .put .a8 1 10, .arithOp (.rem .a8 0 .a8 1)]).a8 1 == some 250
@@ -363,6 +378,16 @@ def globalsCtx (k : Nat) : VmContext :=
 #guard match exec (globalsCtx 256) ⟨"alu:test", 0⟩ {} (.cng ⟨9⟩ 0) with
   | .panic => true | _ => false
 #guard (exec (globalsCtx 255) ⟨"alu:test", 0⟩ {} (.cng ⟨9⟩ 0)).state.a8 0 == some 255
+
+/-- The PFA transfer signed by the issuer. -/
+def signedCtx : VmContext :=
+  ⟨pg.contractId, pfaMove.id, .transition (signedBy "issuer"), some (coin 7).txid, {},
+    fun _ => none⟩
+
+-- `vts` takes the issuer's key in each encoding `PublicKey::from_slice` reads
+#guard (pubkeyEncodings "issuer").all fun pk =>
+  match exec signedCtx ⟨"alu:test", 0⟩ (({} : VmState).setS 0 pk) (.vts 0) with
+  | .next _ => true | _ => false
 
 /-! ## A custom schema: a hash-locked asset -/
 

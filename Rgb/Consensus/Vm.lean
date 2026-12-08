@@ -189,6 +189,11 @@ def size : Instr → Nat
   | .arithOp op => op.size | .bitOp op => op.size | .bytesOp op => op.size
   | .digestOp op => op.size | .rgbOp op => op.size | .reserved _ | .nop => 1
 
+/-- The instruction AluVM runs from this one's bytes (`Lib::assemble`, then `Bytecode::decode`). -/
+def decoded : Instr → Instr
+  | .arithOp op => .arithOp op.decoded
+  | i => i
+
 /-- Complexity added to `ca0` (`InstructionSet::complexity`). -/
 def complexity : Instr → Nat
   | .ctrlOp _ | .putOp _ => 2 | .moveOp _ | .cmpOp _ | .bitOp _ | .nop => 1
@@ -436,14 +441,14 @@ structure VmResult where
   endless : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
-/-- A library ready to run: its instruction at each byte offset and its byte length. -/
+/-- A library ready to run: the instruction decoded at each byte offset and its byte length. -/
 structure LoadedLib where
   id : String
   at? : Array (Option Instr)
   len : Nat
 
 def Lib.load (l : Lib) : LoadedLib :=
-  ⟨l.id, (l.code.zip l.offsets).foldl (fun a (i, o) => a.setIfInBounds o (some i))
+  ⟨l.id, (l.code.zip l.offsets).foldl (fun a (i, o) => a.setIfInBounds o (some i.decoded))
     (.replicate l.byteLen none), l.byteLen⟩
 
 /-- Where the machine continues: a library site to enter, or an offset in a running library. -/

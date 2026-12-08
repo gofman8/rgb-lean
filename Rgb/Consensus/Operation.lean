@@ -142,11 +142,18 @@ structure Signature where
 /-- Sign a digest with a named key. -/
 def Signature.sign (signer : String) (msg : Digest) : Signature := ⟨signer, msg⟩
 
-/-- ECDSA verification: the signature is by the key of `pubkey`, over `msg`; a key whose name
-the public key cannot hold signs nothing. -/
+/-- The encodings of a named key that `PublicKey::from_slice` reads: compressed (`pubkeyOf`),
+uncompressed (`0x04`, x, y) and hybrid (`0x06`, x, y), x the compressed key's last 32 bytes and
+y zero. -/
+def pubkeyEncodings (signer : String) : List Bytes :=
+  let xy := (pubkeyOf signer).drop 1 ++ List.replicate 32 0
+  [pubkeyOf signer, 0x04 :: xy, 0x06 :: xy]
+
+/-- ECDSA verification: the signature is by the key `pubkey` encodes, over `msg`; a key whose
+name the public key cannot hold signs nothing. -/
 def Signature.verify (sig : Signature) (pubkey : Bytes) (msg : Digest) : Bool :=
-  (Bytes.ofString sig.signer).length ≤ maxSignerLen && pubkeyOf sig.signer == pubkey &&
-    sig.msg == msg
+  (Bytes.ofString sig.signer).length ≤ maxSignerLen &&
+    (pubkeyEncodings sig.signer).contains pubkey && sig.msg == msg
 
 structure Genesis where
   ffv : Ffv := {}
