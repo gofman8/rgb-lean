@@ -168,6 +168,15 @@ def validPath (incoming : Bool) : List TransferStatus → Bool
       | t :: rest => canStep incoming (some prev) t && go t rest
     canStep incoming none s && go s rest
 
+/-- The statuses the calls create a transfer with start a path on its side: an issuance settled, a
+receive waiting for its counterparty, a begin initiated, an end after a dry-run begin waiting for
+its counterparty or for confirmations. -/
+theorem created_by_calls :
+    [(true, TransferStatus.settled), (true, .waitingCounterparty), (false, .initiated),
+      (false, .waitingCounterparty), (false, .waitingConfirmations)].all
+      (fun (incoming, s) => canStep incoming none s) = true := by
+  decide
+
 /-- Final statuses have no way out. -/
 theorem final_no_exit :
     edges.all (fun e => e.src != some .settled && e.src != some .failed) = true := by

@@ -71,6 +71,7 @@ import Rgb.Examples.Operations2
 import Rgb.Examples.Vanilla
 import Rgb.Lib.StateMachine
 import Rgb.Lib.Invariants
+import Rgb.Properties.Invariants
 import Rgb.Examples.States
 import Rgb.Properties.Vm
 import Rgb.Properties.Wallet

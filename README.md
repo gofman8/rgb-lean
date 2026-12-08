@@ -398,7 +398,16 @@ them; two states made to break one are named in their file's check (`ReceiveInvo
 - the transfer status machine, a table of the status changes rgb-lib makes: final
   statuses have no exit, `initiated` is never refreshed, a transfer that exists
   settles only by refresh from waiting for the broadcast or for confirmations,
-  `fail_transfers` acts on exactly the fallible statuses;
+  `fail_transfers` acts on exactly the fallible statuses, the calls create transfers with
+  statuses that start a path;
+- the database logs each status change as it makes it (`Db.addBatch`, `Db.setBatchStatus`), an
+  edge of the status machine when the change is one: failing a batch from a fallible status of
+  its side, an end moving the batch its begin saved; `delete_transfers` changes no status, deletes
+  failed batches only and, like failing a batch, keeps every reservation for one pending
+  operation; every wallet's unspendable allocations are settled ones. The calls that drive
+  statuses through these functions (refresh, `fail_transfers`, the out-of-band exchange, the
+  begins and ends, multisig processing, the Rust-only end) are not proved: each scenario checks
+  every status change of every wallet state it names against the table instead;
 - the bundle id depends on the input map only; a passing DBC verification means the
   first `OP_RETURN` or taproot output is of the proof's method; a passing opret one puts
   the commitment in the first `OP_RETURN` output, a passing tapret one in the first
