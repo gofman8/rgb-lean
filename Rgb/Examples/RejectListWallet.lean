@@ -333,11 +333,11 @@ def bobRefuses : Refreshed :=
 def bobNoCode : Refreshed := refreshed rcvRl.1 (withLedger mRl.2.1 (ledgerAt 50 45)) bobMO
 def noCode : Error := .network s!"no contract at the reject list address {rlHex}"
 #guard reported bobNoCode bobIdx == some ⟨none, some noCode⟩ &&
-  (bobNoCode.1.getReceivedMint rcvRl.2.2.recipientId).isEmpty
+  (bobNoCode.1.getReceivedMint bobNoCode.2.1 rcvRl.2.2.recipientId).isEmpty
 -- a mint he checked before the list rejected it completes: its lock may have been made
 def bobChecks : Refreshed := refreshed rcvRl.1 (withLedger mRl.2.1 (ledgerRl 50 45 [])) bobMO
 #guard reported bobChecks bobIdx == some ⟨none, none⟩ &&
-  (bobChecks.1.getReceivedMint rcvRl.2.2.recipientId).length == 1
+  (bobChecks.1.getReceivedMint bobChecks.2.1 rcvRl.2.2.recipientId).length == 1
 def bobAccepts : Refreshed := refreshed bobChecks.1
   (withLedger bobChecks.2.1 (ledgerRl 60 55 rejectMinted [⟨lockRl, 500, 52⟩] 500)) bobMO
 #guard reported bobAccepts bobIdx == some ⟨some .waitingBroadcast, none⟩
@@ -345,7 +345,7 @@ def bobAccepts : Refreshed := refreshed bobChecks.1
 def bobRecorded : Refreshed := refreshed rcvRl.1
   (withLedger mRl.2.1 (ledgerRl 55 50 rejectMinted [⟨lockRl, 500, 52⟩] 500)) bobMO
 #guard reported bobRecorded bobIdx == some ⟨none, none⟩ &&
-  (bobRecorded.1.getReceivedMint rcvRl.2.2.recipientId).length == 1
+  (bobRecorded.1.getReceivedMint bobRecorded.2.1 rcvRl.2.2.recipientId).length == 1
 
 -- so does one he sees first once its lock is finalized
 #guard reported (refreshed rcvRl.1

@@ -148,12 +148,15 @@ def mintEnd (w : Wallet) (world : World) (o : Online) (psbt : Except String Psbt
     | (.error e, world') => (w, world', .error e)
 
 /-- `get_received_mint`: the mints this wallet checked that pay `recipientId`, of its incoming
-transfers that did not fail: what each needs locked. -/
-def getReceivedMint (w : Wallet) (recipientId : String) : List Evm.ReceivedMint :=
+transfers that did not fail, from their files in `world`: what each needs locked. -/
+def getReceivedMint (w : Wallet) (world : World) (recipientId : String) :
+    List Evm.ReceivedMint :=
+  let files := world.filesOf w.fingerprint
   w.db.transfers.filterMap fun t =>
     let receiving := (w.db.batchOfAssetTransfer? t.assetTransferIdx).any fun b =>
       b.incoming && b.status != .failed
-    if t.recipientId == some recipientId && receiving then w.receivedMints.lookup t.idx else none
+    if t.recipientId == some recipientId && receiving then files.receivedMints.lookup t.idx
+    else none
 
 end Wallet
 

@@ -64,6 +64,8 @@ structure WalletFiles where
   sent : List (Txid × List (String × Consignment)) := []
   /-- Ids of the hub files a multisig wallet's `hub_ops` cache holds. -/
   hubOps : List String := []
+  /-- Mints this wallet checked as their recipient, by transfer index (`rcv_mint.json`). -/
+  receivedMints : List (Nat × Evm.ReceivedMint) := []
   deriving Repr, Inhabited
 
 /-- The consignments the operation of `txid` wrote, by asset. -/
@@ -177,8 +179,6 @@ structure Wallet where
   proxyAuthKeys : List (String × ProxyCrypto.SecretKey) := []
   /-- Operation keys generated so far. -/
   operationKeys : Nat := 0
-  /-- Mints this wallet checked as their recipient, by transfer index (`rcv_mint.json`). -/
-  receivedMints : List (Nat × Evm.ReceivedMint) := []
   /-- Mint locks a received consignment waits for, by transfer index
   (`rcv_compose.mint_locks.json`). -/
   mintLocks : List (Nat × Evm.PendingMintLocks) := []

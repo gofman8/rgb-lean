@@ -249,12 +249,19 @@ def isPendingMint (w : Wallet) (b : DbBatchTransfer) : Bool :=
   !b.incoming && b.status == .initiated && b.txid.isSome &&
     (w.db.assetTransfersOf b.idx).any (·.transitionType == some .mint)
 
-/-- `is_mint`: a sent mint not ended yet, or a received mint the wallet checked. -/
-def isMint (w : Wallet) (b : DbBatchTransfer) : Bool :=
+/-- `is_mint`: a sent mint not ended yet, or a received mint the wallet checked (its file among
+`files`). -/
+def isMint (w : Wallet) (files : WalletFiles) (b : DbBatchTransfer) : Bool :=
   if !b.incoming then w.isPendingMint b
   else match w.db.incomingTransfer? b.idx with
-    | some (_, tr) => tr.recipientId.isSome && (w.receivedMints.lookup tr.idx).isSome
+    | some (_, tr) => tr.recipientId.isSome && (files.receivedMints.lookup tr.idx).isSome
     | none => false
+
+/-- Record the mint the wallet checked as the recipient of transfer `idx` (`save_received_mint`):
+a file, which stays when the step fails afterwards. -/
+def saveReceivedMint (w : Wallet) (idx : Nat) (rm : Evm.ReceivedMint) : Net Unit :=
+  w.modifyFiles fun f =>
+    { f with receivedMints := (f.receivedMints.filter (·.1 != idx)) ++ [(idx, rm)] }
 
 /-- `received_mint_tx_inputs_spent_elsewhere`: a confirmed transaction spends an input of the
 mint's transaction, which is not that transaction confirmed. The session's indexer `ix` answers,
@@ -578,10 +585,10 @@ def resolveReceivedClaims (w : Wallet) (tr : DbTransfer) (file : Payload) (bridg
       -- the media of an unknown asset is fetched at the check: its proxy may drop it before the
       -- lock is made
       if !(← fetchMedia) then return .refuse true
+      w.saveReceivedMint tr.idx rm
       -- a backup older than the check misses it
       let info := { w.db.backupInfo with lastOperationTimestamp := world.now }
-      w := { w with receivedMints := (w.receivedMints.filter (·.1 != tr.idx)) ++ [(tr.idx, rm)]
-                    db := { w.db with backupInfo := info } }
+      w := { w with db := { w.db with backupInfo := info } }
   let saved : Evm.PendingMintLocks :=
     { consignmentDigest := file.hash, evmChainId := chainId, bridgeContract := bridge.address
       claims := claims.filter (waitingFor.contains ·.opid) }
@@ -644,7 +651,7 @@ def processReceived (w : Wallet) (b : DbBatchTransfer) (file : Payload) (mode : 
   let bi := b.idx
   let some at_ := (w.db.assetTransfersOf bi).head? | throw (.internal "missing asset transfer")
   let some tr := (w.db.transfersOf at_.idx).head? | throw (.internal "missing transfer")
-  let checked := (w.receivedMints.lookup tr.idx).isSome
+  let checked := ((← w.files).receivedMints.lookup tr.idx).isSome
   let refuse (mint : Bool) := w.refuseConsignment b tr mode (mint || checked)
   -- a consignment waiting for its mint locks was validated as far as it can be without them
   let saved := w.mintLocks.lookup tr.idx
@@ -752,8 +759,7 @@ def processReceived (w : Wallet) (b : DbBatchTransfer) (file : Payload) (mode : 
     | .error e => throw e
   -- record the payment
   let mut w := w
-  if let some rm := receivedMint then
-    w := { w with receivedMints := (w.receivedMints.filter (·.1 != tr.idx)) ++ [(tr.idx, rm)] }
+  if let some rm := receivedMint then w.saveReceivedMint tr.idx rm
   if (w.db.asset? (toString c.contractId)).isNone then
     if !(← w.fetchAndSaveAttachments b (extractAttachments schema c.genesis) mode) then
       return ← refuse receivedMint.isSome
@@ -942,7 +948,7 @@ def waitSafeHeight (w : Wallet) (b : DbBatchTransfer) : Net (Wallet × Option Tr
                    senderProxy := dl.info.senderTransportEndpoint
                    senderPubkey := dl.info.senderPubkey, consignmentHash := dl.info.consignmentHash
                    recipientEncryption := tr.recipientEncryption, batch := dl.info.batch })
-  w.ackConsignment b tr mode donation (mint := (w.receivedMints.lookup tr.idx).isSome)
+  w.ackConsignment b tr mode donation (mint := ((← w.files).receivedMints.lookup tr.idx).isSome)
 
 /-- Wait for confirmations (`wait_confirmations`): enough confirmations settle the transfer. An
 incoming one is accepted into the stash, raising an IFA asset's known circulating supply to what
@@ -1008,7 +1014,7 @@ def waitBroadcast (w : Wallet) (b : DbBatchTransfer) : Net (Wallet × Option Tra
   if b.isLegacy then
     if b.isExpired now then return (← w.failBatchN b.idx, some .failed)
     return (w, none)
-  if w.isMint b then
+  if w.isMint (← w.files) b then
     if ← Net.ofResult (w.receivedMintTxInputsSpentElsewhere b (w.indexerView (← get))) then
       return (← w.failBatchN b.idx, some .failed)
     return (w, none)
@@ -1383,7 +1389,7 @@ def tryFailBatchTransfer (w : Wallet) (b : DbBatchTransfer) (revokeReleased : Bo
     if !expired then throw e
   if let some s := st then return (w, if s == .failed then .failed else .refreshed)
   -- a received mint expires only by its lock, which may have been made already
-  if b.incoming && w.isMint b then return (w, .denied)
+  if b.incoming && w.isMint (← w.files) b then return (w, .denied)
   if !b.incoming && b.status == .waitingCounterparty then
     if let some (w', _) ← w.completeBatchIfTxOnChain b then return (w', .refreshed)
     let trs := w.db.transfersOfBatch b.idx
@@ -1412,7 +1418,7 @@ def failTransfersStep (w : Wallet) (batchIdx : Option Nat) (noAssetOnly : Bool) 
   | some bi =>
     let some b := w.db.batch? bi | throw (.batchTransferNotFound bi)
     if !b.status.isFallible then return (w, false, true)
-    if w.isMint b then
+    if w.isMint (← w.files) b then
       if b.incoming || noAssetOnly then return (w, false, true)
       let (w, failed) ← w.failExpiredMint b
       return (w, failed, !failed)
@@ -1422,8 +1428,9 @@ def failTransfersStep (w : Wallet) (batchIdx : Option Nat) (noAssetOnly : Bool) 
     return (w, true, outcome != .failed)
   | none =>
     let fallible := w.db.batchTransfers.filter (·.status.isFallible)
-    let sentMints := fallible.filter fun b => !b.incoming && w.isMint b
-    let expired := fallible.filter fun b => !w.isMint b &&
+    let files ← w.files
+    let sentMints := fallible.filter fun b => !b.incoming && w.isMint files b
+    let expired := fallible.filter fun b => !w.isMint files b &&
       (if b.incoming then b.incomingExpired now else b.expiredBeyondSkewMargin now)
     let mut w := w
     let mut changed := false

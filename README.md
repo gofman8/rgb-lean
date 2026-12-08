@@ -300,7 +300,8 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   are spent elsewhere; mint rights moved by a send; a blind receive and a
   received payment refusing a second mint right on a UTXO; the media of a BFA's terms (built by
   hand: rgb-lib issues none) fetched at a received mint's first check, the mint refused
-  without it.
+  without it; the record of a checked mint kept when the media fetch after it fails; a mint end
+  without the consignment file its begin wrote.
 - `Lifecycle`: wallets created, closed and opened again: the directory lock against a second
   instance, a load or a restore; the manifest `load` reads back and the settings `new` refuses
   to change; manifests (one without its database type too) and directories `load` refuses;
@@ -646,7 +647,8 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   static blinding) come from an `entropy` argument. The RGB data of a PSBT it colors (its
   proprietary keys, which the model's `Psbt` does not keep) is an argument of `colorPsbt`.
 - Transfer files are outside the file system: an operation's directory is its `PendingOp`, but
-  for the consignments it writes, which are in `World.files` with a receive's; `list_transfers`
+  for the consignments it writes, which are in `World.files` with a receive's and the record of a
+  mint the wallet checked (`rcv_mint.json`); `list_transfers`
   gives their paths in the wallet directory. A call that fails gives no world: the consignments an
   `_end` writes and the copy `provide_out_of_band_consignment` makes before a later step fails
   are in the world its step leaves (`sendEndStep`, `operationEndStep`,

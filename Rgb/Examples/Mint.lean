@@ -200,7 +200,7 @@ def lockM : LockId := LockId.of mintOpid mintOp.txid
 -- the consignment waits for its lock: no status change
 #guard reported bobC1 inv.batchTransferIdx == some ⟨none, none⟩
 -- the mint is checked: the lock id, amount and block to make the lock with
-#guard bobC1.1.getReceivedMint inv.recipientId ==
+#guard bobC1.1.getReceivedMint bobC1.2.1 inv.recipientId ==
   [⟨toString mintOpid, lockM, 500, 80, 1, addressText bridgeAddress⟩]
 -- the locks it waits for are saved
 #guard (bobC1.1.mintLocks.map fun (_, p) => p.claims.map (·.lockId)) == [[lockM]]
@@ -214,7 +214,7 @@ def failFirst : Wallet × World × Result Bool :=
 -- nor before any refresh: the refresh inside the fail checks it
 #guard failFirst.2.2 == .error .cannotFailBatchTransfer &&
   statusOf failFirst.1 inv.batchTransferIdx == some .waitingCounterparty &&
-  (failFirst.1.getReceivedMint inv.recipientId).length == 1
+  (failFirst.1.getReceivedMint failFirst.2.1 inv.recipientId).length == 1
 
 /-! ## The lock is included, then finalized -/
 
@@ -321,7 +321,7 @@ def mint2Idx : Nat := m2.2.2.batchTransferIdx
 def bobX1 : Refreshed := refreshed rcv2.1 m2.2.1 bobMO
 -- the receiver checks the second mint and waits for its lock
 #guard reported bobX1 rcv2.2.2.batchTransferIdx == some ⟨none, none⟩ &&
-  (bobX1.1.getReceivedMint rcv2.2.2.recipientId).length == 1
+  (bobX1.1.getReceivedMint bobX1.2.1 rcv2.2.2.recipientId).length == 1
 
 /-- Block 64 is finalized without the lock: it cannot be included before block 65. -/
 def wExp : World := withLedger bobX1.2.1 (ledgerAt 69 64 [⟨lockM, 500, 52⟩] 500)
@@ -338,7 +338,7 @@ def bobX2 : Refreshed := refreshed bobX1.1 wExp bobMO
 -- the receiver refuses the checked mint whose lock expired
 #guard reported bobX2 rcv2.2.2.batchTransferIdx == some ⟨some .failed, none⟩
 -- nothing is left to lock for it
-#guard bobX2.1.getReceivedMint rcv2.2.2.recipientId == []
+#guard bobX2.1.getReceivedMint bobX2.2.1 rcv2.2.2.recipientId == []
 -- both paths are of the status machine
 #guard follows mint2Idx [m2.1, end2.1] [.initiated, .failed] &&
   follows rcv2.2.2.batchTransferIdx [rcv2.1, bobX1.1, bobX2.1] [.waitingCounterparty, .failed]
@@ -387,7 +387,7 @@ def bobY : Refreshed := refreshed rcv4.1 m4.2.1 bobMO
 -- the claim locks 500 while the invoice asks for 400: refused
 #guard reported bobY rcv4.2.2.batchTransferIdx == some ⟨some .failed, none⟩
 -- before it is checked: nothing to lock for it
-#guard bobY.1.getReceivedMint rcv4.2.2.recipientId == []
+#guard bobY.1.getReceivedMint bobY.2.1 rcv4.2.2.recipientId == []
 /-- Bob's receive of 400 that accepts more, and Alice's mint of 500 to it. -/
 def rcv4A : Wallet × World × ReceiveData :=
   (bobM.blindReceive wm0 none (.fungible 400) (wm0.now + 86400) [endpoint] (online := some bobMO)
@@ -396,7 +396,7 @@ def bobYA : Refreshed :=
   refreshed rcv4A.1 (mintBy aliceM rcv4A.2.1 (toMint rcv4A.2.2 500) 80).toOption.get!.2.1 bobMO
 -- a mint pays exactly the requested amount, whatever the policy: refused, nothing to lock
 #guard reported bobYA rcv4A.2.2.batchTransferIdx == some ⟨some .failed, none⟩ &&
-  bobYA.1.getReceivedMint rcv4A.2.2.recipientId == []
+  bobYA.1.getReceivedMint bobYA.2.1 rcv4A.2.2.recipientId == []
 -- a wallet that does not accept mints refuses one (a multisig wallet)
 #guard reported (refreshed { bobR1 with acceptsReceivedMints := false } wm2 bobMO)
     inv.batchTransferIdx == some ⟨some .failed, none⟩
@@ -409,7 +409,7 @@ def m5 : Wallet × World × MintBeginResult :=
 def bobZ : Refreshed := refreshed rcv5.1 m5.2.1 bobMO
 -- without an RPC URL for the bridge's chain the receiver waits, without checking the mint
 #guard reported bobZ rcv5.2.2.batchTransferIdx == some ⟨none, none⟩ &&
-  bobZ.1.getReceivedMint rcv5.2.2.recipientId == []
+  bobZ.1.getReceivedMint bobZ.2.1 rcv5.2.2.recipientId == []
 
 /-- Bob with locks at most 20 blocks after the latest block. -/
 def bobNear : Wallet := (bob1.goOnline wm0 (evmChains := [(1, ⟨evmUrl, 5, 20⟩)])).1
@@ -427,7 +427,7 @@ def wRec6 : World :=
 def bobRec6 : Refreshed := refreshed rcv6.1 wRec6 bobMO
 -- with its lock recorded the bound does not apply: the mint is checked and waits
 #guard reported bobRec6 rcv6.2.2.batchTransferIdx == some ⟨none, none⟩ &&
-  (bobRec6.1.getReceivedMint rcv6.2.2.recipientId).length == 1
+  (bobRec6.1.getReceivedMint bobRec6.2.1 rcv6.2.2.recipientId).length == 1
 def rcvD : Wallet × World × ReceiveData := bobInvoice bobM wm0 500
 /-- A mint whose sender proxy does not answer. -/
 def mD : Wallet × World × MintBeginResult :=
@@ -445,7 +445,7 @@ def mintedTo (a : Assignment) : Option RefreshedTransfer × List Nat :=
     (online := some bobMO)).toOption.get!
   let m := (mintBy aliceM r.2.1 (toMint r.2.2 500) 80).toOption.get!
   let b := refreshed r.1 m.2.1 bobMO
-  (reported b r.2.2.batchTransferIdx, (b.1.getReceivedMint r.2.2.recipientId).map (·.amount))
+  (reported b r.2.2.batchTransferIdx, (b.1.getReceivedMint b.2.1 r.2.2.recipientId).map (·.amount))
 -- an invoice asking for no amount, or for any, takes a mint of any amount: it is checked
 #guard mintedTo (.fungible 0) == (some ⟨none, none⟩, [500]) &&
   mintedTo .any == (some ⟨none, none⟩, [500])
@@ -578,7 +578,7 @@ def bobMed : Refreshed := refreshed rcvMed.1 mintMed.2.1 bobMO
 -- it fetches the media of the asset it does not know: saved, the mint checked and waiting
 #guard reported bobMed rcvMed.2.2.batchTransferIdx == some ⟨none, none⟩ &&
   bobMed.2.1.fs.get? (bob1.mediaDir ++ "/" ++ sha256Hex termsText) == some (.file termsText) &&
-  (bobMed.1.getReceivedMint rcvMed.2.2.recipientId).length == 1
+  (bobMed.1.getReceivedMint bobMed.2.1 rcvMed.2.2.recipientId).length == 1
 /-- The proxy without the media. -/
 def medDropped : World :=
   let drop (s : Proxy.Server) : Proxy.Server :=
@@ -588,7 +588,24 @@ def medDropped : World :=
 -- without it the mint is refused at its first check: the receive fails, nothing is saved
 #guard reported (refreshed rcvMed.1 medDropped bobMO) rcvMed.2.2.batchTransferIdx
     == some ⟨some .failed, none⟩ &&
-  ((refreshed rcvMed.1 medDropped bobMO).1.getReceivedMint rcvMed.2.2.recipientId).isEmpty
+  (let r := refreshed rcvMed.1 medDropped bobMO
+   r.1.getReceivedMint r.2.1 rcvMed.2.2.recipientId).isEmpty
+/-- The lock of Alice's mint to Bob. -/
+def lockMed : LockId := LockId.of mintMed.2.2.details.opid mintMed.2.2.psbt.txid
+/-- The lock finalized before Bob's first check, and the proxy's media blob tampered with. -/
+def medTampered : World :=
+  let tamper (s : Proxy.Server) : Proxy.Server :=
+    { s with transfers := OrdMap.ofList (s.transfers.toList.map fun (k, t) =>
+      (k, { t with media := t.media.map fun (i, b) => (i, match b with
+        | .sealed x => .tampered x
+        | b => b) })) }
+  withLedger { mintMed.2.1 with proxies := mintMed.2.1.proxies.map fun (u, s) => (u, tamper s) }
+    (ledgerAt 60 55 [⟨lockMed, 500, 52⟩] 500)
+-- the mint's record is a file written before the media fetch: it stays when the fetch fails
+#guard let r := refreshed rcvMed.1 medTampered bobMO
+  (reported r rcvMed.2.2.batchTransferIdx,
+    (r.1.getReceivedMint r.2.1 rcvMed.2.2.recipientId).length)
+  == (some ⟨none, some (.invalidEncryptedBlob "authentication failed")⟩, 1)
 -- every wallet state of this file keeps the wallet invariants
 #guard brokenStates scenario_wallets% == []
 -- every consignment a wallet of this file sent validates as its receiver checks it
