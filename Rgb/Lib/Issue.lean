@@ -164,8 +164,7 @@ def finalizeIssuance (w : Wallet) (now : Nat) (g : Genesis)
   let batch : DbBatchTransfer :=
     { idx := bi, status := .settled, createdAt := now, updatedAt := now, minConfirmations := 0
       incoming := true }
-  let mut db := { db with
-    batchTransfers := db.batchTransfers ++ [batch]
+  let mut db := { db.addBatch batch with
     assetTransfers := db.assetTransfers ++ [⟨ati, true, bi, some asset.id, none⟩]
     transfers := db.transfers ++ [{ idx := ti, assetTransferIdx := ati }] }
   for (t, a) in allocs do

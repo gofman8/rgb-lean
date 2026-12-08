@@ -585,4 +585,7 @@ def medDropped : World :=
 #guard reported (refreshed rcvMed.1 medDropped bobMO) rcvMed.2.2.batchTransferIdx
     == some ⟨some .failed, none⟩ &&
   ((refreshed rcvMed.1 medDropped bobMO).1.getReceivedMint rcvMed.2.2.recipientId).isEmpty
+-- every wallet state of this file keeps the wallet invariants
+#guard brokenStates scenario_wallets% == []
+
 end Rgb.Examples.MintScenario

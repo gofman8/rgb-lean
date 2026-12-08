@@ -221,6 +221,15 @@ def incomingExpired (b : DbBatchTransfer) (now : Nat) : Bool :=
 
 end DbBatchTransfer
 
+/-- A status change of a batch transfer: the batch, its side, the status before (none: the batch
+is created) and after. -/
+structure StatusChange where
+  batch : Nat
+  incoming : Bool
+  src : Option TransferStatus
+  dst : TransferStatus
+  deriving DecidableEq, Repr, Inhabited
+
 /-- The `backup_info` row: unix nanosecond times of the last backup and of the last
 operation, and, for multisig wallets, the index of the last hub operation processed. -/
 structure DbBackupInfo where
@@ -269,6 +278,9 @@ structure Db where
   migrations : List String := migrationNames
   /-- Whether the `bdk_*` tables hold BDK's changeset. -/
   hasBdkChangeset : Bool := true
+  /-- Every status change made to the batch transfers, in order: the model's record, which
+  rgb-lib does not keep, checked against the status machine (`Lib.Invariants`). -/
+  statusLog : List StatusChange := []
   deriving Repr, Inhabited
 
 namespace Db
@@ -306,6 +318,18 @@ def setTxo (d : Db) (o : Outpoint) (amount : Nat) (exists_ : Bool := true)
 
 def updateBatch (d : Db) (i : Nat) (f : DbBatchTransfer → DbBatchTransfer) : Db :=
   { d with batchTransfers := d.batchTransfers.map fun b => if b.idx == i then f b else b }
+
+/-- Add batch transfer `b`, its creation logged. -/
+def addBatch (d : Db) (b : DbBatchTransfer) : Db :=
+  { d with batchTransfers := d.batchTransfers ++ [b]
+           statusLog := d.statusLog ++ [⟨b.idx, b.incoming, none, b.status⟩] }
+
+/-- Set the status of batch `i` at `now`, a change of status logged. -/
+def setBatchStatus (d : Db) (i : Nat) (st : TransferStatus) (now : Nat) : Db :=
+  let log : List StatusChange := (d.batch? i).toList.filterMap fun b =>
+    if b.status == st then none else some ⟨i, b.incoming, some b.status, st⟩
+  { d.updateBatch i (fun b => { b with status := st, updatedAt := now }) with
+    statusLog := d.statusLog ++ log }
 
 def updateTransfer (d : Db) (i : Nat) (f : DbTransfer → DbTransfer) : Db :=
   { d with transfers := d.transfers.map fun t => if t.idx == i then f t else t }

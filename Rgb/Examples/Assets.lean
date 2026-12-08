@@ -190,4 +190,7 @@ def mediaAt (w : Wallet) (t : String) (mime : String) : Media :=
 #guard { bobU with stock := {} }.listAssets [.uda] == bobU.listAssets [.uda]
 #guard { udaIssued.1 with stock := {} }.getAssetMetadata udaId == udaIssued.1.getAssetMetadata udaId
 
+-- every wallet state of this file keeps the wallet invariants
+#guard brokenStates scenario_wallets% == []
+
 end Rgb.Examples.AssetsScenario

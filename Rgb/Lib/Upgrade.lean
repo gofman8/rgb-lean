@@ -58,13 +58,14 @@ def proxyV1 (now : Nat) (d : Db) : Db :=
     { t with recipientPubkey := none, consignmentHash := none, recipientEncryption := .unsupported
              ackSignature := none, proxyTransferId := none, invoiceExpiration := none }
   let batch (b : DbBatchTransfer) : DbBatchTransfer :=
-    let b := { b with operationSecretKey := none, broadcastDeadline := none
-                      retentionDeadline := none }
-    if !b.incoming && (b.status == .initiated || b.status == .waitingCounterparty) then
-      { b with status := .failed, updatedAt := now }
-    else b
-  { d with transfers := d.transfers.map transfer, batchTransfers := d.batchTransfers.map batch
-           endpoints := d.endpoints.map ({ · with kind := .recipientProxy }) }
+    { b with operationSecretKey := none, broadcastDeadline := none, retentionDeadline := none }
+  let stale := (d.batchTransfers.filter fun b =>
+    !b.incoming && (b.status == .initiated || b.status == .waitingCounterparty)).map (·.idx)
+  let d := { d with
+    transfers := d.transfers.map transfer
+    batchTransfers := d.batchTransfers.map batch
+    endpoints := d.endpoints.map ({ · with kind := .recipientProxy }) }
+  stale.foldl (fun d i => d.setBatchStatus i .failed now) d
 
 /-- `asset_transfer_transition`: an asset transfer of an outgoing operation records a burn when a
 transfer of it has no recipient, an inflation when it has issue colorings, a transfer otherwise;

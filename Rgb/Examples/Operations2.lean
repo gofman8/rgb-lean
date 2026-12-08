@@ -251,4 +251,7 @@ def afterEnd (r : Result (Wallet × World × OperationResult)) : List Wallet :=
 #guard ((a2.listTransfers w1 (.id inf)).map fun l => l.map (·.receiveUtxo))
   == .ok [none, some ⟨inflated.2.2.txid, 1⟩]
 
+-- every wallet state of this file keeps the wallet invariants
+#guard brokenStates scenario_wallets% == []
+
 end Rgb.Examples.IfaOperations

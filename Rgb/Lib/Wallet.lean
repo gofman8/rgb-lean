@@ -627,29 +627,57 @@ def getUtxo (w : Wallet) (exclude : List Outpoint) (pendingOperation : Bool)
 
 /-! ## Balances -/
 
-/-- Balance of a known asset (`DbTxn::get_asset_balance`): settled, future and spendable, each
-capped at `u64::MAX`. -/
-def balanceOf (w : Wallet) (assetId : String) (now : Option Nat := none) : Balance :=
+/-- The sums `DbTxn::get_asset_balance` takes over the allocations of an asset, uncapped: settled,
+pending incoming (with the amounts witness receives waiting for confirmations request), pending
+outgoing, and the settled allocations on UTXOs that pending transfers or unpaid receives hold. -/
+structure BalanceSums where
+  settled : Nat
+  pendingIncoming : Nat
+  pendingOutgoing : Nat
+  unspendable : Nat
+  deriving Repr, Inhabited
+
+/-- Whether an outpoint's settled allocations cannot be spent: unspent with an outgoing transfer
+not failed, a pending incoming one or an unpaid receive, or spent by a transfer waiting for
+confirmations. -/
+def unspendableUtxo (t : DbTxo) (l : List LocalRgbAllocation) (pb : Nat) : Bool :=
+  (!t.spent && ((l.any fun a => (!a.incoming && a.status != .failed) ||
+    (a.incoming && a.status.isPending)) || pb > 0)) ||
+  (t.spent && l.any fun a => !a.incoming && a.status == .waitingConfirmations)
+
+/-- The settled amount of asset `assetId` among allocations `l`. -/
+def settledAmount (assetId : String) (l : List LocalRgbAllocation) : Nat :=
+  ((l.filter fun a => a.assetId == some assetId && a.settled).map (·.assignment.mainAmount)).sum
+
+/-- The balance sums of an asset (`DbTxn::get_asset_balance`). -/
+def balanceSums (w : Wallet) (assetId : String) (now : Option Nat := none) : BalanceSums :=
   let all := w.db.txos.map fun t => (t, w.db.allocationsOn t, w.db.pendingBlinded t now)
   let mine (a : LocalRgbAllocation) : Bool := a.assetId == some assetId
   let amt (a : LocalRgbAllocation) : Nat := a.assignment.mainAmount
   let allocs := all.flatMap fun (_, l, _) => l.filter mine
-  let settled := (allocs.filter LocalRgbAllocation.settled |>.map amt).sum
-  let pendingIn := (allocs.filter (fun a => !a.txoSpent && a.incoming && a.status.isPending) |>.map amt).sum
+  let pendingIn :=
+    (allocs.filter (fun a => !a.txoSpent && a.incoming && a.status.isPending) |>.map amt).sum
   let witnessPending := (w.db.transfers.filter fun t =>
       (match t.recipientType with | some (.witness _) => true | _ => false) &&
-      (w.db.batchOfAssetTransfer? t.assetTransferIdx).any (fun b => b.incoming && b.status == .waitingConfirmations) &&
-      (w.db.assetTransfers.find? (·.idx == t.assetTransferIdx)).any (·.assetId == some assetId)).map
+      (w.db.batchOfAssetTransfer? t.assetTransferIdx).any
+        (fun b => b.incoming && b.status == .waitingConfirmations) &&
+      (w.db.assetTransfers.find? (·.idx == t.assetTransferIdx)).any
+        (·.assetId == some assetId)).map
     fun t => (t.requestedAssignment.map Assignment.mainAmount).getD 0
-  let pendingOut := (allocs.filter (fun a => !a.incoming && a.status.isPending) |>.map amt).sum
-  let future := settled + pendingIn + witnessPending.sum - pendingOut
-  let unspendableUtxo (t : DbTxo) (l : List LocalRgbAllocation) (pb : Nat) : Bool :=
-    (!t.spent && ((l.any fun a => (!a.incoming && a.status != .failed) || (a.incoming && a.status.isPending)) || pb > 0)) ||
-    (t.spent && l.any fun a => !a.incoming && a.status == .waitingConfirmations)
-  let unspendable := (all.filter (fun (t, l, pb) => unspendableUtxo t l pb)).map fun (_, l, _) =>
-    ((l.filter fun a => mine a && a.settled).map amt).sum
+  { settled := (all.map fun (_, l, _) => settledAmount assetId l).sum
+    pendingIncoming := pendingIn + witnessPending.sum
+    pendingOutgoing := (allocs.filter (fun a => !a.incoming && a.status.isPending) |>.map amt).sum
+    unspendable := ((all.filter fun (t, l, pb) => unspendableUtxo t l pb).map
+      fun (_, l, _) => settledAmount assetId l).sum }
+
+/-- Balance of a known asset (`DbTxn::get_asset_balance`): settled, future and spendable, each
+capped at `u64::MAX`; rgb-lib panics where pending outgoing exceeds settled and pending incoming
+(`assetBalance`) or unspendable exceeds settled, which never happens (`Properties.Invariants`). -/
+def balanceOf (w : Wallet) (assetId : String) (now : Option Nat := none) : Balance :=
+  let s := w.balanceSums assetId now
   let cap (n : Nat) : Nat := min n Bound.u64
-  ⟨cap settled, cap future, cap (settled - unspendable.sum)⟩
+  ⟨cap s.settled, cap (s.settled + s.pendingIncoming - s.pendingOutgoing),
+   cap (s.settled - s.unspendable)⟩
 
 /-- Bitcoin balance per keychain over BDK's unspent outputs (`get_btc_balance`): settled =
 confirmed and mature, future = all, spendable = future minus immature coinbase outputs, and on the
@@ -669,9 +697,14 @@ def asset? (w : Wallet) (id : String) : Result DbAsset :=
   | some a => .ok a
   | none => .error (.assetNotFound id)
 
-/-- `get_asset_balance`: the asset must be known (`check_asset_exists`), then `balanceOf`. -/
+/-- `get_asset_balance`: the asset must be known (`check_asset_exists`), then `balanceOf`. Pending
+outgoing amounts above the settled and pending incoming ones (a drain spent the inputs of a begun
+operation) make rgb-lib panic: an `internal` error. -/
 def assetBalance (w : Wallet) (assetId : String) (now : Option Nat := none) : Result Balance := do
   let _ ← w.asset? assetId
+  let s := w.balanceSums assetId now
+  if s.settled + s.pendingIncoming < s.pendingOutgoing then
+    throw (.internal "pending outgoing cannot exceed available balance")
   return w.balanceOf assetId now
 
 /-- `list_unspents`: the colored TXOs not spent, or spent by a transfer waiting for confirmations,

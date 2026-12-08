@@ -359,4 +359,7 @@ def wNotReported : World := { bobCreated.2.1 with chain := bobCreated.2.1.chain.
   == .ok [true, true, true, true, true, true] &&
   (bob1.goOnline wNotReported).2.2 == .ok ()
 
+-- every wallet state of this file keeps the wallet invariants
+#guard brokenStates scenario_wallets% == []
+
 end Rgb.Examples.ReceiveChecksScenario

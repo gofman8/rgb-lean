@@ -322,4 +322,7 @@ def eveDN : Wallet × Online × Result Unit :=
 #guard (eveDN.1.sendBtc (withNodes wDonated) eveDN.2.1 payee 500 1).map (·.2.2)
   matches .error (.insufficientBitcoins _ 0)
 
+-- every wallet state of this file keeps the wallet invariants
+#guard brokenStates scenario_wallets% == []
+
 end Rgb.Examples.SyncScenario

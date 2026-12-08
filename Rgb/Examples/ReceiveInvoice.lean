@@ -306,4 +306,8 @@ def payExpiry (e : Int) : Recipient :=
 #guard (aliceBegin alice5 wR [payExpiry (2 ^ 63 - 1)]).map (·.2.txid) == .error .invalidExpiration
 #guard ((aliceBegin alice5 wR [payExpiry exp]).toOption.isSome)
 
+-- every wallet state of this file keeps the wallet invariants but the hand-made one whose asset
+-- transfers name an asset id no asset row has
+#guard brokenStates scenario_wallets% == [("renamed", ["references"])]
+
 end Rgb.Examples.ReceiveInvoiceScenario

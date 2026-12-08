@@ -447,4 +447,7 @@ def acceptRj (body : String) :=
 #guard (saveNewAsset bob1 (worldRj "") bobO rjCons (toString rjTxid)).map (fun w =>
     (w.db.asset? rj).map (·.knownCirculatingSupply)) == .ok (some (some 130))
 
+-- every wallet state of this file keeps the wallet invariants
+#guard brokenStates scenario_wallets% == []
+
 end Rgb.Examples.RustOnlyScenario

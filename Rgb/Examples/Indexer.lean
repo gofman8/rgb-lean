@@ -191,4 +191,7 @@ def bobWBack : Wallet × Online × Result Unit :=
 #guard ((bobWBack.1.sync (wW.setTime (wW.now + 1)) bobWBack.2.1 ⟨.colored, .fastSync⟩).map
   fun w => (wUtxos w).map (·.exists_)) == .ok [true]
 
+-- every wallet state of this file keeps the wallet invariants
+#guard brokenStates scenario_wallets% == []
+
 end Rgb.Examples.IndexerScenario

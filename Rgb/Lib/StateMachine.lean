@@ -13,10 +13,12 @@ expires by its lock. Only a blind receive reserved on proxies has a retention de
 its expiration plus the longest retention grace among them. An out-of-band ACK leaves
 the batch waiting while other recipients still have to ACK, or broadcasts it; one that
 would fail the batch makes the call fail and roll back, so no outgoing out-of-band edge
-leads to failed. Settled and failed are final.
+leads to failed. The migration to the proxy protocol fails the outgoing operations it finds
+not ended. Settled and failed are final.
 
-The theorems below are properties of this table. The wallet functions do not read it:
-the scenarios check that the statuses their transfers take form a path of it (`validPath`).
+The theorems below are properties of this table. The wallet functions do not read it: the
+database logs every status change they make (`Db.statusLog`), which `Lib.Invariants` checks
+against the table on every wallet state of the scenarios.
 -/
 
 namespace Rgb.Lib
@@ -34,6 +36,7 @@ inductive Trigger where
   | refresh
   | outOfBand
   | failTransfers
+  | upgrade
   deriving DecidableEq, Repr, Inhabited
 
 structure Edge where
@@ -145,7 +148,10 @@ def outgoingEdges : List Edge :=
       "not all ACKed, expired on the sender proxy's clock too", failed⟩
   , ⟨false, some waitingCounterparty, failTransfers, "its transaction is on chain: broadcast",
       waitingConfirmations⟩
-  , ⟨false, some waitingConfirmations, refresh, "enough confirmations", settled⟩ ]
+  , ⟨false, some waitingConfirmations, refresh, "enough confirmations", settled⟩
+  , ⟨false, some initiated, upgrade, "an operation from before the proxy protocol", failed⟩
+  , ⟨false, some waitingCounterparty, upgrade, "an operation from before the proxy protocol",
+      failed⟩ ]
 
 def edges : List Edge := incomingEdges ++ outgoingEdges
 

@@ -264,4 +264,7 @@ def bobSettled130 : Wallet :=
 #guard knownSupply bobSettled130 == some 130 &&
   bobSettled130.assetBalance ifaId == .ok ⟨130, 130, 130⟩
 
+-- every wallet state of this file keeps the wallet invariants
+#guard brokenStates scenario_wallets% == []
+
 end Rgb.Examples.ContractsScenario

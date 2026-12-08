@@ -1,5 +1,6 @@
 import Rgb.Lib.Issue
 import Rgb.Lib.StateMachine
+import Rgb.Examples.States
 
 /-!
 # Wallet scenarios: setup and issuance
@@ -399,5 +400,8 @@ instance : BeginOf MintBeginResult := ⟨(·.psbt)⟩
 /-- The operation a begin prepared, read back from the wallet's directory. -/
 def begunOp {α : Type} [BeginOf α] (b : Wallet × α) : PendingOp :=
   opOf b.1 (BeginOf.psbtOf b.2).txid
+
+-- every wallet state of this file keeps the wallet invariants
+#guard brokenStates scenario_wallets% == []
 
 end Rgb.Examples.WalletScenario

@@ -115,4 +115,7 @@ def wThief : World :=
 #guard (carolNow.goOnline wThief).2.2 matches .error (.inconsistency _)
 #guard (carolNow.goOnline wC4).2.2 == .ok ()
 
+-- every wallet state of this file keeps the wallet invariants
+#guard brokenStates scenario_wallets% == []
+
 end Rgb.Examples.SafeHeightScenario

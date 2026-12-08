@@ -18,6 +18,8 @@ namespace Rgb.Examples.Multisig
 
 open Rgb Rgb.Lib Rgb.Lib.Bip32 Rgb.Lib.Multisig
 
+instance : WalletStates Group := ⟨(·.parties)⟩
+
 /-! ## Keys -/
 
 -- coin types: colored 827166 on mainnet and 827167 elsewhere; vanilla 0 and 1
@@ -1025,5 +1027,8 @@ def fasciaS : Fascia :=
     (detailsS.map (·.entropy.toUInt64)) 4096 4).isOk)
 
 end Group
+
+-- every wallet state of this file keeps the wallet invariants
+#guard brokenStates scenario_wallets% == []
 
 end Rgb.Examples.Multisig

@@ -260,4 +260,7 @@ def richBtc : Wallet × Psbt :=
   .error (.internal "Error from bdk extracting TX: An absurdly high fee rate of 6250250")
 end
 
+-- every wallet state of this file keeps the wallet invariants
+#guard brokenStates scenario_wallets% == []
+
 end Rgb.Examples.SigningScenario

@@ -79,7 +79,7 @@ def failBatch (w : Wallet) (now bi : Nat) : Wallet :=
     if t.pendingWitness && (outs.contains t.outpoint || pays t) then
       { t with pendingWitness := false }
     else t
-  let db := w.db.updateBatch bi fun b => { b with status := .failed, updatedAt := now }
+  let db := w.db.setBatchStatus bi .failed now
   { w with db := { db with
       reserved := db.reserved.filter (·.forColored != some bi)
       txos := db.txos.map unflag } }
@@ -92,7 +92,7 @@ def failBatchN (w : Wallet) (bi : Nat) : Net Wallet := do
 
 /-- Set a batch's status. -/
 def setStatus (w : Wallet) (bi : Nat) (st : TransferStatus) (now : Nat) : Wallet :=
-  { w with db := w.db.updateBatch bi fun b => { b with status := st, updatedAt := now } }
+  { w with db := w.db.setBatchStatus bi st now }
 
 /-- The supply a consignment issued: its genesis's and every issuance of its transitions. -/
 def issuedSupplyOf (c : Consignment) : Nat :=
@@ -378,7 +378,7 @@ def refuseConsignment (w : Wallet) (b : DbBatchTransfer) (tr : DbTransfer) (mode
   let script? : Option Script := tr.recipientId.bind scriptOfRecipientId
   let pays (t : DbTxo) : Bool :=
     script?.any fun s => (w.bdk.txout? t.outpoint).any (·.script == s)
-  let db := w.db.updateBatch b.idx fun x => { x with status := .failed, updatedAt := now }
+  let db := w.db.setBatchStatus b.idx .failed now
   let unflag (t : DbTxo) : DbTxo :=
     if tr.receiveDir.isNone && t.pendingWitness && pays t then { t with pendingWitness := false }
     else t
@@ -1206,8 +1206,7 @@ def addInvoiceTransfer (w : Wallet) (first : DbTransfer) (firstBatch : DbBatchTr
       receiveDir := some s!"{normalizeRecipientId rid}_{(tid.take 16).toString}" }
   let eps := (w.db.recipientProxiesOf first.idx).map fun e =>
     ({ e with transferIdx := ti, used := e.endpoint == url } : DbTransferEndpoint)
-  let db := { db with
-    batchTransfers := db.batchTransfers ++ [batch]
+  let db := { db.addBatch batch with
     assetTransfers := db.assetTransfers ++ [⟨ati, true, bi, inv.assetId, none⟩]
     transfers := db.transfers ++ [tr]
     endpoints := db.endpoints ++ eps }

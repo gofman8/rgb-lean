@@ -509,4 +509,7 @@ def msClosed : World := ms0.1.toOption.get!.close ms0.2
 #guard (msClosed.fs.locks.contains msDir, ms0.2.fs.locks.contains msDir) == (false, true)
 #guard ((msKeys.newWallet msData).exec msClosed).1.map (·.db.migrations) == .ok migrationNames
 
+-- every wallet state of this file keeps the wallet invariants
+#guard brokenStates scenario_wallets% == []
+
 end Rgb.Examples.LifecycleScenario

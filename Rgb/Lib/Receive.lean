@@ -262,8 +262,7 @@ def storeReceiveTransfer (w : Wallet) (d : ReceiveDataInternal) (minConfirmation
     if d.earlierToShare.contains t.idx then
       { t with receiveDir := some (normalizeRecipientId d.recipientId) }
     else t
-  let db := { db with
-    batchTransfers := db.batchTransfers ++ [batch]
+  let db := { db.addBatch batch with
     assetTransfers := db.assetTransfers ++ [⟨ati, true, bi, d.assetId, none⟩]
     invoices := db.invoices ++ invoiceRow.toList
     transfers := db.transfers.map share ++ [tr]

@@ -217,6 +217,10 @@ def overBurn : Wallet × World × Txid :=
 #guard overBurn.1.db.reservedColored == []
 #guard (overBurn.1.burnEnd overBurn.2.1 o (burnBegun.1.signed burnBegun.2.psbt)).map (·.2.2)
   matches .error (.failedBroadcast _)
+-- the burn's inputs are spent: its pending outgoing amount exceeds what the asset has left, and
+-- the balance panics
+#guard overBurn.1.assetBalance inf ==
+  .error (.internal "pending outgoing cannot exceed available balance")
 -- a drain spends a witness receive's pending output at its value on chain
 def bobDrain : Wallet × World × Txid :=
   (TransferScenario.bobWit.1.drainTo TransferScenario.witWorld TransferScenario.bobO payee 1
@@ -301,5 +305,9 @@ def signedBy (n m : Nat) (spent : Option TxOut := some ⟨100000, fundScript⟩)
 -- the fee is 0 when the outputs hold more than the inputs
 #guard (alice2.inspectPsbt (.ok (signedBy 0 0 (some ⟨1000, fundScript⟩)))).map (·.feeSat)
   == .ok 0
+
+-- every wallet state of this file keeps the wallet invariants but the one where a drain spent
+-- a begun burn's inputs, whose balance panics
+#guard brokenStates scenario_wallets% == [("overBurn", ["balances"])]
 
 end Rgb.Examples.VanillaScenario

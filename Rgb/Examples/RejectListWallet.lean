@@ -410,4 +410,7 @@ def bobUrl : Wallet × Online × Result Unit :=
 #guard (bob1.goOnline wRl0 (evmChains := [(2, ⟨evmUrl, 5, 100⟩)])).2.2
   == .error (.evmChainIdMismatch 2 1)
 
+-- every wallet state of this file keeps the wallet invariants
+#guard brokenStates scenario_wallets% == []
+
 end Rgb.Examples.RejectListWalletScenario

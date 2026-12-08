@@ -174,4 +174,7 @@ def ps2 : Wallet × SendBeginResult :=
       t.changeUtxos, t.receiveUtxo, t.recipientId.isSome))
   == .ok [(.mint, .initiated, true, true, [(url, false)], some url, [], none, true)]
 
+-- every wallet state of this file keeps the wallet invariants
+#guard brokenStates scenario_wallets% == []
+
 end Rgb.Examples.ListTransfersScenario

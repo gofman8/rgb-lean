@@ -221,4 +221,7 @@ def providedO (paths : List String) : Result (List (Nat × RefreshedTransfer) ×
 #guard (bobU1.1.goOnline { bobU1.2.1 with fs := {} }).2.2
   == .error (.inconsistency "DB media do not match with the ones stored in media directory")
 
+-- every wallet state of this file keeps the wallet invariants
+#guard brokenStates scenario_wallets% == []
+
 end Rgb.Examples.MediaScenario

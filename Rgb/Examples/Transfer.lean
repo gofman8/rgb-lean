@@ -74,8 +74,9 @@ def sendChange (w : Wallet) : Option (List Outpoint) :=
 /-- Alice with a second change coloring on the send's change UTXO. -/
 def twoChanges : Wallet :=
   let extra := (alice6.db.colorings.filter (·.type == .change)).map
-    fun c => { c with idx := c.idx + 1000 }
-  { alice6 with db := { alice6.db with colorings := alice6.db.colorings ++ extra } }
+    fun c => { c with idx := c.idx + alice6.db.next }
+  { alice6 with db := { alice6.db with
+      colorings := alice6.db.colorings ++ extra, next := 2 * alice6.db.next } }
 -- a change UTXO is listed once, however many change colorings put state on it
 #guard (sendChange alice6).map (·.length) == some 1 && sendChange twoChanges == sendChange alice6
 -- the consignment carries genesis and the transfer bundle
@@ -619,5 +620,8 @@ def sendAllAfter (secs : Nat) : Option TransferStatus :=
 #guard !validPath true [.waitingCounterparty, .settled]
 #guard !validPath false [.settled, .failed]
 #guard !validPath true [.initiated]
+
+-- every wallet state of this file keeps the wallet invariants
+#guard brokenStates scenario_wallets% == []
 
 end Rgb.Examples.TransferScenario

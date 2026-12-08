@@ -663,7 +663,7 @@ def saveTransfers (w : Wallet) (op : PendingOp) (status : TransferStatus)
   let senderPk := op.operationSecretKey.map fun s => (⟨s⟩ : ProxyCrypto.SecretKey).pk
   let senderUrl := op.senderTransportEndpoint.bind fun e =>
     (TransportEndpoint.new e).toOption.map (·.endpoint)
-  let mut db := { db with batchTransfers := db.batchTransfers ++ [batch] }
+  let mut db := db.addBatch batch
   if status == .initiated || status == .waitingCounterparty then
     db := { db with reserved := db.reserved ++ tx.inputs.map fun i => ⟨i.prevout, none, some bi⟩ }
   if let some (v, sats) := op.btcChange then
@@ -742,7 +742,7 @@ def updateOrSaveTransfers (w : Wallet) (op : PendingOp) (status : TransferStatus
   match w.db.batchByTxid? op.txid false with
   | none => w.saveTransfers op status hashes
   | some b =>
-    let db := w.db.updateBatch b.idx fun x => { x with status, updatedAt := now }
+    let db := w.db.setBatchStatus b.idx status now
     let backfill (db : Db) (a : DbAssetTransfer) : Db :=
       match a.assetId.bind fun id => hashes.lookup id with
       | none => db
@@ -988,8 +988,7 @@ def broadcastSigned (w : Wallet) (bi : Nat) (tx : Tx) (fascia : Option Fascia) :
     | none => pure w.stock
   let now ← Net.now
   let w := w.afterBroadcast tx now
-  let db := w.db.updateBatch bi fun b =>
-    { b with status := .waitingConfirmations, updatedAt := now }
+  let db := w.db.setBatchStatus bi .waitingConfirmations now
   return { w with db, stock }
 
 /-- Broadcast an ended send (`broadcast_batch`): the signed transaction its end wrote and the

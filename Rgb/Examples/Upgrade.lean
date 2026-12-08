@@ -22,9 +22,13 @@ def rewriteDb (world : World) (dir : String) (f : Wallet → Wallet) : World :=
   | .ok (some w) => ((Lifecycle.writeDb dir (f w)).exec world).2
   | _ => world
 
-/-- `w` with the migration record `names`. -/
+def proxyV1 : String := "m20261020_142324_proxy_v1"
+/-- `w` with the migration record `names`; a record without the proxy protocol has no TXO reserved
+by a colored operation, which came in the same release. -/
 def recorded (names : List String) (w : Wallet) : Wallet :=
-  { w with db := { w.db with migrations := names } }
+  let reserved := if names.contains proxyV1 then w.db.reserved
+    else w.db.reserved.filter (·.forColored.isNone)
+  { w with db := { w.db with migrations := names, reserved } }
 
 /-- The wallet the database file of `dir` holds in `world`. -/
 def storedIn (world : World) (dir : String) : Option Wallet :=
@@ -32,7 +36,6 @@ def storedIn (world : World) (dir : String) : Option Wallet :=
   | .ok w => w
   | .error _ => none
 
-def proxyV1 : String := "m20261020_142324_proxy_v1"
 /-- The migrations before `m`. -/
 def before (m : String) : List String := migrationNames.takeWhile (· != m)
 def transition : String := "m20261020_142840_asset_transfer_transition"
@@ -515,5 +518,8 @@ def capFs : Backup.Fs :=
 #guard ((Upgrade.migrateLegacyRgbFilesIn "/t" 4).exec capFs).1 == .ok ()
 #guard ((Upgrade.migrateLegacyRgbFilesIn "/t" 3).exec capFs).1 ==
   .error (.internal "cannot migrate legacy RGB files: more than 3 entries found under /t")
+
+-- every wallet state of this file keeps the wallet invariants
+#guard brokenStates scenario_wallets% == []
 
 end Rgb.Examples.UpgradeScenario
