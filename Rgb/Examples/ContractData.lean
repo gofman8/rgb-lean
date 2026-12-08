@@ -41,8 +41,8 @@ def withGlobals (d : ContractData) (g : List (GlobalStateType × List RevealedDa
 #guard bobData.global "supply" == .error (.panic "cannot find global with the given name")
 #guard bobData.globalRaw gsBurnedAsset
   == .error (.panic "cannot find type ID in schema global types")
-#guard (withGlobals bobData []).globalRaw gsIssuedSupply
-  == .error (.panic "cannot find type ID in global state")
+#guard (withGlobals bobData []).globalRaw gsIssuedSupply == .error (.panic
+  "cannot find type ID in global state: UnknownType(UnknownGlobalStateType(GlobalStateType(2010)))")
 #guard (withGlobals bobData [(gsIssuedSupply, [⟨.burnReason ⟨[7]⟩⟩])]).globalRaw gsIssuedSupply
   == .error (.panic "unvalidated contract data in store")
 -- allocations by name, kind and filter
@@ -56,6 +56,10 @@ def withGlobals (d : ContractData) (g : List (GlobalStateType × List RevealedDa
 -- the receiver's history: the payment received
 #guard bobData.history (.outpoints [utxoB]) (.witnesses [])
   == .ok [⟨.received, osAsset, [t1.id], .amount 600, [utxoB], tentative wtxid⟩]
+-- a fungible entry's amount saturates at the largest `u64`
+#guard (ContractData.fungibleOp .received none ([0, 1].map fun i =>
+    ⟨⟨t1.id, osAsset, i⟩, utxoB, .amount 18446744073709551615, none, none⟩)).map (·.state)
+  == .ok (.amount 18446744073709551615)
 -- a witness the snapshot does not rank makes rgb-ops panic
 #guard ({ bobData with state := { bobData.state with witnessOrds := [] } }).history
     (.outpoints [utxoB]) (.witnesses [])
@@ -127,11 +131,18 @@ def iw : Txid := ifaFascia.witnessId
 #guard (ifa1.inflationAllocations .includeAll).map (fun a => (a.outpoint, a.state))
   == [(coin 2, .amount 400), (⟨iw, 2⟩, .amount 200)]
 #guard ifa1.linkTo == .ok (.ok none) && ifa1.linkFrom == .ok (.ok none)
+-- a link global holding one contract gives it; two are `MultipleValues`
+#guard singleContractId (withGlobals ifaData [(gsLinkedToContract, [⟨.contractId icid.d⟩])])
+  "linkedToContract" == .ok (.ok (some icid))
+#guard singleContractId (withGlobals ifaData
+    [(gsLinkedToContract, [⟨.contractId icid.d⟩, ⟨.contractId icid.d⟩])]) "linkedToContract"
+  == .ok (.error .multipleValues)
 -- the genesis link right, as a non-fungible entry
 #guard ifaData.history (.outpoints [coin 3]) (.witnesses [])
   == .ok [⟨.issued, osLink, [ig.id], .void, [coin 3], none⟩]
 -- received asset and inflation allowance in one fungible entry fail rgb-ops' type assertion
-#guard (ifaData.history (.outpoints [⟨iw, 1⟩]) (.witnesses [])).toOption.isSome
+#guard ifaData.history (.outpoints [⟨iw, 1⟩]) (.witnesses [])
+  == .ok [⟨.received, osAsset, [inflateT.id], .amount 200, [⟨iw, 1⟩], tentative iw⟩]
 #guard ifaData.history (.outpoints [⟨iw, 1⟩, ⟨iw, 2⟩]) (.witnesses [])
   == .error (.panic
     "assertion `left == right` failed\n  left: AssignmentType(4000)\n right: AssignmentType(4010)")
@@ -147,9 +158,30 @@ def bfa1 : BfaWrapper := (BfaWrapper.make bfaData).toOption.get!
 #guard bfa1.ticker == .ok ⟨"₿TC"⟩ && bfa1.name == .ok ⟨"Bridged"⟩ && bfa1.details == .ok none
 #guard bfa1.precision == .ok .indivisible && bfa1.bridgeLocation == .ok (.evm bridge)
 #guard bfa1.totalIssuedSupply == .ok 0 && bfa1.burnAmounts == .ok [] && bfa1.rejectList == .ok none
+-- a total saturates at the largest `u64`
+#guard (BfaWrapper.mk (withGlobals bfaData
+    [(gsIssuedSupply, [amt 18446744073709551615, amt 1])])).totalIssuedSupply
+  == .ok 18446744073709551615
 #guard ((bfa1.mintRights .includeAll).map (·.length)) == .ok 2 && bfa1.linkFrom == .ok (.ok none)
 #guard (BfaWrapper.mk (withGlobals bfaData (bfaData.state.globals.map fun (t, vs) =>
     (t, if t == gsBridgeLocation then [] else vs)))).bridgeLocation
   == .error (.panic "BFA requires global state `bridgeLocation` to have one item")
+
+/-! ## A bundle under two witnesses -/
+
+open Rgb.Examples.StockScenario (twoW fp fpRbf pa)
+
+/-- Where `pa`'s allocation is listed in `s`, with the witness it is reported under. -/
+def paAt (s : Stock) : Except StockError (List (Outpoint × Option Txid)) :=
+  (s.contractState cid).map fun st =>
+    (st.allocations.filter (·.opout.op == pa.id)).map fun a => (a.outpoint, a.witness)
+def onW (t : Txid) : Outpoint × Option Txid := (⟨t, 1⟩, some t)
+def minedAt5 : WitnessOrd := .mined ⟨.bitcoin, 5, 1700000000⟩
+-- a seal on the witness is listed once per valid witness, best first: mined, then by txid
+#guard paAt twoW == .ok [onW fp.witnessId, onW fpRbf.witnessId]
+#guard paAt (twoW.upsertWitness fpRbf.witnessId minedAt5)
+  == .ok [onW fpRbf.witnessId, onW fp.witnessId]
+-- an archived witness is left out
+#guard paAt (twoW.upsertWitness fp.witnessId .archived) == .ok [onW fpRbf.witnessId]
 
 end Rgb.Examples.ContractDataScenario

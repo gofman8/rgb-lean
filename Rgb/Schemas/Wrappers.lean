@@ -40,7 +40,8 @@ def optional {α : Type} (d : ContractData) (name : String) (f : StrictValue →
 def amounts (d : ContractData) (name : String) : Except ContractError (List UInt64) := do
   (← d.global name).mapM (decode StrictValue.asAmount?)
 
-def sum (xs : List UInt64) : UInt64 := xs.foldl (· + ·) 0
+/-- A total of amounts, saturating (`Sum for Amount`). -/
+def sum (xs : List UInt64) : UInt64 := amountSum xs
 
 /-- A link global: none, the one contract, or `MultipleValues` (`extract_single_contract_id`). -/
 def singleContractId (d : ContractData) (name : String) :

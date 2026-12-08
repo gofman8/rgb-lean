@@ -5,15 +5,15 @@ import Rgb.Ops.Stock
 
 What a stash answers about one contract (`rgb-ops` `ContractData`): a snapshot of its visible
 state, the rules it was issued under and its information; global values and allocations by
-schema name or type, and the history of the operations a wallet took part in. Where rgb-ops
-panics (a name or type the schema lacks, a history it cannot build) a reader fails with the panic's
-message (`ContractError.panic`).
+schema name or type, and the history of the operations a wallet took part in. Where rgb-ops or
+rgb-consensus panics (a name or type the schema lacks, a history it cannot build) a reader fails
+with the panic's message (`ContractError.panic`).
 -/
 
 namespace Rgb
 
-/-- A read of a contract's data that fails (`ContractError`), or the panic rgb-ops or rgb-schemas
-raises in its place. -/
+/-- A read of a contract's data that fails (`ContractError`), or the panic rgb-ops, rgb-consensus
+or rgb-schemas raises in its place. -/
 inductive ContractError where
   /-- Never raised: no reader builds it. -/
   | fieldNameUnknown (name : String)
@@ -37,7 +37,7 @@ def includeAll : AssignmentsFilter := fun _ _ => true
 def exclude (f : AssignmentsFilter) : AssignmentsFilter := fun o w => !f o w
 /-- The allocations on these outpoints (`Outpoint`, a set or a list of them). -/
 def outpoints (os : List Outpoint) : AssignmentsFilter := fun o _ => os.contains o
-/-- The allocations under these witnesses (a wallet's `filter_witness`). -/
+/-- The allocations under these witnesses. -/
 def witnesses (ts : List Txid) : AssignmentsFilter := fun _ w => w.any ts.contains
 end AssignmentsFilter
 
@@ -111,6 +111,10 @@ def Stock.contractData (s : Stock) (cid : ContractId) : Except StockError Contra
   let some g := s.genesis? cid | throw (.inconsistency (.contractAbsent cid))
   return ⟨state, r, ContractInfo.ofGenesis g⟩
 
+/-- A sum of amounts, saturating at the largest `u64` (`Sum for Amount`). -/
+def amountSum (xs : List UInt64) : UInt64 :=
+  (min (xs.foldl (fun s x => s + x.toNat) 0) Bound.u64).toUInt64
+
 namespace ContractData
 
 def contractId (d : ContractData) : ContractId := d.state.contractId
@@ -123,7 +127,8 @@ def globalRaw (d : ContractData) (ty : GlobalStateType) :
   let some details := d.schema.globalTypes.find? ty
     | throw (.panic "cannot find type ID in schema global types")
   let some vals := d.state.globals.lookup ty
-    | throw (.panic "cannot find type ID in global state")
+    | throw (.panic ("cannot find type ID in global state: " ++
+        s!"UnknownType(UnknownGlobalStateType(GlobalStateType({ty.v})))"))
   vals.mapM fun v => if v.v.conforms details.globalStateSchema.semId then pure v.v
     else throw (.panic "unvalidated contract data in store")
 
@@ -180,7 +185,7 @@ def fungibleOp (dir : OpDirection) (w : Option WitnessInfo) (as : List OutputAss
   let some ty := as.head?.map (·.opout.ty) | throw (.panic "empty list of allocations")
   if let some a := as.find? (·.opout.ty != ty) then
     throw (.panic (assertTypesFailed ty a.opout.ty))
-  let sum := as.foldl (fun n a => n + (a.state.amount?.getD 0)) (0 : UInt64)
+  let sum := amountSum (as.map (·.state.amount?.getD 0))
   let opids := (OrdSet.ofList (as.map (·.opout.op))).toList
   return ⟨dir, ty, opids, .amount sum, (OrdSet.ofList (as.map (·.outpoint))).toList, w⟩
 

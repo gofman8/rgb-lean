@@ -188,7 +188,8 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   receiver's and the issuer's point of view; each panic of the readers (a name or type the schema
   lacks, a type the snapshot lacks, a value that does not decode, a witness filter taking genesis
   state, an unranked witness, mixed types in one fungible entry); the IFA, NIA and BFA wrappers
-  and their panics.
+  and their panics, link globals, totals saturating; a bundle under two witnesses, its seal on
+  the witness listed per valid witness, best first.
 - `Container`: the NIA schema definition verified, each verification error, imported and
   exported; files of each container and every load error; armor read back and every parse
   error, the crate's malformed texts; V0 consignments converted with and without a resolver.
@@ -540,9 +541,11 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   main, then extra transitions. Guards cannot build a 16 MiB transition or a 4 GiB fascia: theorems
   pin those bounds.
 - A contract data reader decodes every value of a global at once, where rgb-ops' iterator panics
-  only when it reaches a value that does not decode; a history goes through allocations by opout
-  and seal, where rgb-ops iterates hash sets, so the assertion on mixed types names the first two
-  types in that order.
+  only when it reaches a value that does not decode, and a value decodes when it is of the
+  type's semantic type, where strict types decode its bytes; that panic's message lacks the
+  decoder's error after it. A history goes through allocations by opout and seal, where rgb-ops
+  iterates hash sets, so the assertion on mixed types names the first type and the first other
+  type in that order.
 - Every indexer reports the world's one chain (without its mempool when its node relays blocks
   only); its updates always connect, so a sync gives no `failedBdkSync` error, and an Electrum or
   Esplora sync makes the local chain the chain's blocks. A server answers every call or none, so
