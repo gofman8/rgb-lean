@@ -330,9 +330,16 @@ def res1 : WitnessResolution :=
   == .error (.resolverError (.idMismatch noDbc.tx.txid wb1.tx.txid))
 #guard ((pv1.checkResolver (chain.resolver .bitcoinMainnet)).map fun _ => ())
   == .error (.resolverError .wrongChainNet)
+-- resolving every witness stops at a failure and keeps the answers recorded before it
+def pv2 : PendingValidation :=
+  { pv1 with witnesses := pv1.witnesses ++ [(⟨Digest.of "lost" []⟩, ⟨wb1.bundle.bundleId, none, none⟩)] }
+#guard (pv2.resolveAll (mined.resolver .bitcoinRegtest)).2
+  == .error (.invalidConsignment (.sealNoPubWitness wb1.bundle.bundleId ⟨Digest.of "lost" []⟩))
+#guard (pv2.resolveAll (mined.resolver .bitcoinRegtest)).1.unresolvedWitnesses.map (·.txid)
+  == [⟨Digest.of "lost" []⟩]
 -- a pending consignment resolved and finalized is the validated consignment
 #guard ((transferOf [wb1]).validatePending true niaRules cfg).bind (fun p =>
-    (p.pending.resolveAll (mined.resolver .bitcoinRegtest)).map fun pv =>
+    (p.pending.resolveAllOk (mined.resolver .bitcoinRegtest)).map fun pv =>
       ({ p with pending := pv } : PendingConsignment).finalize)
   == (transferOf [wb1]).validate true niaRules (mined.resolver .bitcoinRegtest) cfg
 

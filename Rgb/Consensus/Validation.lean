@@ -591,16 +591,28 @@ def resolveWitness (pv : PendingValidation) (res : WitnessResolution) :
       ({ pv with unsafeHistory, warnings := pv.warnings ++ res.warning.toList },
         .ok (if unsafeAt.isSome then .notSafe else .safe))
 
-/-- Resolve every unresolved witness, in ascending txid order (`resolve_all`). -/
-def resolveAll (pv : PendingValidation) (r : Resolver) : Except ValidationError PendingValidation := do
-  let cr ← pv.checkResolver r
+/-- Resolve every unresolved witness, in ascending txid order (`resolve_all`). Returns the
+validation after the call, which keeps the answers recorded before a failure, and the result. -/
+def resolveAll (pv : PendingValidation) (r : Resolver) :
+    PendingValidation × Except ValidationError Unit := Id.run do
+  let cr ← match pv.checkResolver r with
+    | .ok cr => pure cr
+    | .error e => return (pv, .error e)
   let mut pv := pv
   for task in pv.unresolvedWitnesses do
-    let res ← task.resolve cr
-    let (pv', safety) := pv.resolveWitness res
-    let _ ← safety
-    pv := pv'
-  return pv
+    match task.resolve cr with
+    | .error e => return (pv, .error e)
+    | .ok res =>
+      let (pv', safety) := pv.resolveWitness res
+      pv := pv'
+      if let .error e := safety then return (pv, .error e)
+  return (pv, .ok ())
+
+/-- The validation once every witness is resolved, or the error `resolveAll` stops at. -/
+def resolveAllOk (pv : PendingValidation) (r : Resolver) :
+    Except ValidationError PendingValidation :=
+  let (pv', res) := pv.resolveAll r
+  res.map fun _ => pv'
 
 /-- The claims still to confirm, in `Claim` order (`unresolved_claims`). -/
 def unresolvedClaims (pv : PendingValidation) : List Claim := pv.pendingClaims
@@ -630,7 +642,7 @@ end PendingValidation
 def validate (rules : SchemaRules) (c : ConsensusInput) (r : Resolver) (cfg : ValidationConfig) :
     Except ValidationError Status := do
   let pv ← validateDeterministic rules c cfg
-  let pv ← pv.resolveAll r
+  let pv ← pv.resolveAllOk r
   if !pv.pendingClaims.isEmpty then throw (.pendingClaims pv.pendingClaims.length)
   return pv.finalize
 

@@ -124,6 +124,9 @@ def aliceHuge : Wallet :=
   (.internal "collection size mismatch, use try_from instead: Undersize { len: 0, min_len: 1 }")
 -- no contract: no commitment
 #guard colorErr { assetInfoMap := {} } matches some (.internal _)
+-- the colored PSBT must parse back: with 100 000 outputs its global map passes `MAX_VEC_SIZE`
+#guard colorErr info (alice5.psbtOf (mkTx [o600] (List.replicate 100000 ⟨0, bobScript⟩))) ==
+  some (.internal "PSBT can't be parsed back: bitcoin consensus encoding error")
 -- the transaction must extract: outputs above the inputs
 #guard colorErr info (alice5.psbtOf (mkTx [o600] [⟨5000, bobScript⟩])) ==
   some (.internal ("Error from bdk extracting TX: Transaction would be invalid due to output " ++

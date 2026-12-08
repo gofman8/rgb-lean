@@ -155,7 +155,8 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   consignment type, chain network and resolver; a witness-output seal closed by a later witness; a transition without
   inputs given twice, which the constraint check of unchecked consignments refuses, with the
   other structural bounds; unknown claims; safe height and SPV proofs; phase 1 bundle by bundle and
-  witnesses resolved one by one (safe, unsafe, archived, unknown, another txid); a pending
+  witnesses resolved one by one (safe, unsafe, archived, unknown, another txid), all at once
+  stopping at a failure with the answers before it kept; a pending
   consignment finalized; strict values the strict-types check refuses or StrictDecode reads.
 - `Schemas`: IFA inflation, burn and link; UDA fractions; BFA mints and their
   bridge claims, confirmed in `Claim` order; PFA signatures; script offsets as in
@@ -474,8 +475,9 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   out;
 - a transition serializes exactly when its strict encoding fits 16 777 215 bytes, and pushing one
   the PSBT does not hold past that fails with `TransitionTooBig`; `check_psbt_parsable` passes
-  exactly when the global map fits `MAX_VEC_SIZE`; `load_fascia` and `fascia_from_file` of a file
-  that is exactly one fascia fail exactly when its encoding passes `u32::MAX` bytes.
+  exactly when the global map fits `MAX_VEC_SIZE`; `load_fascia` of a file that is exactly one
+  fascia, and `fascia_from_file` of one within its size limit, fail exactly when its encoding
+  passes `u32::MAX` bytes; a transition the PSBT holds is sized as merged with the pushed one.
 
 ## Model simplifications
 

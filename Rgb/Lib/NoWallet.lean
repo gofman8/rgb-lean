@@ -276,7 +276,7 @@ def offchainResolver (c : Consignment) (offchain : Option Txid) (fallback : Reso
 /-- Phase 2 (`resolve_witnesses`): resolve every witness (`resolve_all`, a `WitnessTask` each),
 then finalize. -/
 def resolveWitnesses (p : PendingConsignment) (r : Resolver) : Except Error ValidConsignment := do
-  let pv ← (p.pending.resolveAll r).mapError validationError
+  let pv ← (p.pending.resolveAllOk r).mapError validationError
   return { p with pending := pv }.finalize
 
 /-! ## Reject lists -/

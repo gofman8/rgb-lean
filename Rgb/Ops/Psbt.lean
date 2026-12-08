@@ -77,9 +77,9 @@ inductive RgbPsbtError where
   | noHostOutput (m : DbcMethod)
   /-- Never raised. -/
   | tooManyContracts
-  /-- Stored transition data of more than `2^24 - 1` bytes. -/
+  /-- Stored transition data of more than `Bound.u24` bytes. -/
   | tooManyTransitionsInBundle
-  /-- A pushed transition whose strict encoding passes `2^24 - 1` bytes. -/
+  /-- A pushed transition whose strict encoding passes `Bound.u24` bytes. -/
   | transitionTooBig (o : OpId)
   /-- Stored transition data that does not decode. -/
   | invalidTransition
@@ -260,7 +260,7 @@ def setMpcMessage (o : PsbtOutput) (c : ContractId) (m : BundleId) :
       if !same then .error .invalidKeyValue else .ok (o, false)
     | none => .ok ({ o with mpcMessages := o.mpcMessages.insert c (.val m) }, true)
 
-/-- `mpc_message_map`: every message 32 bytes, at most `2^24 - 1` of them. -/
+/-- `mpc_message_map`: every message 32 bytes, at most `Bound.u24` of them. -/
 def messageMap (o : PsbtOutput) : Except MpcPsbtError (OrdMap ContractId BundleId) := do
   let mut m : OrdMap ContractId BundleId := {}
   for (c, v) in o.mpcMessages.toList do
@@ -526,12 +526,12 @@ def setRgbContractConsumer (p : RgbPsbt) (c : ContractId) (o : Opout) (op : OpId
   | none => return ({ p with consumers := p.consumers.insert c (.val (m.insert o op)) }, true)
 
 /-- `to_strict_serialized::<U24>` of a transition: it fails exactly when the transition's strict
-encoding passes `2^24 - 1` bytes (`TransitionTooBig`). -/
+encoding passes `Bound.u24` bytes (`TransitionTooBig`). -/
 def serializeTransition (opid : OpId) (t : Transition) : Except RgbPsbtError Unit :=
   if t.strictLen > Bound.u24 then .error (.transitionTooBig opid) else .ok ()
 
 /-- Add transitions (`push_rgb_transitions`): a transition already present must merge with
-the pushed copy, and stays as it is; the merged copy must serialize within `2^24 - 1` bytes;
+the pushed copy, and stays as it is; the merged copy must serialize within `Bound.u24` bytes;
 every spent opout gets its spender, and an opout spent by another transition is a double spend.
 All or nothing; returns the number added. -/
 def pushTransitions (p : RgbPsbt) (ts : List Transition) :

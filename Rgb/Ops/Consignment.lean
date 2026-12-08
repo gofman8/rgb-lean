@@ -284,7 +284,7 @@ resolved, then refused if a routine pushed a claim (claims need the two-phase AP
 def Consignment.validate (c : Consignment) (expectTransfer : Bool) (rules : SchemaRules) (r : Resolver)
     (cfg : ValidationConfig) : Except ValidationError ValidConsignment := do
   let pv ← c.validateDeterministic expectTransfer rules cfg
-  let pv ← pv.resolveAll r
+  let pv ← pv.resolveAllOk r
   if !pv.pendingClaims.isEmpty then throw (.pendingClaims pv.pendingClaims.length)
   return ⟨c, pv.finalize⟩
 
@@ -295,7 +295,7 @@ def Consignment.validateWithClaims (c : Consignment) (expectTransfer : Bool) (ru
     (r : Resolver) (cfg : ValidationConfig) (confirmed : Claim → Bool) :
     Except (ValidationError ⊕ OpId) ValidConsignment := do
   let pv ← (c.validateDeterministic expectTransfer rules cfg).mapError Sum.inl
-  let pv ← (pv.resolveAll r).mapError Sum.inl
+  let pv ← (pv.resolveAllOk r).mapError Sum.inl
   let mut pv := pv
   for cl in pv.unresolvedClaims do
     if !confirmed cl then throw (Sum.inr cl.opid)
