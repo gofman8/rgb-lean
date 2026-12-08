@@ -291,6 +291,15 @@ inductive WalletTransactionType where
   | sendBtc
   deriving DecidableEq, Repr, Inhabited
 
+/-- Database engine of a wallet (`DatabaseType`): SQLite, the only one. -/
+inductive DatabaseType where
+  | sqlite
+  deriving DecidableEq, Repr, Inhabited
+
+/-- The variant's serde name, as the wallet manifest writes it. -/
+def DatabaseType.name : DatabaseType → String
+  | .sqlite => "Sqlite"
+
 /-- Singlesig script kind: BIP84 `wpkh` or BIP86 `tr` (default). -/
 inductive WitnessVersion where
   | segwitV0

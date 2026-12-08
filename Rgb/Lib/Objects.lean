@@ -15,6 +15,7 @@ namespace Rgb.Lib
 structure WalletData where
   dataDir : String := "/data"
   bitcoinNetwork : BitcoinNetwork
+  databaseType : DatabaseType := .sqlite
   /-- At most this many allocations per UTXO; must be positive. The cap used is
   `min maxAllocationsPerUtxo 65535`. -/
   maxAllocationsPerUtxo : Nat

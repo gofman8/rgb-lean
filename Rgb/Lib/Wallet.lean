@@ -214,7 +214,7 @@ structure World where
   /-- Wallet directories whose database refuses every statement, with sea-orm's error text. -/
   brokenDatabases : List (String × String) := []
   /-- reqwest's error text when it cannot build an HTTP client (`ClientBuilder::build`): every
-  proxy, EVM and reject list client rgb-lib builds fails. -/
+  proxy, EVM, reject list and multisig hub client rgb-lib builds fails. -/
   clientBuildError : Option String := none
   /-- The indexer answering at each URL, rgb-lib's test Electrum server by default. -/
   indexers : List (String × IndexerServer) := [(defaultIndexerUrl, .electrs .bitcoinRegtest)]
@@ -350,6 +350,13 @@ def taprootScript (seed keychain : String) (i : Nat) : Script :=
 namespace Wallet
 
 def fingerprint (w : Wallet) : String := w.keys.masterFingerprint
+
+/-- `get_descriptors`: built again from the keys, which built them when the wallet was created
+(rgb-lib's `expect` on that); a multisig wallet's are the ones `MultisigWallet::new` built. -/
+def getDescriptors (w : Wallet) : WalletDescriptors :=
+  match w.keys with
+  | .singlesig k => ((k.buildDescriptors w.data.bitcoinNetwork).toOption.map (·.1)).getD default
+  | .multisig _ d => d
 
 /-! ## Wallet directory -/
 

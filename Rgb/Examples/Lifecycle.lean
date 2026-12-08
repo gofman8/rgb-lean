@@ -97,6 +97,10 @@ def sigLoaded : Wallet × World :=
 -- back, the mnemonic given makes the wallet able to sign
 #guard sigLoaded.1.walletDir == sig.1.walletDir
 #guard sigLoaded.1.data == dataSig && sigLoaded.1.keys == keysSig
+#guard sigLoaded.1.data.databaseType == .sqlite
+-- the descriptors are the ones the keys build, the same once loaded
+#guard sigLoaded.1.getDescriptors == sig.1.getDescriptors
+#guard (keysSig.buildDescriptors .signet).map (·.1) == .ok sig.1.getDescriptors
 -- without a mnemonic it opens watch-only, with the witness version it was created with
 def kSeg : Keys := generateKeys .regtest .segwitV0 8
 def seg : Wallet × World := opened (Wallet.new dataOf (.fromKeys kSeg)) disk
@@ -288,6 +292,7 @@ def restoredDir : String := "/restored/" ++ fp1
 def reloaded : Wallet × World := opened (Wallet.load "/restored" fp1 k1.mnemonic) restored
 #guard reloaded.1.walletDir == restoredDir && reloaded.1.data.dataDir == "/restored"
 #guard reloaded.1.keys == k1 && reloaded.2.fs.locks == [restoredDir]
+#guard reloaded.1.getDescriptors == w1.getDescriptors
 -- the archive of a missing directory fails
 #guard Backup.backupRaw disk.fs "/data/missing" "/bak/m.rgb" "pw" salt nonce
   == .error (.io s!"IO error for operation on /data/missing: {Backup.notFound}")

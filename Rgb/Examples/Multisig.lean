@@ -435,6 +435,8 @@ def made : List Wallet × World :=
     let (r, world) := (mkeys.newWallet (msData d)).exec world
     (ws ++ [r.toOption.get!], world)) ([], world0)
 def g0 : Group := ⟨made.2, made.1⟩
+-- every wallet of the group reports the descriptors the group keys build
+#guard g0.parties.all (·.getDescriptors == descs)
 /-- The users the hub tokens name. -/
 def users : List HubUser := [.cosigner xA, .cosigner xB, .cosigner xC, .watchOnly]
 /-- Run a call as wallet `i` and keep the group. -/
@@ -464,6 +466,24 @@ def kindOf (r : Result (Option OperationInfo)) : Option (Nat × String) :=
   match r with
   | .ok (some i) => some (i.operationIdx, ((reprStr i.operation).takeWhile (· != '\n')).toString)
   | _ => none
+
+/-- The group where no HTTP client can be built. -/
+def unbuiltG : Group :=
+  { g0 with world := { g0.world with clientBuildError := some "builder error" } }
+/-- Wallet 0 online with a vanilla lookback and a failed witness receive grace of its own. -/
+def lookback0 : Wallet := (step g0 0 fun _ => goOnline hubUrl (.cosigner xA)
+  (vanillaSyncLookback := 5) (failedWitnessReceiveGraceSecs := 60)).party 0
+
+-- the hub client is built after the URL check; the online options reach the shared `go_online`
+#guard
+  (out unbuiltG 0 (fun _ => goOnline "ftp://hub.example" (.cosigner xA))
+    == .error (.multisigHubService "URL must be valid and start with http:// or https://")) &&
+  (out unbuiltG 0 (fun _ => goOnline hubUrl (.cosigner xA))
+    == .error (.restClientBuild "builder error")) &&
+  (out g0 0 (fun _ => goOnline hubUrl (.cosigner xA) (proxyAuthKeys := [(endpoint, "zz")]))
+    == .error (.invalidProxyAuthKey
+      s!"expected a hex-encoded 32-byte Ed25519 seed for endpoint {endpoint}")) &&
+  lookback0.vanillaSyncLookback == 5 && lookback0.failedWitnessReceiveGraceSecs == 60
 
 #guard
   (g1.parties.map (·.hub.map (·.role)) == [some .cosigner, some .cosigner, some .cosigner,

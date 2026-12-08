@@ -390,6 +390,7 @@ the data directory and the fingerprint (`WalletManifest`); never the mnemonic. -
 structure Manifest where
   version : Nat := walletManifestVersion
   bitcoinNetwork : BitcoinNetwork
+  databaseType : DatabaseType := .sqlite
   maxAllocationsPerUtxo : Nat
   supportedSchemas : List AssetSchema
   allowRecklessSchemas : Bool := false
@@ -407,6 +408,7 @@ namespace Manifest
 /-- `WalletManifest::new`. -/
 def ofSettings (data : WalletData) (keys : SinglesigKeys) : Manifest :=
   { bitcoinNetwork := data.bitcoinNetwork
+    databaseType := data.databaseType
     maxAllocationsPerUtxo := data.maxAllocationsPerUtxo
     supportedSchemas := data.supportedSchemas
     allowRecklessSchemas := data.allowRecklessSchemas
@@ -424,6 +426,7 @@ def toSettings (m : Manifest) (dataDir : String) (mnemonic : Option String) :
   let data : WalletData :=
     { dataDir
       bitcoinNetwork := m.bitcoinNetwork
+      databaseType := m.databaseType
       maxAllocationsPerUtxo := m.maxAllocationsPerUtxo
       supportedSchemas := m.supportedSchemas
       allowRecklessSchemas := m.allowRecklessSchemas
@@ -442,7 +445,8 @@ def toSettings (m : Manifest) (dataDir : String) (mnemonic : Option String) :
 the JSON object rgb-lib writes. -/
 def render (m : Manifest) : String :=
   "\n".intercalate [s!"version={m.version}", s!"bitcoin_network={networkName m.bitcoinNetwork}",
-    "database_type=Sqlite", s!"max_allocations_per_utxo={m.maxAllocationsPerUtxo}",
+    s!"database_type={m.databaseType.name}",
+    s!"max_allocations_per_utxo={m.maxAllocationsPerUtxo}",
     s!"supported_schemas={",".intercalate (m.supportedSchemas.map (·.name))}",
     s!"allow_reckless_schemas={m.allowRecklessSchemas}",
     s!"address_reuse_vanilla={m.addressReuseVanilla}",
@@ -488,7 +492,7 @@ def read (text : String) : Result Manifest := do
   let networks : List BitcoinNetwork :=
     [.mainnet, .testnet, .testnet4, .signet, .regtest, .signetCustom]
   let bitcoinNetwork ← field fs "bitcoin_network" fun v => networks.find? (networkName · == v)
-  let _ ← field fs "database_type" fun v => if v == "Sqlite" then some () else none
+  let databaseType ← field fs "database_type" fun v => [DatabaseType.sqlite].find? (·.name == v)
   let maxAllocationsPerUtxo ← field fs "max_allocations_per_utxo" (number Bound.u32)
   let supportedSchemas ← field fs "supported_schemas" fun v =>
     if v == "" then some [] else (v.splitOn ",").mapM fun n => AssetSchema.all.find? (·.name == n)
@@ -501,7 +505,7 @@ def read (text : String) : Result Manifest := do
   let masterFingerprint ← field fs "master_fingerprint" some
   let witnessVersion ← field fs "witness_version" fun v =>
     [WitnessVersion.segwitV0, .taproot].find? (·.name == v)
-  return { version, bitcoinNetwork, maxAllocationsPerUtxo, supportedSchemas,
+  return { version, bitcoinNetwork, databaseType, maxAllocationsPerUtxo, supportedSchemas,
            allowRecklessSchemas, addressReuseVanilla, addressReuseColoredAuto,
            accountXpubVanilla, accountXpubColored, vanillaKeychain, masterFingerprint,
            witnessVersion }

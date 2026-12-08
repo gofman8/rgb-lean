@@ -169,20 +169,25 @@ def validHubUrl (url : String) : Bool := Id.run do
       port.foldl (fun n d => min 65536 (n * 10 + (d.toNat - 48))) 0 ≤ 65535
   | _ => return false
 
-/-- `go_online`: the hub URL (`validHubUrl`), the hub's info as `user` (the token) and its
-`major.minor` rgb-lib version (`multisigHubService`), then the shared `go_online`, which runs no
-UTXO check for a multisig wallet; the wallet keeps the hub and the role it gave. -/
+/-- `go_online`: the hub URL (`validHubUrl`), the hub client built, the hub's info as `user`
+(the token) and its `major.minor` rgb-lib version (`multisigHubService`), then the shared
+`go_online` with the online options, which runs no UTXO check for a multisig wallet; the wallet
+keeps the hub and the role it gave. -/
 def goOnline (url : String) (user : HubUser) (localVersion : String := "0.3")
-    (skipConsistencyCheck : Bool := false) (indexer : IndexerConfig := defaultIndexer) :
+    (skipConsistencyCheck : Bool := false) (indexer : IndexerConfig := defaultIndexer)
+    (evmChains : List (Nat × Evm.EvmChain) := []) (proxyAuthKeys : List (String × String) := [])
+    (vanillaSyncLookback : Nat := 20) (failedWitnessReceiveGraceSecs : Nat := 604800) :
     WalletM Online := do
   if !validHubUrl url then
     throw (.multisigHubService "URL must be valid and start with http:// or https://")
+  if let some e := (← get).2.clientBuildError then throw (.restClientBuild e)
   let info ← net (hubAt url "info" user fun h u => (h.info u).map (·, h))
   if localVersion != info.rgbLibVersion then
     throw (.multisigHubService ("rgb-lib version mismatch: " ++
       s!"local version is {localVersion} but hub requires {info.rgbLibVersion}"))
   let (w, world) ← get
-  let (w, o, r) := w.goOnline world skipConsistencyCheck (indexer := indexer)
+  let (w, o, r) := w.goOnline world skipConsistencyCheck evmChains proxyAuthKeys
+    vanillaSyncLookback failedWitnessReceiveGraceSecs indexer
   set (w, world)
   ofResult r
   set ({ w with hub := some ⟨url, user, info.userRole⟩ }, world)
