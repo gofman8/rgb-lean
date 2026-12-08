@@ -26,9 +26,10 @@ namespace Wallet
 
 /-- Prepare an operation on one asset (`prepare_single_asset_psbt`): the witness transaction pays
 `outs` (the recipients' outputs) and is colored by `colorOperation`; unless a dry run, it is
-saved as initiated, its inputs reserved unless another operation reserved one. Only a mint has a counterparty, hence a sender endpoint
-and an operation key; none has an expiration. Inputs the asset's reject list rejects are left
-out, the inputs selected again for `need` and their state, until none is rejected. -/
+saved as initiated, its inputs reserved unless another operation reserved one, then the sender
+endpoint read. Only a mint has a counterparty, hence a sender endpoint and an operation key;
+none has an expiration. Inputs the asset's reject list rejects are left out, the inputs selected
+again for `need` and their state, until none is rejected. -/
 def prepareOperation (w : Wallet) (assetId : String) (spend : AssetSpend)
     (need : AssignmentsCollection) (main : MainTransition) (recipients : List LocalRecipient)
     (outs : List TxOut) (feeRate minConfirmations : Nat) (senderEndpoint : Option String := none)
@@ -78,8 +79,6 @@ def prepareOperation (w : Wallet) (assetId : String) (spend : AssetSpend)
   let tx := fascia.sealWitness.tx
   -- the txid naming the operation is that of the extracted PSBT (`prepare_transfer_psbt`)
   discard <| extractSigned (w.psbtOf tx)
-  -- the sender endpoint is read as the transfer rows are saved
-  if let some e := senderEndpoint then discard (TransportEndpoint.new e)
   let btcChange := changeVout.map fun v =>
     (v, ((tx.outputAt? v.toUInt32).map (·.value.toNat)).getD 0)
   let op : PendingOp :=
@@ -88,7 +87,10 @@ def prepareOperation (w : Wallet) (assetId : String) (spend : AssetSpend)
       operationSecretKey := opKey.map (·.seed), createdAt := now, spent := colored.spent
       changes := colored.changes, extra := colored.extra, btcChange }
   w := { w with pending := (w.pending.filter (·.txid != tx.txid)) ++ [op] }
-  if !dryRun then w.db.checkReservable tx
+  if !dryRun then
+    w.db.checkReservable tx
+    -- the sender endpoint is read as the transfer rows are saved, after the inputs are reserved
+    if let some e := senderEndpoint then discard (TransportEndpoint.new e)
   return (if dryRun then w else saveTransfers w op .initiated, op)
 
 /-- `inflate_begin` without the online check: the asset checks in rgb-lib's order, the inflation

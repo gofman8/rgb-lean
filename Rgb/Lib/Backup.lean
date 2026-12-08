@@ -239,8 +239,12 @@ def norm (p : String) : String :=
   let cs := p.toList
   if cs.length > 1 && cs.getLast? == some '/' then String.ofList cs.dropLast else p
 
-/-- `dir` joined with `name` (`Path::join`). -/
-def join (dir name : String) : String := if dir == "/" then "/" ++ name else dir ++ "/" ++ name
+/-- `dir` joined with `name` (`Path::join`): an absolute `name` replaces `dir`; a separator goes
+between them unless `dir` is empty or ends with one. -/
+def join (dir name : String) : String :=
+  if name.startsWith "/" then name
+  else if dir.isEmpty || dir.endsWith "/" then dir ++ name
+  else dir ++ "/" ++ name
 
 /-- Parent of a path (`Path::parent`): `none` for the root and the empty path. -/
 def parent? (p : String) : Option String :=

@@ -413,6 +413,8 @@ def worldV : World :=
   .ok [mediaOf alice3 fileTxt "text/plain", mediaOf alice3 qrPng "image/png"]
 #guard listAssetMedia alice5 "rgb:none" == .error (.assetNotFound "rgb:none")
 #guard getSendConsignmentPath alice5 usdt (toString donTx) == alice5.sendConsignmentPath usdt donTx
+-- an absolute transfer id replaces the transfers directory, as `Path::join` does
+#guard getSendConsignmentPath alice5 "rgb:x" "/tmp/t" == s!"/tmp/t/x/{consignmentFile}"
 
 -- proxies: the supported protocol, another one, no answer
 #guard checkProxyUrl wp url == .ok ()

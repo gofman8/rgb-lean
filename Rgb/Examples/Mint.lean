@@ -606,6 +606,12 @@ def medTampered : World :=
   (reported r rcvMed.2.2.batchTransferIdx,
     (r.1.getReceivedMint r.2.1 rcvMed.2.2.recipientId).length)
   == (some ⟨none, some (.invalidEncryptedBlob "authentication failed")⟩, 1)
+-- a drain reserves the mint-right UTXO: the mint's begin is refused by the reservation index
+-- before it reads its sender endpoint
+def drainedM : Wallet := ((aliceM.drainToBegin wm1 aliceMO (dan0.getAddress wm1.now).1 1
+  ).toOption.get!).1
+#guard beginError (drainedM.mintBegin wm1 aliceMO bfa (toMint inv 500) 80 1 1 "bad") ==
+  some (.database reservedTxoTaken)
 -- every wallet state of this file keeps the wallet invariants
 #guard brokenStates scenario_wallets% == []
 -- every consignment a wallet of this file sent validates as its receiver checks it
