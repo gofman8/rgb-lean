@@ -256,8 +256,12 @@ def revealedFuture (r : Result Wallet) : Result (Nat × Nat) :=
   ((w.getBtcBalance (withNodes wE) (some o) false).bind fun (w, b) =>
     (w.getBtcBalance (withNodes wE1) (some o) false).map fun (_, b') => (b.vanilla, b'.vanilla))
   == .ok (⟨0, 100000, 100000⟩, ⟨100000, 100000, 100000⟩)
--- no output the payment spends comes from the node: the listing has no fee for it and shows 0
-#guard (nodeSync noFiltersUrl wE1).map (·.listTransactions.map (·.fee)) == .ok [0]
+-- no output the payment spends comes from the node: the listing panics on its fee
+#guard (nodeSync noFiltersUrl wE1).map (·.listTransactions)
+  == .ok (.error (.internal (Wallet.missingTxOutPanic
+    [(world2.chain.fund (.other "faucet") 101000 1).2])))
+-- through Electrum the output it spends comes along: the listing shows its fee
+#guard eveSeen.listTransactions.map (·.map (·.fee)) == .ok [1000]
 -- a node gone fails the sync with its client's error, alone through block filters
 def refused : String :=
   "JSON-RPC error: transport error: Couldn't connect to host: Connection refused (os error 111)"

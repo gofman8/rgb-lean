@@ -738,6 +738,12 @@ def listUnspents (w : Wallet) (settledOnly : Bool := false) (now : Option Nat :=
     ⟨{ outpoint := o.outpoint, btcAmount := o.txout.value.toNat, colorable := false
        exists_ := true, derivationIndex := some o.index }, [], 0⟩
 
+/-- The text of rgb-lib's panic on the fee of a transaction whose spent outputs `outs` BDK lacks
+(`CalculateFeeError::MissingTxOut` unwrapped). -/
+def missingTxOutPanic (outs : List Outpoint) : String :=
+  let shown := outs.map fun o => s!"OutPoint \{ txid: {o.txid}, vout: {o.vout} }"
+  s!"called `Result::unwrap()` on an `Err` value: MissingTxOut([{", ".intercalate shown}])"
+
 /-- `a` goes before `b` in a descending lexicographic order. -/
 def lexGe : List Nat → List Nat → Bool
   | [], _ => true
@@ -749,8 +755,9 @@ unconfirmed ones (those never seen first), by when first then last seen, then th
 by block, one block's in the canonical order. The type is the first that matches: a drain, a
 create-UTXOs, the TXID of a batch transfer (an incoming one too), a send-BTC, else incoming. Sent
 and received are the sats of the wallet's outputs it spends and pays (`sent_and_received`), the
-fee is computed from the outputs it spends (a funding transaction without inputs pays none). -/
-def listTransactions (w : Wallet) : List Transaction :=
+fee is computed from the outputs it spends (a funding transaction without inputs pays none); a
+transaction spending outputs BDK lacks makes rgb-lib panic (`calculate_fee(..).unwrap()`). -/
+def listTransactions (w : Wallet) : Result (List Transaction) :=
   let rows (t : WalletTransactionType) : List Txid :=
     (w.db.walletTransactions.filter (·.type == t)).map (·.txid)
   let batchTxids := w.db.batchTransfers.filterMap (·.txid)
@@ -766,13 +773,14 @@ def listTransactions (w : Wallet) : List Transaction :=
     | none =>
       let seen := (w.bdk.tx? x.1.txid).map fun b => (b.firstSeen, b.lastSeen)
       1 :: opt (seen.bind (·.1)) ++ opt (seen.bind (·.2))
-  (w.canonicalTxs.mergeSort fun a b => lexGe (key a) (key b)).map fun (tx, h) =>
+  (w.canonicalTxs.mergeSort fun a b => lexGe (key a) (key b)).mapM fun (tx, h) => do
     let sent := (tx.inputs.filterMap fun i => (w.indexedTxout? i.prevout).map (·.2.2)).map
       (·.value.toNat)
     let received := (tx.outputs.filter (w.ownerOf ·.script |>.isSome)).map (·.value.toNat)
-    { transactionType := kind tx.txid, txid := tx.txid, received := received.sum
-      sent := sent.sum, fee := (w.bdk.fee? tx).getD 0
-      confirmationTime := h.map fun b => ⟨b.height, b.time⟩ }
+    let missing := (tx.inputs.map (·.prevout)).filter fun o => (w.bdk.txout? o).isNone
+    let some fee := w.bdk.fee? tx | throw (.internal (missingTxOutPanic missing))
+    return { transactionType := kind tx.txid, txid := tx.txid, received := received.sum
+             sent := sent.sum, fee, confirmationTime := h.map fun b => ⟨b.height, b.time⟩ }
 
 /-- `psbt_signature_count`: the ECDSA and taproot script-path signatures of every input, refused
 past the `u16` bound. -/

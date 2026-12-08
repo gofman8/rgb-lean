@@ -394,7 +394,7 @@ def listTransactionsWithSync (w : Wallet) (world : World) (online : Option Onlin
     (skipSync : Bool) : Result (Wallet × List Transaction) := do
   let w ← w.syncIfRequested world online skipSync .external
   let w ← w.syncIfRequested world online skipSync .internal
-  return (w, w.listTransactions)
+  return (w, ← w.listTransactions)
 
 /-- `broadcast_signed_tx` once the transaction is broadcast: BDK applies it, seen at `now`; the
 colored outputs BDK lists and the database does not hold as existing are registered; the TXOs it
