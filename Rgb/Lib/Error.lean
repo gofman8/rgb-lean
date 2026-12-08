@@ -4,9 +4,9 @@ import Rgb.Lib.Objects
 # rgb-lib errors
 
 Every error the wallet library returns (`rgb_lib::Error`), with the condition
-that raises it. Five variants are never raised (`failedIssuance`,
+that raises it. Five variants rgb-lib never raises (`failedIssuance`,
 `invalidElectrum`, `invalidVanillaKeychain`, `noKeysSupplied`,
-`recipientIdAlreadyUsed`); they stay for the bindings.
+`recipientIdAlreadyUsed`) stay for the bindings; the model does not raise `failedBdkSync`.
 -/
 
 namespace Rgb.Lib
@@ -52,6 +52,8 @@ inductive Error where
   | evmChainIdMismatch (expected actual : Nat)
   /-- An expiration the proxy refuses. -/
   | expirationInvalid
+  /-- BDK refusing a sync's update that does not connect to its local chain; every indexer of
+  the model reports the world's one chain, so every update connects. -/
   | failedBdkSync (details : String)
   | failedBroadcast (details : String)
   | failedIssuance (details : String)

@@ -87,9 +87,8 @@ sealed with (`Lib.ProxyCrypto`, `Lib.Backup`); secrecy is assumed, not modelled.
 ## Bounds at a glance
 
 The size-class maxima live in `Bound` (`Core.Collections`); this table points to
-the modules that state each bound. Those marked *checked on ingestion* are bounds of RGB's
-types that validation does not check and `UncheckedConsignment.intoChecked`
-(`Ops.Consignment`) does (see Model simplifications).
+the modules that state each bound. How the model treats those marked *checked on ingestion* is
+under Model simplifications.
 
 | Bound | Value | Where |
 |---|---|---|
