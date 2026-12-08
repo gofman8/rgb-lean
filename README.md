@@ -64,7 +64,7 @@ sealed with (`Lib.ProxyCrypto`, `Lib.Backup`); secrecy is assumed, not modelled.
 | Area | Modules | Content |
 |---|---|---|
 | Core | `Core.Digest`, `Core.Collections`, `Core.Hex` | tagged commitments, ordered maps and sets, confinement bounds, hex text |
-| Bitcoin | `Bitcoin.Tx`, `Bitcoin.Chain`, `Bitcoin.Merkle`, `Bitcoin.Psbt` | transactions, outpoints, chain networks; transactions with a witness per input; signatures over the message of BIP 143 (segwit v0) or BIP 341 (taproot, key path or a script path's leaf) under their sighash type (ALL, NONE, SINGLE, ANYONECANPAY, taproot's DEFAULT), which commits to the input's spent amount (segwit v0) or to every input's spent amount and script (taproot, unless ANYONECANPAY); PSBTs as BIP 174 and BIP 371 have them (the unsigned transaction; each input's spent output and transaction, sighash type, keys with their origins (BIP 32 derivations, the taproot internal key, taproot keys with their leaves), signatures and final witness; each output's keys) and their combination and extraction, with its fee-rate limit; a chain with mempool, blocks, confirmations, coinbases, reorgs and the rules it relays by (double spends, duplicate inputs, fee rates, coinbase maturity, each input signed by the key of the script it spends over its message); witness positions on a layer 1 (Bitcoin or Liquid) and their consensus order; block merkle trees, with the node a 64-byte transaction's halves make |
+| Bitcoin | `Bitcoin.Tx`, `Bitcoin.Chain`, `Bitcoin.Merkle`, `Bitcoin.Psbt` | transactions, outpoints, chain networks; transactions with a witness per input; signatures over the message of BIP 143 (segwit v0) or BIP 341 (taproot, key path or a script path's leaf) under their sighash type (ALL, NONE, SINGLE, ANYONECANPAY, taproot's DEFAULT), which commits to the input's spent amount (segwit v0) or to every input's spent amount and script (taproot, unless ANYONECANPAY); PSBTs as BIP 174 and BIP 371 have them (the unsigned transaction; each input's spent output and transaction, sighash type, keys with their origins (BIP 32 derivations, the taproot internal key, taproot keys with their leaves), signatures and final witness; each output's keys) and their combination and extraction, with its fee-rate limit; a chain with mempool, blocks, confirmations, coinbases, reorgs and the rules it relays by (double spends, duplicate inputs, fee rates, coinbase maturity, each input signed by the key of the script it spends over its message, each signature of a multisig leaf under its own sighash type); witness positions on a layer 1 (Bitcoin or Liquid) and their consensus order; block merkle trees, with the node a 64-byte transaction's halves make |
 | Seals | `Consensus.Seal` | genesis and graph seals, witness-output seals, concealment |
 | Operations | `Consensus.Ids`, `Consensus.Operation`, `Consensus.Bundle` | genesis, transitions, assignments, global state, metadata, operation ids, transition bundles; disclosures of operations and bundles (`OpDisclose`, `BundleDisclosure`) and their disclose hashes |
 | Schemas | `Consensus.Schema`, `Consensus.Occurrences`, `Schemas.Numbers`, `Schemas.Standard`, `Schemas.Wrappers` | schema structure, occurrences; NIA, CFA, UDA, IFA, BFA and PFA with their AluVM scripts written out instruction by instruction; the rgb-schemas wrappers reading a contract's data (spec, terms, supplies, burns and their reasons, maximum supply, allocations, inflation allowances, mint rights, token data, links; the panics of a wrapper of another schema, a missing value and a burn type without a burned global, with their messages) |
@@ -259,7 +259,10 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   donation's and a burn's consignment and not in a transfer's, an unsigned donation and mint,
   another wallet's PSBT, the all-in-one send of a watch-only wallet; the fee-rate limit of an
   RGB begin and a vanilla end; a multisig input's witness from its cosigners' signatures, one or
-  both over another amount refused by the node.
+  both over another amount refused by the node, taken in reverse `multi_a` order up to the
+  threshold (another cosigner's bad signature left out), each under its own sighash type, a
+  signature in another leaf not counted, a key-path signature taken first, the descriptor named
+  by a cosigner key whose derived key it is.
 - `SafeHeight`: a payment settled with zero confirmations and forwarded at once;
   the next receiver waits for the history to be mined, its heights read through the session's
   indexer; listings; the
@@ -501,8 +504,8 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
 
 - Ids, keys and signatures are symbolic (see above): a witness is one signature per input; an
   ECDSA signer signs the output of any non-taproot script with BIP 143's message, as a P2WPKH
-  one; a multisig input's final witness is one signature standing for its cosigners' (with
-  their message, type and leaf when they agree), and a multisig script's PSBT keys are its
+  one; a multisig input's final witness names the spent script and carries the signatures
+  miniscript takes, each with its message and type, and a multisig script's PSBT keys are its
   cosigners' keys with their leaf, without the NUMS internal key, merkle root and leaf script.
 - Ids in invoices and recipient ids use the wallets' symbolic text: a contract id
   as its asset id text (a linked contract id, read as `ContractId::from_str` reads the text of

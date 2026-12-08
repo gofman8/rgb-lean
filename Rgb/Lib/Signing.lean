@@ -127,27 +127,50 @@ def updateKeys (w : Wallet) (p : Psbt) : Psbt :=
     outputs := PsbtKeys.trim (p.tx.outputs.zipIdx.map fun (o, j) =>
       (p.outputs.getD j {}).update (w.keysOf o.script)) }
 
-/-- A multisig wallet's `multi_a` satisfied on input `k`: the input spends a script of the wallet
-(or its leaf origins name a cosigner key of it), signed by as many distinct cosigner keys of that
-index as the keychain's threshold; the witness then names the spent script and carries the
-signatures' message, type and leaf when they agree, else a message no sighash has. -/
+/-- The cosigners of a multisig wallet's keychain `kc` in its descriptor's `multi_a` order:
+sorted by their keys' text (`build_descriptors`). -/
+def multisigOrder (w : Wallet) (mk : MultisigKeys) (kc : KeychainKind) : List Cosigner :=
+  let net := w.data.bitcoinNetwork
+  let colored := kc == .external
+  let text (c : Cosigner) : String := ((c.key net colored).toOption).getD
+    (multisigKey c.masterFingerprint (coinType net colored)
+      (if colored then c.accountXpubColored else c.accountXpubVanilla)
+      (if colored then keychainRgb else c.vanillaKeychain.getD keychainBtc))
+  mk.cosigners.mergeSort fun a b => decide (text a ≤ text b)
+
+/-- The keychain and index of a multisig descriptor the input's keys name
+(`derive_from_psbt_input`, colored descriptor first): of the ECDSA keys, else of the taproot ones,
+the last per fingerprint; the first cosigner key in `multi_a` order whose origin is named there
+with the key derived at it. -/
+def multisigIndex? (w : Wallet) (mk : MultisigKeys) (i : PsbtInput) :
+    Option (KeychainKind × Nat) :=
+  let pick (kc : KeychainKind) (l : List (Script × KeyOrigin)) : Option (KeychainKind × Nat) :=
+    (w.multisigOrder mk kc).findSome? fun c => do
+      let (key, o) ← (l.filter (·.2.fingerprint == c.masterFingerprint)).getLast?
+      if o == cosignerOrigin c kc o.index && key == taprootScript o.fingerprint o.keychain o.index
+      then some (kc, o.index) else none
+  [KeychainKind.external, .internal].findSome? fun kc =>
+    pick kc i.bip32Derivation.toList <|>
+      pick kc (i.tapKeyOrigins.toList.map fun (key, _, o) => (key, o))
+
+/-- A multisig wallet's `tr(K,multi_a(t,...))` satisfied on input `k` (miniscript's satisfier)
+once its descriptor is found, by the spent script, else by the input's keys: the key-path
+signature whoever made it; else the leaf, with the signatures of the cosigner keys in it, taken
+in reverse `multi_a` order up to the keychain's threshold, which they must reach. -/
 def multisigWitness (w : Wallet) (mk : MultisigKeys) (p : Psbt) (k : Nat) : Option TxSig := do
   let i ← p.inputs[k]?
-  let byOrigin := i.leafOrigins.findSome? fun o =>
-    [KeychainKind.external, .internal].find? (fun kc => mk.cosigners.any fun c =>
-      cosignerOrigin c kc o.index == o) |>.map (·, o.index)
-  let (kc, j) ← ((p.utxoFor? k).bind fun u => w.ownerOf u.script) <|> byOrigin
-  let keys := mk.cosigners.map fun c =>
-    let o := cosignerOrigin c kc j
-    taprootScript o.fingerprint o.keychain o.index
-  let sigs := i.tapScriptSigs.filter fun x => keys.contains x.script
-  let signers := (sigs.map (·.script)).eraseDups
+  let (kc, j) ← ((p.utxoFor? k).bind fun u => w.ownerOf u.script) <|> w.multisigIndex? mk i
+  if let some s := i.tapKeySig then return s
+  let leaf := multisigLeaf (w.spk kc j)
   let threshold := if kc == .external then mk.thresholdColored else mk.thresholdVanilla
-  if signers.length < threshold then none
-  let (msg, ty, leaf) := match (sigs.map fun x => (x.msg, x.ty, x.leaf)).eraseDups with
-    | [m] => m
-    | _ => (Digest.of "multi_a" (sigs.map encode), 0, none)
-  return { script := w.spk kc j, msg, ty, leaf }
+  let sigs := (w.multisigOrder mk kc).reverse.filterMap fun c =>
+    let o := cosignerOrigin c kc j
+    i.tapScriptSigs.find? fun s =>
+      s.script == taprootScript o.fingerprint o.keychain o.index && s.leaf == some leaf
+  let first :: rest := sigs.take threshold | none
+  if sigs.length < threshold then none
+  return { script := w.spk kc j, msg := first.msg, ty := first.ty, leaf := some leaf
+           cosigs := rest.map fun s => ⟨s.msg, s.ty⟩ }
 
 /-- The script of keychain `kc` at the index the input's keys name (`derive_from_psbt_input`): of
 its ECDSA keys, else of its taproot ones, the last with the wallet's fingerprint, whose purpose
@@ -162,9 +185,10 @@ def keysScript? (w : Wallet) (kc : KeychainKind) (i : PsbtInput) : Option Script
 /-- `finalize_psbt` on every input: a final one stays; another is satisfied by the descriptor
 of its UTXO's script BDK indexes, else of the keys it names on a keychain of the wallet: `tr(K)`
 by the key-path signature whoever made it, `wpkh(K)` by the signature of `K`, a multisig wallet's
-`multi_a` by its threshold of cosigner signatures (`multisigWitness`). A satisfied input keeps
-its UTXOs and gets its final witness. Once every input is final, the outputs lose their key
-origins (`bip32_derivation`, `tap_key_origins`). Gives whether every input is final. -/
+descriptor by the key-path signature or its leaf's cosigner signatures (`multisigWitness`). A
+satisfied input keeps its UTXOs and gets its final witness. Once every input is final, the
+outputs lose their key origins (`bip32_derivation`, `tap_key_origins`). Gives whether every input
+is final. -/
 def finalizeInputs (w : Wallet) (p : Psbt) : Psbt × Bool := Id.run do
   let mut inputs : List PsbtInput := []
   let mut all := true

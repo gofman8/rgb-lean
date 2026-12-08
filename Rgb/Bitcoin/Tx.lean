@@ -62,18 +62,29 @@ def Script.isTaproot : Script → Bool
   | .p2tr _ => true
   | _ => false
 
+/-- A further signature of a script-path witness: its message and sighash type. -/
+structure CoSig where
+  msg : Digest
+  ty : Nat
+  deriving DecidableEq, Ord, Hashable, Repr, Inhabited
+
+instance : Encode CoSig := ⟨fun c => encField (encode c.msg ++ encode c.ty)⟩
+
 /-- A signature (symbolic): the key that makes it, named by the single-key `script` it controls,
 the message it signs (a sighash, `Tx.sighashV0` or `Tx.sighashTaproot`), the sighash type it
-carries (taproot's DEFAULT `0` adds no byte) and, on a taproot script path, the leaf. -/
+carries (taproot's DEFAULT `0` adds no byte) and, on a taproot script path, the leaf. A witness
+of a leaf that takes several signatures (`multi_a`) names the spent script and carries the first
+signature here and the others in `cosigs`. -/
 structure TxSig where
   script : Script
   msg : Digest
   ty : Nat
   leaf : Option Digest := none
+  cosigs : List CoSig := []
   deriving DecidableEq, Ord, Hashable, Repr, Inhabited
 
-instance : Encode TxSig :=
-  ⟨fun s => encField (encode s.script ++ encode s.msg ++ encode s.ty ++ encode s.leaf)⟩
+instance : Encode TxSig := ⟨fun s => encField (encode s.script ++ encode s.msg ++ encode s.ty ++
+  encode s.leaf ++ if s.cosigs.isEmpty then "" else encode s.cosigs)⟩
 
 /-- The sighash types of taproot (`TapSighashType`): DEFAULT `0`, then ALL, NONE and SINGLE,
 alone or with ANYONECANPAY. -/
@@ -193,14 +204,16 @@ def ownerSig (tx : Tx) (k : Nat) (spent : List (Option TxOut)) : Option TxSig :=
 /-- Input `k` may spend output `k` of `spent` (the outputs the inputs spend, in order): its
 witness is signed by the key of the spent script, over the message of the script's algorithm
 under the signature's sighash type (`sighashTaproot`, its leaf's for a script path, on a taproot
-output; `sighashV0`, with a standard ECDSA type, on any other); an `OP_RETURN` output is never
+output; `sighashV0`, with a standard ECDSA type, on any other); each further signature of a
+script path signs its own message under its own type; an `OP_RETURN` output is never
 spendable. -/
 def witnessSatisfies (tx : Tx) (k : Nat) (spent : List TxOut) : Bool :=
   match (tx.witness[k]?).join, spent[k]? with
   | some w, some o =>
-    !o.script.isOpReturn && w.script == o.script &&
-      if o.script.isTaproot then
-        tapSighashType w.ty && tx.sighashTaproot k (spent.map some) w.ty w.leaf == some w.msg
+    let tap (ty : Nat) (msg : Digest) : Bool :=
+      tapSighashType ty && tx.sighashTaproot k (spent.map some) ty w.leaf == some msg
+    !o.script.isOpReturn && w.script == o.script && (w.leaf.isSome || w.cosigs.isEmpty) &&
+      if o.script.isTaproot then tap w.ty w.msg && w.cosigs.all fun c => tap c.ty c.msg
       else ecdsaSighashType w.ty && w.leaf.isNone && w.msg == tx.sighashV0 k o w.ty
   | _, _ => false
 

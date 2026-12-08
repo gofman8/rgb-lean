@@ -447,6 +447,51 @@ def msVerifies (sigs : List TxSig) : Bool :=
 #guard !msVerifies [msSig "a", msSig "b" ⟨99999, msScript⟩]
 #guard !msVerifies [msSig "a" ⟨99999, msScript⟩, msSig "b" ⟨99999, msScript⟩]
 
+/-- A 2-of-3 multisig wallet of cosigners `c`, `a` and `b`, its vanilla script 0 and leaf. -/
+def msig3 : Wallet :=
+  { alice with keys := .multisig { cosigners := [cosigner "c", cosigner "a", cosigner "b"]
+                                   thresholdColored := 2, thresholdVanilla := 2 } default }
+def ms3Script : Script := msig3.spk .internal 0
+def ms3Leaf : Digest := Wallet.multisigLeaf ms3Script
+def ms3Spent : TxOut := ⟨100000, ms3Script⟩
+/-- Cosigner `fp`'s signature in `leaf` under sighash type `ty`, over its message with `spent`. -/
+def ms3Sig (fp : String) (spent : TxOut := ms3Spent) (ty : Nat := 0) (leaf : Digest := ms3Leaf) :
+    TxSig :=
+  { script := taprootScript fp "vanilla" 0, ty, leaf := some leaf
+    msg := (msTx.sighashTaproot 0 [some spent] ty (some leaf)).getD default }
+/-- `msTx` spending the 2-of-3 coin with the leaf signatures `sigs` and the key-path one `kp`. -/
+def ms3P (sigs : List TxSig) (kp : Option TxSig := none) : Psbt :=
+  { tx := msTx
+    inputs := [{ witnessUtxo := some ms3Spent, tapScriptSigs := sigs, tapKeySig := kp }] }
+def ms3Final (p : Psbt) : Option Tx :=
+  (msig3.finalizePsbt (.ok p)).toOption.bind (·.extractTx.toOption)
+def ms3Verifies (p : Psbt) : Bool := (ms3Final p).any (·.witnessSatisfies 0 [ms3Spent])
+-- the witness takes the signatures in reverse `multi_a` order (the keys sorted: `a`, `b`, `c`)
+-- up to the threshold: `c`'s and `b`'s, and `a`'s over another amount is left out
+#guard ms3Verifies (ms3P [ms3Sig "a" ⟨99999, ms3Script⟩, ms3Sig "b", ms3Sig "c"])
+#guard !ms3Verifies (ms3P [ms3Sig "a", ms3Sig "b", ms3Sig "c" ⟨99999, ms3Script⟩])
+-- each signature signs under its own sighash type
+#guard ms3Verifies (ms3P [ms3Sig "b" (ty := 1), ms3Sig "c"])
+-- a signature in another leaf does not count
+#guard msig3.finalizePsbt (.ok (ms3P [ms3Sig "a", ms3Sig "b" (leaf := leaf1)])) ==
+  .error .cannotFinalizePsbt
+-- a key-path signature makes the witness, whoever made it: the node refuses Alice's
+#guard (ms3Final (ms3P [ms3Sig "a", ms3Sig "b"] (some sig0))).map (·.witness) == some [some sig0]
+#guard !ms3Verifies (ms3P [ms3Sig "a", ms3Sig "b"] (some sig0))
+/-- `ms3P`'s input without UTXOs, naming the key `key` in `leaves` at cosigner `b`'s origin of
+index 0. -/
+def ms3Named (key : Script) (leaves : List Digest := []) : Psbt :=
+  let o := Wallet.cosignerOrigin (cosigner "b") .internal 0
+  let i : PsbtInput := { tapScriptSigs := [ms3Sig "a", ms3Sig "b"]
+                         tapKeyOrigins := OrdMap.ofList [(key, (leaves, o))] }
+  { tx := msTx, inputs := [i] }
+-- without UTXOs, the descriptor is the one a cosigner key names at its origin, with or without
+-- leaves, once the key derived there is that key
+#guard (msig3.finalizePsbt (.ok (ms3Named (taprootScript "b" "vanilla" 0)))).map
+  (·.inputs.map (·.finalWitness.map (·.script))) == .ok [some ms3Script]
+#guard msig3.finalizePsbt (.ok (ms3Named (taprootScript "a" "vanilla" 0) [ms3Leaf])) ==
+  .error .cannotFinalizePsbt
+
 -- every wallet state of this file keeps the wallet invariants
 #guard brokenStates scenario_wallets% == []
 -- every consignment a wallet of this file sent validates as its receiver checks it
