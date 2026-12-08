@@ -271,6 +271,17 @@ def revealedFuture (r : Result Wallet) : Result (Nat × Nat) :=
 #guard (nodeSync noFiltersUrl wE1).map (·.listTransactions)
   == .ok (.error (.internal (Wallet.missingTxOutPanic
     [(world2.chain.fund (.other "faucet") 101000 1).2])))
+/-- Eve's output the payment made, and a second faucet output. -/
+def evePaid : Outpoint := ((wE.chain.mempool.getLast?).map (·.outpoint 0)).get!
+def faucet2 : Chain × Outpoint := wE1.chain.fund (.other "faucet") 5000 2
+/-- A spend of both, mined. -/
+def wSpent : World :=
+  let c := faucet2.1
+  let spend := c.ownerSigned (mkTx [evePaid, faucet2.2] [⟨104000, .other "faucet"⟩])
+  { wE1 with chain := ((c.broadcast spend).toOption.getD c).mine }
+-- the newest transaction panics first, naming only the output BDK lacks, not Eve's
+#guard (nodeSync noFiltersUrl wSpent).map (·.listTransactions)
+  == .ok (.error (.internal (Wallet.missingTxOutPanic [faucet2.2])))
 -- through Electrum the output it spends comes along: the listing shows its fee
 #guard eveSeen.listTransactions.map (·.map (·.fee)) == .ok [1000]
 -- a node gone fails the sync with its client's error, alone through block filters

@@ -280,6 +280,12 @@ def listed (w : Wallet) (world : World) (o : Online) :
 
 -- a funding transaction without inputs pays no fee
 #guard listed alice2 world0 onl == [(.incoming, 100000, 0, 0, some 1)]
+-- confirmed transactions by height: a send mined after two other fundings lists first, the
+-- funding it spends last
+def triSent : Wallet × World × Txid := (t0.sendBtc tri tOn payee 1000 1).toOption.get!
+#guard listed triSent.1 { triSent.2.1 with chain := triSent.2.1.chain.mine } tOn
+  == [(.sendBtc, 28845, 30000, 155, some 4), (.incoming, 30000, 0, 0, some 3),
+      (.incoming, 30000, 0, 0, some 2), (.incoming, 30000, 0, 0, some 1)]
 -- newest first: an unconfirmed transaction has no confirmation time
 #guard listed alice3 created.2.1 onl
   == [(.createUtxos, 99673, 100000, 327, none), (.incoming, 100000, 0, 0, some 1)]

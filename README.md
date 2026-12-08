@@ -237,7 +237,8 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   drains spending reserved
   inputs (a begun burn's: the asset's balance then panics) and the reservation index, which also refuses an RGB begin and a dry-run send's end
   selecting colored UTXOs a drain reserved, ends refusing another operation's PSBT, ends twice, a
-  drained witness receive; `list_transactions` newest first, by type, with amounts, fees and
+  drained witness receive; `list_transactions` newest first (confirmed ones by height), by type,
+  with amounts, fees and
   confirmation times; `inspect_psbt` of a create-UTXOs and an RGB send PSBT, its unsigned
   size, its refusals, the signatures of every input and their bound, totals past `u64` (rgb-lib's
   panic).
@@ -276,7 +277,7 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   scripts, a full sync of the revealed scripts, a fast sync's vanilla lookback; a confirmed conflict replacing the wallet's payment; through a Bitcoin Core
   node with and without block filters: a payment seen from the mempool, then from its block,
   its listing panicking on the fee where an Electrum sync shows it (the output it spends comes
-  along), a node gone, every payment whatever the options, the lookahead instead of a stop gap, block
+  along), the panic naming only the outputs BDK lacks, a node gone, every payment whatever the options, the lookahead instead of a stop gap, block
   filters matched again after a reveal, a reorganisation, evictions at the node's tip only, a
   replacement entering as a conflict, a vanilla sync seeing a colored output; failed witness receives
   whose scripts are watched for a grace time, paid after or before their fail; a TXO waiting
