@@ -114,7 +114,7 @@ under Model simplifications.
 | coinbase maturity | 100 confirmations before a spend; until then out of the settled and spendable balances and of BDK's coin selection | `Bitcoin.Chain`, `Lib.Wallet` |
 | fee estimation target | 1 to 1 008 blocks | `Lib.Contracts` |
 | a colored PSBT's output map / the allocations its inputs hold | amounts at most `u64` in total, vouts at most `u32` once shifted / at most `u64` in total | `Lib.RustOnly` |
-| full scan stop gap | 20 unused scripts in a row from index 0 | `Lib.Constants` |
+| full scan stop gap | 20 unused scripts in a row from index 0; Esplora checks the count after each batch of 5 scripts | `Lib.Constants`, `Lib.Bdk` |
 | scripts BDK indexes past the last revealed one | 25 | `Lib.Bdk` |
 | dropped transactions a fast sync watches | 14 days after last seen or evicted | `Lib.Constants` |
 | vanilla sync lookback, failed witness receive grace | `u32` (stated) | `Lib.Sync` |
@@ -258,8 +258,8 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   and a fee estimate; syncs through a server whose node relays blocks only.
 - `Sync`: payments a wallet sees only after a sync or its own broadcast; the `sync` call and
   its errors, `skip_sync` of the balance, the listing, `create_utxos` and `send_btc`, `drain_to`
-  syncing always; a full scan's stop gap, a full sync of the revealed scripts, a fast sync's
-  vanilla lookback; a confirmed conflict replacing the wallet's payment; through a Bitcoin Core
+  syncing always; a full scan's stop gap, counted by Esplora at the end of each batch of scripts,
+  a full sync of the revealed scripts, a fast sync's vanilla lookback; a confirmed conflict replacing the wallet's payment; through a Bitcoin Core
   node with and without block filters: a payment seen from the mempool, then from its block,
   its listing panicking on the fee where an Electrum sync shows it (the output it spends comes
   along), a node gone, every payment whatever the options, the lookahead instead of a stop gap, block

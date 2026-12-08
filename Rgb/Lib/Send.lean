@@ -426,7 +426,7 @@ structure Colored where
 /-- A stash error as rgb-lib reports it (`From<StockError>`): a witness the resolver does not
 resolve is an indexer error, anything else is internal. -/
 def stockError : StockError → Error
-  | .witnessUnresolved t e => .indexer s!"cannot resolve witness {t}: {reprStr e}"
+  | .witnessUnresolved t e => .indexer s!"cannot resolve witness {t}: {e.message}"
   | e => .internal s!"Stock err: {reprStr e}"
 
 /-- The SPV proofs of the session's indexer (`spv_resolver`): none while it does not answer. -/

@@ -176,15 +176,16 @@ def requestSpks (w : Wallet) (c : Chain) (now : Nat) (spks : List Script)
     if h.any (·.txid == t) then none else some t
   w.applyUpdate c now (hist.flatMap (·.2)).eraseDups evicted.eraseDups
 
-/-- `sync_bdk_via_requests`: the request of `opts` answered by an indexer reporting chain `c` at
-`now`, applied to BDK's view; `watched` are the pending witness scripts a colored fast sync
-queries. -/
-def syncBdk (w : Wallet) (c : Chain) (now : Nat) (opts : SyncOptions)
+/-- `sync_bdk_via_requests`: the request of `opts` answered by an indexer of protocol `p`
+reporting chain `c` at `now`, applied to BDK's view; `watched` are the pending witness scripts a
+colored fast sync queries. -/
+def syncBdk (w : Wallet) (c : Chain) (p : IndexerProtocol) (now : Nat) (opts : SyncOptions)
     (watched : List (Script × WatchedScript)) : Wallet :=
   let kc := opts.keychain.kind
   match opts.strategy with
   | .fullScan =>
-    let (txs, last) := c.fullScan (w.spk kc)
+    let batch := if p == .esplora then indexerParallelRequests else 1
+    let (txs, last) := c.fullScan (w.spk kc) batch
     w.applyUpdate c now txs (lastActive := last.map (kc, ·))
   | .fullSync =>
     w.requestSpks c now ((List.range (w.revealed kc)).map (w.spk kc)) (w.incomingUnconfirmed kc)
@@ -279,7 +280,9 @@ def syncSession (w : Wallet) (world : World) (opts : SyncOptions)
     (watched : List (Script × WatchedScript)) : Result Wallet :=
   match w.indexer.filter (·.config.protocol == .bitcoind) with
   | some s => w.syncNode world s
-  | none => do return w.syncBdk (← w.indexerView world).chain world.now opts watched
+  | none => do
+    let ix ← w.indexerView world
+    return w.syncBdk ix.chain ix.protocol world.now opts watched
 
 /-! ## Database TXOs -/
 
@@ -460,8 +463,10 @@ def goOnline (w : Wallet) (world : World) (skipConsistencyCheck : Bool := false)
     fun (tx, _) => tx.inputs.map (·.prevout)
   let diff := if w.isMultisig then [] else synced.db.txos.filter fun t =>
     !t.spent && t.exists_ && !utxos.contains t.outpoint && !spentByOwn.contains t.outpoint
+  -- the outpoints' texts in `Debug` form, in the database's order (rgb-lib's: its hash set's)
+  let listed := ", ".intercalate (diff.map fun t => s!"\"{t.outpoint}\"")
   if !diff.isEmpty then (w.keepBdk synced, o,
-    .error (.inconsistency s!"spent bitcoins with another wallet: {diff.map (·.outpoint)}"))
+    .error (.inconsistency s!"spent bitcoins with another wallet: [{listed}]"))
   -- every media the database knows is a file of the media directory
   else if synced.db.media.any fun m => !world.fs.exists_ (Backup.join w.mediaDir m.digest) then
     (w.keepBdk synced, o,

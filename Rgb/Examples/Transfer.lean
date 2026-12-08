@@ -99,6 +99,9 @@ def unboundedCons : Consignment :=
 /-- The error of a call to the session's indexer once nothing answers at its URL. -/
 def indexerGone : Error :=
   .indexer (IndexerProtocol.electrum.indexerError IndexerProtocol.electrum.noAnswer)
+-- a witness the stash cannot resolve is an indexer error with the resolver's text
+#guard Wallet.stockError (.witnessUnresolved default .wrongChainNet) == .indexer
+  s!"cannot resolve witness {(default : Txid)}: resolver is for another chain-network pair"
 -- the receive takes its safe height and its witnesses from the session's indexer
 #guard (bob2.provideOutOfBandConsignment
     (handOver (world2.dropIndexer defaultIndexerUrl) consignment) bobO oobPath).map (·.2.2)

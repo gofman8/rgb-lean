@@ -227,22 +227,23 @@ def _root_.Rgb.Chain.historyOf (c : Chain) (s : Script) : List Tx :=
     tx.inputs.any fun i => (c.output? i.prevout).any (·.script == s)
 
 /-- A full scan of a keychain from index 0 (`full_scan` without a last revealed index): its
-scripts until `indexerStopGap` in a row have no history; the transactions reported and the last
-index with a history. -/
-def _root_.Rgb.Chain.fullScan (c : Chain) (spk : Nat → Script) : List Tx × Option Nat := Id.run do
+scripts in batches of `batch` until `indexerStopGap` in a row have no history, a count Electrum
+checks after each script (`batch` 1) and Esplora after each batch; the transactions reported
+and the last index with a history. -/
+def _root_.Rgb.Chain.fullScan (c : Chain) (spk : Nat → Script) (batch : Nat := 1) :
+    List Tx × Option Nat := Id.run do
   let mut txs : List Tx := []
   let mut last : Option Nat := none
   let mut unused := 0
   let outs := (c.allTxs.map (·.outputs.length)).sum
-  for i in [0:(outs + 1) * (indexerStopGap + 1)] do
+  for i in [0:(outs + 1) * (indexerStopGap + batch)] do
     let h := c.historyOf (spk i)
-    if h.isEmpty then
-      unused := unused + 1
-      if unused ≥ indexerStopGap then break
+    if h.isEmpty then unused := unused + 1
     else
       unused := 0
       last := some i
       txs := txs ++ h.filter fun t => !txs.contains t
+    if (i + 1) % batch == 0 && unused ≥ indexerStopGap then break
   return (txs, last)
 
 /-- What a sync applies (`apply_update`): the local chain becomes the chain's headers; each

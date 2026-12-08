@@ -108,6 +108,17 @@ def vanillaAfter (w : World) (opts : SyncOptions) : Result (Nat × Nat) :=
 #guard vanillaAfter wF2 ⟨.vanilla 20, .fullScan⟩ == .ok (22, 113000)
 -- a full sync queries the revealed scripts only
 #guard vanillaAfter wF2 ⟨.vanilla 20, .fullSync⟩ == .ok (1, 100000)
+def esploraUrl : String := "http://127.0.0.1:8094/regtest/api"
+/-- `w` with rgb-lib's test Esplora server. -/
+def withEsplora (w : World) : World :=
+  w.withIndexer esploraUrl ⟨.esplora [], .bitcoinRegtest, false⟩
+/-- Eve, synced at `wE1`, online with the Esplora server. -/
+def eveEs : Wallet × Online × Result Unit :=
+  eveV.goOnline (withEsplora wF1) (skipConsistencyCheck := true) (indexer := .esplora esploraUrl)
+-- Esplora counts unused scripts at the end of each batch of 5: in the batch #20 to #24, #21
+-- resets the count #20 brought to 20
+#guard (eveEs.1.sync (withEsplora wF1) eveEs.2.1 ⟨.vanilla 20, .fullScan⟩).map
+  (fun w => (w.vanillaNext, w.btcBalance.vanilla.future)) == .ok (22, 107000)
 /-- Eve with vanilla #1 and #2 revealed and a payment to #2 synced, then a payment to #0. -/
 def eveRev : Wallet := ((eveV.getAddress wE1.now).2.getAddress wE1.now).2
 def wG1 : World := payTo wE1 (eve.vanillaScript 2) 3000 4

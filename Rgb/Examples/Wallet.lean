@@ -371,6 +371,9 @@ def stolenWorld : World :=
   { world1 with chain := (unseen.1.broadcast thief).toOption.get! }
 -- a failed check leaves the wallet online, without the rows its sync added
 #guard (alice3.goOnline stolenWorld).2.2 matches .error (.inconsistency _)
+-- it lists the outpoints spent elsewhere as rgb-lib's `Debug` of their texts
+#guard (alice3.goOnline stolenWorld).2.2 == .error (.inconsistency
+  s!"spent bitcoins with another wallet: [\"{(alice3.db.txos.head!).outpoint}\"]")
 #guard !registers stolenWorld && (alice3.goOnline stolenWorld).1.checkOnline onl == .ok ()
 
 /-- Where a receiver keeps a consignment handed over out of band. -/
