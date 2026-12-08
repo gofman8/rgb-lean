@@ -230,7 +230,8 @@ them; two states made to break one are named in their file's check (`ReceiveInvo
   reading the PSBT, a burn end extracting before it looks the burn up, the signed transaction in a
   donation's and a burn's consignment and not in a transfer's, an unsigned donation and mint,
   another wallet's PSBT, the all-in-one send of a watch-only wallet; the fee-rate limit of an
-  RGB begin and a vanilla end.
+  RGB begin and a vanilla end; a multisig input's witness from its cosigners' signatures, one or
+  both over another amount refused by the node.
 - `SafeHeight`: a payment settled with zero confirmations and forwarded at once;
   the next receiver waits for the history to be mined, its heights read through the session's
   indexer; listings; the

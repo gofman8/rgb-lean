@@ -416,6 +416,37 @@ def richBtc : Wallet × Psbt :=
   .error (.internal "Error from bdk extracting TX: An absurdly high fee rate of 6250250")
 end
 
+/-! ## A multisig input's witness -/
+
+/-- A cosigner named by its fingerprint. -/
+def cosigner (fp : String) : Cosigner :=
+  { accountXpubVanilla := "", accountXpubColored := "", masterFingerprint := fp }
+/-- A 2-of-2 multisig wallet of cosigners `a` and `b`. -/
+def msig : Wallet :=
+  { alice with keys := .multisig { cosigners := [cosigner "a", cosigner "b"]
+                                   thresholdColored := 2, thresholdVanilla := 2 } default }
+/-- Its vanilla script 0 and leaf, a coin of it and a transaction spending the coin. -/
+def msScript : Script := msig.spk .internal 0
+def msLeaf : Digest := Wallet.multisigLeaf msScript
+def msSpent : TxOut := ⟨100000, msScript⟩
+def msTx : Tx :=
+  { inputs := [⟨⟨⟨Digest.of "coin" []⟩, 0⟩, 0xFFFFFFFD⟩], outputs := [⟨99000, .p2wpkh "bob"⟩] }
+/-- Cosigner `fp`'s signature in the leaf, over its message with the coin's output `spent`. -/
+def msSig (fp : String) (spent : TxOut := msSpent) : TxSig :=
+  { script := taprootScript fp "vanilla" 0, ty := 0, leaf := some msLeaf
+    msg := (msTx.sighashTaproot 0 [some spent] 0 (some msLeaf)).getD default }
+/-- Whether the transaction `msig` finalizes from the signatures `sigs` passes the node's script
+check. -/
+def msVerifies (sigs : List TxSig) : Bool :=
+  let p : Psbt := { tx := msTx, inputs := [{ witnessUtxo := some msSpent, tapScriptSigs := sigs }] }
+  ((msig.finalizePsbt (.ok p)).toOption.bind (·.extractTx.toOption)).any
+    (·.witnessSatisfies 0 [msSpent])
+-- the threshold of cosigner signatures makes the witness, with their message, type and leaf
+#guard msVerifies [msSig "a", msSig "b"]
+-- one of them, or both, over another amount: the node refuses the witness
+#guard !msVerifies [msSig "a", msSig "b" ⟨99999, msScript⟩]
+#guard !msVerifies [msSig "a" ⟨99999, msScript⟩, msSig "b" ⟨99999, msScript⟩]
+
 -- every wallet state of this file keeps the wallet invariants
 #guard brokenStates scenario_wallets% == []
 
