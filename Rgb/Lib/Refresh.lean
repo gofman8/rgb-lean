@@ -303,11 +303,12 @@ def assetDataOf (w : Wallet) (schema : AssetSchema) (g : Genesis) (now : Nat)
     | _, _ => none
   ⟨assetRowOf schema g now circulating, media, token⟩
 
-/-- `save_new_asset_internal`: the contract into the stash (merged into a stored copy), then the
-asset into the database (`add_asset_to_db`). -/
+/-- `save_new_asset_internal`: the contract into the stash (`import_contract`: its schema must be
+imported; merged into a stored copy), then the asset into the database (`add_asset_to_db`). -/
 def saveNewAsset (w : Wallet) (now : Nat) (schema : AssetSchema) (g : Genesis)
     (circulating : Option Nat := none) : Result Wallet := do
-  let stock ← (w.stock.consumeGenesis g).mapError fun e => .internal (reprStr e)
+  if (w.stock.rules? g.schemaId).isNone then throw (stockError (.schemaNotImported g.schemaId))
+  let stock ← (w.stock.consumeGenesis g).mapError stockError
   let w := { w with stock }
   return { w with db := (w.db.addAsset (w.assetDataOf schema g now circulating)).2 }
 

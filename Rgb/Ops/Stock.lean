@@ -47,11 +47,13 @@ inductive Inconsistency where
   | contractAbsent (c : ContractId)
   | schemaAbsent (s : SchemaId)
   | witnessAbsent (t : Txid)
-  | witnessMissesContract (t : Txid) (b : BundleId) (c : ContractId)
+  /-- The witness's MPC block lacks the contract; `m` is its DBC proof's method. -/
+  | witnessMissesContract (t : Txid) (b : BundleId) (c : ContractId) (m : DbcMethod)
   | bundleAbsent (b : BundleId)
   | opBundleAbsent (o : OpId)
   | outpointUnknown (o : Outpoint) (c : ContractId)
-  | distinctBundleContract (b : BundleId)
+  /-- A bundle is filed under another contract (`DistinctBundleContract`). -/
+  | distinctBundleContract (b : BundleId) (present expected : ContractId)
   /-- An operation is filed under another bundle (`DistinctBundleOp`). -/
   | distinctBundleOp (o : OpId) (present expected : BundleId)
   | bundleWitnessUnknown (b : BundleId)
@@ -98,6 +100,76 @@ inductive StockError where
   /-- More bundles than a consignment holds (`ConsignError::TooManyBundles`). -/
   | tooManyBundles
   deriving DecidableEq, Repr
+
+/-- `Inconsistency`'s Display text. -/
+def Inconsistency.message : Inconsistency → String
+  | .contractAbsent c =>
+    s!"contract {c} is unknown. Probably you haven't imported the contract yet."
+  | .schemaAbsent s => s!"schema {s} is unknown."
+  | .witnessAbsent t => s!"information about witness {t} is absent."
+  | .witnessMissesContract t b c m =>
+    s!"witness {t} for the bundle {b} misses contract {c} information in {m} anchor."
+  | .bundleAbsent b => s!"bundle {b} is absent."
+  | .opBundleAbsent o => s!"bundle matching state transition {o} is absent in the store."
+  | .outpointUnknown o c => s!"outpoint {o} is not part of the contract {c}."
+  | .distinctBundleContract b p e => s!"store already contains information about bundle {b} " ++
+    s!"which specifies contract {p} instead of contract {e}."
+  | .distinctBundleOp o p e => s!"store already contains information about operation {o} " ++
+    s!"which specifies bundle {p} instead of bundle {e}."
+  | .bundleWitnessUnknown b => s!"absent information about witness for bundle {b}."
+  | .bundleContractUnknown b => s!"contract id for bundle {b} is not known."
+
+/-- `SchemaDefError`'s Display text; a missing type's id and a schema failure in the model's
+`Repr`, as the model has no text for them. -/
+def SchemaRules.SchemaDefError.message : SchemaRules.SchemaDefError → String
+  | .typeLibIdMismatch k a => s!"type library is keyed by {k}, but its content commits to {a}."
+  | .scriptIdMismatch k a => s!"AluVM library is keyed by {k}, but its content commits to {a}."
+  | .scriptAbsent l => s!"the AluVM library {l}, required by the schema, is missing."
+  | .scriptExtraneous l => s!"the AluVM library {l} is not reachable from the schema."
+  | .typeLibExtraneous l => s!"the type library {l} is not needed by the schema."
+  | .incompleteTypeLibs m => s!"the type libraries do not form a complete type system. {m}"
+  | .typeAbsent t => "the type libraries do not define a type the schema commits to. " ++
+    s!"type with id `{reprStr t}` is not a part of the type system."
+  | .schema f => reprStr f
+
+/-- The Display text of an MPC proof at another position (`InvalidProof`); the protocol id as
+its bytes. -/
+def Mpc.InvalidProof.message (e : Mpc.InvalidProof) : String :=
+  s!"the provided merkle proof protocol id {e.protocolId.d} position {e.actual} doesn't " ++
+    s!"match the expected position {e.expected} within the tree of width {e.width}."
+
+/-- The Display text of MPC blocks that do not merge (`mpc::MergeError`). -/
+def Mpc.MergeError.message : Mpc.MergeError → String
+  | .invalidProof e => e.message
+  | .unrelatedBlocks b m => "attempt to merge two unrelated LNPBP-4 blocks with different " ++
+    s!"Merkle roots (base {b}, merged-in {m})."
+
+/-- `StockError`'s Display text, amplify's `#[display(inner)]`: what a variant wraps, the name
+of a unit variant, the first field of `WitnessUnresolved` (its txid); an inconsistency with its
+note on a separate line. -/
+def StockError.message : StockError → String
+  | .schemaNotImported s => toString s
+  | .schemaDef s e => s!"the schema definition of {s} does not verify. {e.message}"
+  | .inconsistency i => i.message ++ "\nIt may happen due to an RGB ops library bug, or " ++
+    "indicate internal inconsistency and compromised data storage."
+  | .absentValidWitness => "AbsentValidWitness"
+  | .witnessUnresolved t _ => toString t
+  | .bundlesInconsistency => "BundlesInconsistency"
+  | .concealed b o => s!"the spent state from transition {o} inside bundle {b} is concealed."
+  | .unrelatedTransition o => s!"state transition {o} is not a part of the bundle."
+  | .unrelatedContract _ => "the requested contract is unrelated to other inputs."
+  | .noRequestedTransition b =>
+    s!"none of the transitions of bundle {b} is requested by the consignment."
+  | .concealedTransition b o => s!"the transition {o} inside bundle {b} is concealed."
+  | .unorderedTransition b o => s!"the transition {o} inside bundle {b} appears after its child."
+  | .invalidBundle c b => s!"bundle {b} for contract {c} contains invalid transition input map."
+  | .mergeReveal e => e.message
+  | .witnessMerge (.mpcMismatch e) => e.message
+  | .witnessMerge .dbcMismatch =>
+    "seal witnesses can't be merged since they have different DBC proofs."
+  | .invalidMpcProof e => e.message
+  | .tooManyBundles =>
+    "unable to construct consignment: history size too large, resulting in too many transitions."
 
 /-- Where a composition retrieves the SPV proofs the stash lacks (`ResolveSpvProof`). -/
 abbrev SpvResolver := Txid → Except WitnessResolverError SpvProof
@@ -242,7 +314,7 @@ def indexBundle (s : Stock) (cid : ContractId) (b : TransitionBundle) (witness :
     Except StockError Stock := do
   let bid := b.bundleId
   if let some c := (s.bundleContract.find? (·.1 == bid)).map (·.2) then
-    if c != cid then throw (.inconsistency (.distinctBundleContract bid))
+    if c != cid then throw (.inconsistency (.distinctBundleContract bid c cid))
   let contracts := if s.bundleContract.any (·.1 == bid) then s.bundleContract
     else s.bundleContract ++ [(bid, cid)]
   let witnesses := if s.bundleWitnesses.contains (bid, witness) then s.bundleWitnesses
@@ -618,7 +690,8 @@ def witnessBundle (s : Stock) (cid : ContractId) (bid : BundleId) (opid : OpId) 
   let some b := s.bundle? bid | throw (.inconsistency (.bundleAbsent bid))
   let wb ← (b.concealedExcept opid).mapError fun _ => StockError.unrelatedTransition opid
   let some sw := s.witness? w | throw (.inconsistency (.witnessAbsent w))
-  let some a := sw.anchor? cid | throw (.inconsistency (.witnessMissesContract w bid cid))
+  let some a := sw.anchor? cid
+    | throw (.inconsistency (.witnessMissesContract w bid cid sw.dbcProof.method))
   return { tx := sw.tx, spvProof := sw.spvProof, anchor := a, bundle := wb }
 
 /-- Bundles being composed with their heights, and mined witnesses lacking a stored SPV proof. -/

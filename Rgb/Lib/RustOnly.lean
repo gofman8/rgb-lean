@@ -216,12 +216,13 @@ def colorPsbt (w : Wallet) (psbt : Psbt) (info : ColoringInfo) (entropy : UInt64
     return (colored, fascia, beneficiaries)
   | .error e => throw (.internal s!"Error creating RGB commitment: {e.message}")
 
-/-- `color_psbt_and_consume`: `colorPsbt`, the fascia consumed as tentative, then per contract
-the transfer consignment of its seals on the witness, under that witness, with the SPV proofs
-the session's indexer gives, which the stash keeps. -/
+/-- `color_psbt_and_consume`: `colorPsbt` (of the RGB data the PSBT carries too), the fascia
+consumed as tentative, then per contract the transfer consignment of its seals on the witness,
+under that witness, with the SPV proofs the session's indexer gives, which the stash keeps. -/
 def colorPsbtAndConsume (w : Wallet) (world : World) (psbt : Psbt) (info : ColoringInfo)
-    (entropy : UInt64 := 0) : Result (Wallet × Psbt × List Consignment) := do
-  let (psbt, fascia, beneficiaries) ← colorPsbt w psbt info entropy
+    (entropy : UInt64 := 0) (rgbData : Option RgbPsbt := none) :
+    Result (Wallet × Psbt × List Consignment) := do
+  let (psbt, fascia, beneficiaries) ← colorPsbt w psbt info entropy rgbData
   let txid := psbt.tx.txid
   let mut stock ← (w.stock.consumeFascia fascia .tentative).mapError Wallet.stockError
   let mut transfers : List Consignment := []
@@ -244,12 +245,6 @@ def consumeFascia (w : Wallet) (f : Fascia) (o : Option WitnessOrd) : Result Wal
 def upsertWitness (w : Wallet) (t : Txid) (o : WitnessOrd) : Wallet :=
   { w with stock := w.stock.upsertWitness t o }
 
-/-- `StockError`'s Display text of a witness that cannot be resolved, the one failure an update
-reports. -/
-def updateFailure : StockError → String
-  | .witnessUnresolved t e => s!"witness {t} can't be resolved: {e.message}"
-  | e => reprStr e
-
 /-- `update_witnesses`: online, then the stash's witnesses re-resolved with the session's indexer,
 from `afterHeight` and with the stored ones of `force`. -/
 def updateWitnesses (w : Wallet) (world : World) (o : Online) (afterHeight : Nat)
@@ -257,7 +252,7 @@ def updateWitnesses (w : Wallet) (world : World) (o : Online) (afterHeight : Nat
   w.checkOnline o
   let (stock, succeeded, failed) :=
     w.stock.updateWitnessesWith (blockchainResolver w world) afterHeight force
-  return ({ w with stock }, ⟨succeeded, failed.map fun (t, e) => (t, updateFailure e)⟩)
+  return ({ w with stock }, ⟨succeeded, failed.map fun (t, e) => (t, e.message)⟩)
 
 /-- `get_tx_height`: online, the txid text, then the session indexer's answer: the height of a
 mined transaction, none for one unmined or unknown; a failing resolver is a `network` error. -/
@@ -309,7 +304,8 @@ def acceptTransferConsignment (w : Wallet) (world : World) (o : Online) (path tx
 
 /-- `save_new_asset` of a transfer consignment whose witness `offchainTxid` comes from the
 consignment: online, the txid, the schema, its full validation with the wallet's network (errors
-as they are), then the contract into the stash and the asset row (a known asset breaks the
+as they are), then the contract into the stash (whose schema it must have imported: no check of
+the wallet's supported schemas comes first) and the asset row (a known asset breaks the
 `asset.id` unique index); an IFA's known circulating supply is what the consignment issued. -/
 def saveNewAsset (w : Wallet) (world : World) (o : Online) (c : Consignment)
     (offchainTxid : String) : Result Wallet := do
@@ -321,9 +317,9 @@ def saveNewAsset (w : Wallet) (world : World) (o : Online) (c : Consignment)
     { chainNet := w.chainNet }
   discard <| NoWallet.resolveWitnesses p
     (NoWallet.offchainResolver c (witnessOf? c t) (blockchainResolver w world))
+  let w' ← w.saveNewAsset world.now schema c.genesis (some (Wallet.issuedSupplyOf c))
   if (w.db.asset? (toString c.contractId)).isSome then throw (.database assetIdTaken)
-  let w ← w.saveNewAsset world.now schema c.genesis (some (Wallet.issuedSupplyOf c))
-  return w.updateBackupInfo world.now
+  return w'.updateBackupInfo world.now
 
 /-! ## Wallet data -/
 

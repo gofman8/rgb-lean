@@ -424,10 +424,10 @@ structure Colored where
   deriving Repr, Inhabited
 
 /-- A stash error as rgb-lib reports it (`From<StockError>`): a witness the resolver does not
-resolve is an indexer error, anything else is internal. -/
+resolve is an indexer error, anything else internal with the error's text. -/
 def stockError : StockError → Error
   | .witnessUnresolved t e => .indexer s!"cannot resolve witness {t}: {e.message}"
-  | e => .internal s!"Stock err: {reprStr e}"
+  | e => .internal s!"Stock err: {e.message}"
 
 /-- The SPV proofs of the session's indexer (`spv_resolver`): none while it does not answer. -/
 def spvResolver (w : Wallet) (world : World) : SpvResolver := fun t =>
@@ -987,7 +987,7 @@ def broadcastSigned (w : Wallet) (bi : Nat) (tx : Tx) (fascia : Option Fascia) :
   broadcastTx w tx
   let stock ← match fascia with
     | some f =>
-      Net.ofResult ((w.stock.consumeFascia f .tentative).mapError fun e => .internal (reprStr e))
+      Net.ofResult ((w.stock.consumeFascia f .tentative).mapError stockError)
     | none => pure w.stock
   let now ← Net.now
   let w := w.afterBroadcast tx now

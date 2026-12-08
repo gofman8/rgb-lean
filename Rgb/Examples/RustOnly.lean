@@ -172,6 +172,10 @@ def coloredOpret : Result Fascia := (colorPsbt alice5 withOpret info).map (·.2.
     fun o => { o with opretCommitment := some (Digest.of "c" []) }))).map (·.2.1) ==
   .error (.internal ("Error creating RGB commitment: output already contains commitment; " ++
     "there must be a single commitment per output."))
+-- `color_psbt_and_consume` colors the RGB data the PSBT carries too
+#guard (colorPsbtAndConsume alice5 world2 withOpret info
+    (rgbData := some (carrying withOpret 1 5))).map (·.2.2.length) ==
+  .error (.internal "RGB PSBT error: the key contains invalid value.")
 
 /-! ## Consuming, and the consignment for Bob -/
 
@@ -249,6 +253,14 @@ def bobSaved : Result Wallet := saveNewAsset bob1 worldC bobO consignment (toStr
   .error .invalidTxid
 #guard (saveNewAsset bob1 worldC bobO unknownSchema (toString txidC)).map (isAssetKnown · cid) ==
   .error (.unknownRgbSchema (toString unknownSchema.schemaId))
+/-- Bob's wallet made without NIA among its schemas, whose stash has no NIA schema. -/
+def bobNoNia : Wallet :=
+  let schemas := bob1.stock.schemas.filter (·.schema.schemaId != consignment.schemaId)
+  { bob1 with data := { bob1.data with supportedSchemas := [.cfa] }
+              stock := { bob1.stock with schemas } }
+-- the stash refuses a contract of a schema it lacks, with `StockError`'s text of the schema id
+#guard (saveNewAsset bobNoNia worldC bobO consignment (toString txidC)).map (isAssetKnown · cid) ==
+  .error (.internal s!"Stock err: {consignment.schemaId}")
 
 /-! ## Off-chain witnesses -/
 
@@ -264,6 +276,10 @@ def atBob (w : Wallet) : List AllocatedState := (w.stock.allocationsAt cid [⟨t
 -- a stash without the contract refuses the fascia
 #guard (consumeFascia bob1 fascia none).map (·.stock.ord? txidC) ==
   .error (Wallet.stockError (.inconsistency (.contractAbsent cid)))
+#guard Wallet.stockError (.inconsistency (.contractAbsent cid)) == .internal
+  (s!"Stock err: contract {cid} is unknown. Probably you haven't imported the contract yet.\n" ++
+    "It may happen due to an RGB ops library bug, or indicate internal inconsistency and " ++
+    "compromised data storage.")
 -- archived by hand, the transfer's state goes; tentative again, it comes back (RBF)
 def aliceA : Wallet := upsertWitness aliceI txidC .archived
 #guard atBob aliceA == [] && atBob (upsertWitness aliceA txidC .tentative) == [.amount 600]
@@ -294,14 +310,13 @@ def aliceMined : Wallet := ((updateWitnesses aliceF worldB aliceO 0 []).toOption
 def worldB2 : World := { worldB with chain := worldB.chain.mine }
 #guard (updateWitnesses aliceMined worldB2 aliceO 6 []).map (·.2) == .ok ⟨0, []⟩
 #guard (updateWitnesses aliceMined worldB2 aliceO 5 []).map (·.2) == .ok ⟨1, []⟩
--- an indexer that does not answer: the witness keeps its status and is reported with the
--- resolver's text of the client's error
+-- an indexer that does not answer: the witness keeps its status and is reported with
+-- `StockError`'s text, which for an unresolved witness is its txid alone
 def worldX : World := worldB.dropIndexer defaultIndexerUrl
 def refused : String := "Connection refused (os error 111)"
 #guard (updateWitnesses aliceF worldX aliceO 0 []).map (fun (w, r) =>
-    (r.succeeded, r.failed, w.stock.ord? txidC)) == .ok (0, [(txidC, s!"witness {txidC} can't " ++
-      s!"be resolved: unable to retrieve information from the resolver (TXID: Some({txidC})), " ++
-      refused)], some .tentative)
+    (r.succeeded, r.failed, w.stock.ord? txidC)) ==
+  .ok (0, [(txidC, toString txidC)], some .tentative)
 #guard (updateWitnesses bob0 world2 ⟨0⟩ 0 []).map (·.2) == .error .offline
 
 -- heights: mined, in the mempool, unknown

@@ -301,8 +301,8 @@ without the contract fails, and the token is the first `tokens` value. -/
 def udaTokenData (w : Wallet) (assetId : String) : Result TokenData := do
   let some g := w.stock.geneses.find? (toString ·.contractId == assetId)
     | throw (.internal (s!"Stock err: contract {assetId} is unknown. Probably you haven't " ++
-        "imported the contract yet.\n\nIt may happen due to an RGB ops library bug, or " ++
-        "indicate internal\ninconsistency and compromised data storage."))
+        "imported the contract yet.\nIt may happen due to an RGB ops library bug, or " ++
+        "indicate internal inconsistency and compromised data storage."))
   match (w.stock.globalValues g.contractId Schemas.gsTokens).head? with
   | some ⟨.tokenData t⟩ => return t
   | _ => throw (.internal "UDA requires global state `tokens` to have at least one item")
