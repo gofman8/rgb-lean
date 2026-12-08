@@ -434,6 +434,24 @@ theorem listTransfers_scope (w : Wallet) (world : World) (f : AssetFilter) (s : 
       simp [hb i rfl, pure, Except.pure, Except.map, hall, htrue, filter_view]
     | _ => simp [pure, Except.pure, Except.map, hall, htrue, filter_view]
 
+/-- An issuance or a receive shows no PSBT and no change (`get_transfer_data`), even the receive
+of a send to self, whose batch has the TXID of an operation the wallet began. -/
+theorem transferView_incoming (w : Wallet) (files : WalletFiles) (t : DbTransfer)
+    (a : DbAssetTransfer) (b : DbBatchTransfer)
+    (h : (w.transferView files t a b).kind.isIncoming = true) :
+    (w.transferView files t a b).psbtPath = none ∧
+      (w.transferView files t a b).changeUtxos = [] := by
+  simp only [Wallet.transferView] at h ⊢
+  simp [h]
+
+/-- An inflation shows no consignment: it has no counterparty. -/
+theorem transferView_inflation (w : Wallet) (files : WalletFiles) (t : DbTransfer)
+    (a : DbAssetTransfer) (b : DbBatchTransfer)
+    (h : (w.transferView files t a b).kind = .inflation) :
+    (w.transferView files t a b).consignmentPath = none := by
+  simp only [Wallet.transferView] at h ⊢
+  simp [h]
+
 /-- A witness never changes a transaction's id. -/
 theorem Tx.txid_withWitness (tx : Tx) (ws : List (Option TxSig)) :
     (tx.withWitness ws).txid = tx.txid := by

@@ -482,6 +482,7 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   for all; the metadata of an unknown asset is refused; a known media digest keeps its row; saving
   an asset takes one database-wide row index;
 - a scope cuts the full transfer listing; the listing fails only for an unknown asset or batch;
+  an issuance or a receive shows no PSBT and no change, an inflation no consignment;
 - a singlesig wallet answers the hub hooks without a hub: it accepts a transfer and finds and
   registers no failure; the scripts `get_new_addresses` reveals include the index the hub handed
   out;
