@@ -370,9 +370,11 @@ def issuedBy (s : String) : Genesis := { genesis with issuer := ⟨s⟩ }
 -- a bundle with no known transition; MPC and SPV proofs out of their bounds
 #guard refusedBy (transferOf [{ wb1 with bundle.knownTransitions := [] }])
   (.knownTransitions wb1.bundle.bundleId 0)
-#guard [{ wb1 with anchor.mpcProof.path := List.replicate 32 default },
+#guard [{ wb1 with anchor.mpcProof.path := List.replicate 33 default },
     { wb1 with anchor.mpcProof.cofactor := 65536 }].all fun w =>
   refusedBy (transferOf [w]) (.mpcProof wb1.tx.txid)
+#guard unchecked (transferOf [{ wb1 with anchor.mpcProof.path := List.replicate 32 default }])
+  matches .ok _
 #guard [some ⟨0, 0, []⟩, some ⟨1, 0, List.replicate 33 default⟩].all fun p =>
   refusedBy (transferOf [{ wb1 with spvProof := p }]) (.spvProof wb1.tx.txid)
 -- the first bound broken in decoding order: genesis, then the SPV proof before the anchor

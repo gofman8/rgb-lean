@@ -142,7 +142,8 @@ def proof1 : MerkleProof := (tree.proof? (cid 1)).getD default
   .error (.invalidProof _)
 -- proofs match on their cofactor and first path hash only
 #guard proof0.isMatch proof1 == (proof0.path.head? == proof1.path.head?)
-#guard proof0.isMatch { proof0 with pos := proof0.pos + 1 } && !proof0.isMatch { proof0 with cofactor := 9 }
+#guard proof0.isMatch { proof0 with pos := proof0.pos + 1 }
+  && !proof0.isMatch { proof0 with cofactor := 9 }
 
 -- SPV: a mined transaction's proof validates against its block header
 def chain : Chain := (({} : Chain).fund (.p2wpkh "a") 5000).1

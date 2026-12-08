@@ -97,7 +97,7 @@ under Model simplifications.
 | values of a global type in one operation | 1 to 65 535 (checked on ingestion); the schema's occurrences and maximum may allow fewer | `Consensus.Operation`, `Consensus.Validation` |
 | a structured value, a metadata value | at most 65 535 bytes, strict-encoded | `Consensus.Operation`, `Stl.Value`, `Ops.Builder` |
 | issuer identity | 1 to 4 096 printable ASCII chars | `Consensus.Operation` (checked on ingestion) |
-| MPC proof of an anchor / SPV proof of a witness | path at most 31 hashes, `u16` cofactor, `u32` position / path at most 32 hashes, height 1 to `u32`, `u32` position | `Ops.Consignment` (checked on ingestion) |
+| MPC proof of an anchor / SPV proof of a witness | path at most 32 hashes, `u16` cofactor, `u32` position / path at most 32 hashes, height 1 to `u32`, `u32` position | `Ops.Consignment` (checked on ingestion) |
 | bundles of a consignment | at most `u32` | `Ops.Consignment` (checked on ingestion), `Ops.Stock` (composition) |
 | fungible amounts | `u64`, every output at least 1 | `Consensus.Vm` |
 | jumps, calls and `exec`s of a validation routine / open calls | at most 65 535 / at most 65 535 | `Consensus.Alu` |
@@ -143,8 +143,8 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   another input), the messages' SINGLE output, spent outputs and leaf, copies merged into the
   signed one, mining,
   rollback; coinbases, their maturity and a reorg dropping one; merkle branches; witness
-  positions on Bitcoin and Liquid, their order, and a resolver refusing a block before its
-  layer's first.
+  positions on Bitcoin and Liquid, their order, and a resolver answering Bitcoin positions on
+  any chain net, refusing a block before Bitcoin's first.
 - `Operations`: operation ids, concealment, disclosures and disclose hashes, bundles,
   ordering inside a bundle, type numbers as text, signatures.
 - `Commitments`: MPC trees for five contracts and their merkle blocks, concealed down to
@@ -510,7 +510,8 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   never fails with `cyclicGraph`. `UncheckedConsignment.intoChecked` refuses both and names
   the bound, where rgb-ops reports the decoder's error at that point; the wallet's receive
   paths do not call it. Value blobs above 65 535 bytes are left to validation's strict-types
-  check.
+  check. An anchor's MPC proof of 32 hashes passes the bounds; its validation fails as an
+  invalid MPC proof, where rgb-consensus panics taking its depth as a `u5`.
 - An entry or a jump into the middle of an instruction fails, where AluVM decodes from that
   byte. An x87 division by a value whose fraction is zero follows a release build, where
   `sig::div` wraps a `usize` that a debug build checks and panics on. A routine that makes

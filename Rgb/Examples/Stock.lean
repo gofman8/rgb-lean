@@ -137,7 +137,8 @@ def bobR : Stock × List Txid := bobS.updateWitnesses (chainReorg.resolver .bitc
 -- the status stays mined in its block, also when the resolver gives the witness another block
 def downReorg : Resolver :=
   { chainReorg.resolver .bitcoinRegtest with getBlockHeader := downHeaders.getBlockHeader }
-#guard bobS.ord? wtxid == some (.mined ⟨.bitcoin, 3, 1700001200⟩) && [downHeaders, downReorg].all fun r =>
+#guard bobS.ord? wtxid == some (.mined ⟨.bitcoin, 3, 1700001200⟩) &&
+  [downHeaders, downReorg].all fun r =>
   (bobS.updateWitnesses r).2 == [wtxid] && (bobS.updateWitnesses r).1.ord? wtxid == bobS.ord? wtxid
 
 /-! ## Bundle order -/
@@ -499,7 +500,8 @@ def v1NoContract : Stock :=
 
 -- storing a proof reports a change once; an unknown witness changes nothing
 def bobP : Stock × Bool := bob2.storeSpvProof wtxid spv.get!
-#guard bobP.2 && !(bobP.1.storeSpvProof wtxid spv.get!).2 && !(bob2.storeSpvProof gv1.witnessId spv.get!).2
+#guard bobP.2 && !(bobP.1.storeSpvProof wtxid spv.get!).2 &&
+  !(bob2.storeSpvProof gv1.witnessId spv.get!).2
 #guard (bob2.storeSpvProofsCounted
   [(wtxid, spv.get!), (wtxid, spv.get!), (gv1.witnessId, spv.get!)]).2 == 1
 -- the schemata of a stash, by name and id, in schema id order

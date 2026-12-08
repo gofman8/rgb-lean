@@ -175,7 +175,7 @@ inductive BoundViolation where
   | bundles (n : Nat)
   /-- Height 0 or above `u32`, position above `u32`, or more than 32 hashes. -/
   | spvProof (witness : Txid)
-  /-- Position above `u32`, cofactor above `u16`, or more than 31 hashes. -/
+  /-- Position above `u32`, cofactor above `u16`, or more than 32 hashes. -/
   | mpcProof (witness : Txid)
   | inputMap (b : BundleId) (n : Nat)
   | knownTransitions (b : BundleId) (n : Nat)
@@ -220,7 +220,7 @@ def WitnessBundle.checkBounds (w : WitnessBundle) : Except BoundViolation Unit :
     if !(inBounds p.blockHeight 1 Bound.u32 && p.pos ≤ Bound.u32 && p.merkle.length ≤ 32) then
       throw (.spvProof w.witnessId)
   let m := w.anchor.mpcProof
-  if !(m.pos ≤ Bound.u32 && m.cofactor ≤ Bound.u16 && m.path.length ≤ Mpc.maxDepth) then
+  if !(m.pos ≤ Bound.u32 && m.cofactor ≤ Bound.u16 && m.path.length ≤ 32) then
     throw (.mpcProof w.witnessId)
   let b := w.bundle
   if !inBounds b.inputMap.size 1 Bound.u16 then throw (.inputMap b.bundleId b.inputMap.size)

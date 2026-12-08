@@ -187,11 +187,11 @@ def liq (h : Nat) (t : Int) : WitnessPos := ⟨.liquid, h, t⟩
 #guard compare (btc 1 1700000000) (liq 1 1700000600) == .lt
 -- a mined witness goes before a tentative one on either layer
 #guard compare (WitnessOrd.mined (liq 1 1700000000)) .tentative == .lt
--- a resolver answers positions on its chain net's layer; a block before that layer's first is
+-- a resolver answers Bitcoin positions on any chain net; a block before Bitcoin's first is
 -- invalid resolver data
 def payMined : Chain := c1.mine
 #guard ((payMined.resolver .liquidTestnet).resolveWitness pay.txid).map (·.witnessOrd)
-  == .ok (.mined ⟨.liquid, 2, payMined.blocks[1]!.timestamp⟩)
+  == .ok (.mined ⟨.bitcoin, 2, payMined.blocks[1]!.timestamp⟩)
 def early : Chain := (({ clock := 1000 } : Chain).fund alice 100000).1
 #guard ((early.resolver .bitcoinRegtest).resolveWitness coin.txid).map (·.witnessOrd)
   == .error .invalidResolverData
