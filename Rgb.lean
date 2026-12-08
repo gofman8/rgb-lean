@@ -1,6 +1,7 @@
 import Rgb.Core.Hex
 import Rgb.Core.Digest
 import Rgb.Core.Collections
+import Rgb.Core.Baid64
 import Rgb.Bitcoin.Tx
 import Rgb.Bitcoin.Chain
 import Rgb.Bitcoin.Merkle

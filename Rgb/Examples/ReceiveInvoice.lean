@@ -48,6 +48,33 @@ def genesisId : ContractId := ⟨Digest.of "genesis" ["x"]⟩
 def cfaMod : String := AssetSchema.cfa.bareSchemaId.replace "Y" "Z"
 #guard (Invoice.new walletCodec s!"rgb:~/{cfaMod}/~/{invoice.recipientId}").map (·.invoiceString)
   == .error (.invalidInvoice "invalid schema JgqK5hJX9ZBT4osCV7VcW_iLTcA5csUCnLzvaKTTrNZ.")
+-- SHA-256 (FIPS 180-4 vectors) and the Baid64 text and mnemonic of rgb-lib's schema ids
+#guard Hex.ofBytes (Baid64.sha256 []) ==
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" &&
+  Hex.ofBytes (Baid64.sha256 "abc".toUTF8.data.toList) ==
+    "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" &&
+  Hex.ofBytes (Baid64.sha256 (List.replicate 1000 97)) ==
+    "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3"
+#guard AssetSchema.all.all fun a =>
+  (Baid64.decode? a.bareSchemaId).map (Baid64.display "rgb:sch") == some a.schemaIdString
+/-- A schema id rgb-lib does not know (rgb-invoicing's tests). -/
+def otherSchema : String := "XvmU3d4_nQQ8S7oagbXi07x5vjMm7P~ERukQNX6SC4M"
+/-- An invoice for any amount of schema `sid` to Bob's blind receive. -/
+def withSchema (sid : String) : String := s!"rgb:~/{sid}/~/{invoice.recipientId}"
+-- a well-formed schema id rgb-lib does not know, with its prefix and mnemonic or with its
+-- checksum embedded, reads as its bytes, shown with its mnemonic; another mnemonic is no id
+#guard [s!"rgb:sch:{otherSchema}#ladder-ecology-civil",
+    "XvmU3d4_nQQ8S7oagbXi07x5vjMm7P~ERukQNX6SC4PD5uap"].all fun t =>
+  (walletCodec.schemaId? t).map walletCodec.showSchemaIdFull ==
+    some s!"rgb:sch:{otherSchema}#ladder-ecology-civil"
+#guard walletCodec.schemaId? s!"{otherSchema}#academy-academy-academy" == none
+-- an invoice naming it: the schema is unknown (rgb-lib's `AssetSchema::try_from`)
+#guard ["XvmU3d4_nQQ8S7oagbXi07x5vjMm7P~ERukQNX6SC4PD5uap", otherSchema].all fun sid =>
+  (Invoice.new walletCodec (withSchema sid)).map (·.invoiceString) ==
+    .error (.unknownRgbSchema s!"rgb:sch:{otherSchema}#ladder-ecology-civil")
+-- a text that does not decode is no schema id: a character outside the alphabet
+#guard (Invoice.new walletCodec (withSchema s!"{otherSchema.dropEnd 1}+")).map (·.invoiceString)
+  == .error (.invalidInvoice s!"invalid schema {otherSchema.dropEnd 1}+.")
 
 /-! ## Recipient ids -/
 

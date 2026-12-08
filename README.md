@@ -49,6 +49,9 @@ transaction hash the same 64 bytes when the node's children are the transaction'
 halves, so that node has the transaction's id (`Bitcoin.Merkle`); the model does not
 size transactions and takes any it splits as 64 bytes long.
 
+A schema id read from an invoice is its 32 bytes, and its Baid64 checksum is the real SHA-256
+of them (`Core.Baid64`), so that an id rgb-lib does not know shows as rgb-lib shows it.
+
 AluVM's digest instructions write stand-in bytes built on the model's digest of the
 string (`Consensus.Alu`), which the model assumes free of collisions. The proxy layer
 uses a 32-byte stand-in for SHA-256 that the model assumes free of collisions
@@ -63,7 +66,7 @@ sealed with (`Lib.ProxyCrypto`, `Lib.Backup`); secrecy is assumed, not modelled.
 
 | Area | Modules | Content |
 |---|---|---|
-| Core | `Core.Digest`, `Core.Collections`, `Core.Hex` | tagged commitments, ordered maps and sets, confinement bounds, hex text |
+| Core | `Core.Digest`, `Core.Collections`, `Core.Hex`, `Core.Baid64` | tagged commitments, ordered maps and sets, confinement bounds, hex text, Baid64 text of 32-byte ids (Base64 with its alphabet, the mnemonic of a SHA-256 checksum) |
 | Bitcoin | `Bitcoin.Tx`, `Bitcoin.Chain`, `Bitcoin.Merkle`, `Bitcoin.Psbt` | transactions, outpoints, chain networks; transactions with a witness per input; signatures over the message of BIP 143 (segwit v0) or BIP 341 (taproot, key path or a script path's leaf) under their sighash type (ALL, NONE, SINGLE, ANYONECANPAY, taproot's DEFAULT), which commits to the input's spent amount (segwit v0) or to every input's spent amount and script (taproot, unless ANYONECANPAY); PSBTs as BIP 174 and BIP 371 have them (the unsigned transaction; each input's spent output and transaction, sighash type, keys with their origins (BIP 32 derivations, the taproot internal key, taproot keys with their leaves), signatures and final witness; each output's keys) and their combination and extraction, with its fee-rate limit; a chain with mempool, blocks, confirmations, coinbases, reorgs and the rules it relays by (double spends, duplicate inputs, fee rates, coinbase maturity, each input signed by the key of the script it spends over its message, each signature of a multisig leaf under its own sighash type); witness positions on a layer 1 (Bitcoin or Liquid) and their consensus order; block merkle trees, with the node a 64-byte transaction's halves make |
 | Seals | `Consensus.Seal` | genesis and graph seals, witness-output seals, concealment |
 | Operations | `Consensus.Ids`, `Consensus.Operation`, `Consensus.Bundle` | genesis, transitions, assignments, global state, metadata, operation ids, transition bundles; disclosures of operations and bundles (`OpDisclose`, `BundleDisclosure`) and their disclose hashes |
@@ -357,7 +360,9 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   writing nothing; an HTTP client that cannot be built failing a send's end and going online with
   an EVM chain, leaving a send and a receive without a usable proxy, and a refresh without a
   listing.
-- `ReceiveInvoice`: the wallets' codec; the invoice of every schema and requested
+- `ReceiveInvoice`: the wallets' codec (SHA-256 vectors, the Baid64 text and mnemonic of
+  rgb-lib's schema ids, a schema id rgb-lib does not know read with its mnemonic or embedded
+  checksum and an invoice naming it); the invoice of every schema and requested
   assignment read back; endpoint order, encryption, rights, Liquid; payers making
   recipients from invoices, open invoices, mints, an expiry read as `i64`;
   recipient ids and scripts.
@@ -522,9 +527,8 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   as its asset id text (a linked contract id, read as `ContractId::from_str` reads the text of
   a model id, is the contract of that text the wallet knows, else an id holding the text), a
   concealed seal or witness output as hex of its symbolic
-  data with an optional `utxob:`/`wvout:` prefix (as Baid64), rgb-lib's schemas by their
-  Baid64 ids. A schema id rgb-lib does not know is refused as no schema id
-  (`invalidSchemaId`), where rgb-lib refuses it as unknown (`unknownRgbSchema`). An external
+  data with an optional `utxob:`/`wvout:` prefix (as Baid64); a schema id is its Baid64 text,
+  read and shown as `baid64` reads and shows it (`Core.Baid64`). An external
   script has an address payload only when its text is the kind and hex a witness output's
   script is written with; for any other its recipient id is an `internal` error.
 - Fee estimates are exact rationals, where rgb-lib computes an `f64`.

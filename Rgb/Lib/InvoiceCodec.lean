@@ -1,4 +1,5 @@
 import Rgb.Invoice.Invoice
+import Rgb.Core.Baid64
 
 /-!
 # The wallets' invoice codec
@@ -7,8 +8,8 @@ The ids an invoice and a recipient id hold, written as the wallets write them (`
 one symbolic text per id, made of URI-safe characters, that reads back to the same id.
 
 * a contract id is `rgb:` and the eight hex digits of the asset id (`assetIdContract`);
-* a schema id of rgb-lib's five schemas is its Baid64 text, with an optional `rgb:sch:` and its
-  mnemonic;
+* a schema id is its Baid64 text (`Rgb.Baid64`), with an optional `rgb:sch:` and its mnemonic:
+  rgb-lib's five schemas by their texts, another id by its 32 bytes;
 * a concealed seal is `utxob:` and the hex of its digest's text, the prefix optional on read;
 * a witness output is `wvout:` and the hex of its address type byte and its symbolic hash or key,
   the prefix optional on read.
@@ -47,10 +48,6 @@ def AssetSchema.bareSchemaId (a : AssetSchema) : String :=
   let s := (a.schemaIdString.drop 8).toString
   ((Rgb.Invoice.splitOnce s "#").map (·.1)).getD s
 
-/-- The mnemonic of an asset schema's id. -/
-def AssetSchema.schemaMnemonic (a : AssetSchema) : String :=
-  ((Rgb.Invoice.splitOnce a.schemaIdString "#").map (·.2)).getD ""
-
 /-- `ContractId::from_str`, as the text of the id read: an optional `rgb:`, dashes dropped, then
 eight lower-case hex digits (the text of a model id). -/
 def contractIdText? (s : String) : Option String :=
@@ -61,16 +58,26 @@ def contractIdText? (s : String) : Option String :=
 /-- `ContractId::from_str`: the contract id holds the asset id text (`assetIdContract`). -/
 def contractIdOfText? (s : String) : Option ContractId := (contractIdText? s).map assetIdContract
 
-/-- `SchemaId::from_str`: an optional `rgb:sch:`, the Baid64 text of one of rgb-lib's five
-schemas, then optionally `#` and its mnemonic. -/
-def schemaIdOfText? (s : String) : Option SchemaId :=
-  let body := if s.startsWith "rgb:sch:" then (s.drop 8).toString else s
-  let (bare, mnemonic) := match Rgb.Invoice.splitOnce body "#" with
-    | some (b, m) => (b, some m)
-    | none => (body, none)
-  let ok (a : AssetSchema) : Bool :=
-    a.bareSchemaId == bare && mnemonic.all (· == a.schemaMnemonic)
-  (AssetSchema.all.find? ok).map (·.schema.schemaId)
+/-- The human-readable identifier of schema ids. -/
+def schemaHri : String := "rgb:sch"
+
+/-- A schema id rgb-lib does not know, read from text: its 32 bytes. -/
+def baidSchemaId (payload : List UInt8) : SchemaId :=
+  ⟨⟨"baid64:" ++ schemaHri, Hex.ofBytes payload⟩⟩
+
+/-- The 32 bytes of a schema id: those of its text for rgb-lib's schemas, those it was read
+from for another. -/
+def schemaPayload? (sid : SchemaId) : Option (List UInt8) :=
+  match AssetSchema.ofSchemaId? sid with
+  | some a => Rgb.Baid64.decode? a.bareSchemaId
+  | none => if sid.d.tag == "baid64:" ++ schemaHri then Hex.toBytes? sid.d.data else none
+
+/-- `SchemaId::from_str` (`from_baid64_str`): one of rgb-lib's five schemas when the bytes are
+its, else the id of those bytes. -/
+def schemaIdOfText? (s : String) : Option SchemaId := do
+  let payload ← Rgb.Baid64.parse? schemaHri s
+  let known := AssetSchema.all.find? fun a => Rgb.Baid64.decode? a.bareSchemaId == some payload
+  return (known.map (·.schema.schemaId)).getD (baidSchemaId payload)
 
 /-- `SecretSeal::from_str`: the hex of a digest's text, after an optional `utxob:`. A witness
 output's payload, which starts with its address type byte, is no seal, as Baid64 refuses its
@@ -143,9 +150,9 @@ def walletCodec : IdCodec where
   contractId? := contractIdOfText?
   showContractId c := linkedContractText c.d
   schemaId? := schemaIdOfText?
-  showSchemaId sid := ((AssetSchema.ofSchemaId? sid).map (·.bareSchemaId)).getD (digestHex sid.d)
-  showSchemaIdFull sid :=
-    ((AssetSchema.ofSchemaId? sid).map (·.schemaIdString)).getD ("rgb:sch:" ++ digestHex sid.d)
+  showSchemaId sid := ((schemaPayload? sid).map Rgb.Baid64.encode).getD (digestHex sid.d)
+  showSchemaIdFull sid := ((schemaPayload? sid).map (Rgb.Baid64.display schemaHri)).getD
+    ("rgb:sch:" ++ digestHex sid.d)
   secretSeal? := walletSeal?
   showSecretSeal ss := "utxob:" ++ digestHex ss.d
   pay2vout? := walletVout?
