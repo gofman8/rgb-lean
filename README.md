@@ -656,7 +656,14 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   the indexer's chain; its coloring maps are iterated in key order, where rgb-lib iterates hash
   maps in no set order, and its random draws (the MPC entropy and the seal blindings without a
   static blinding) come from an `entropy` argument. The RGB data of a PSBT it colors (its
-  proprietary keys, which the model's `Psbt` does not keep) is an argument of `colorPsbt`.
+  proprietary keys, which the model's `Psbt` does not keep) is an argument of `colorPsbt` and
+  `colorPsbtAndConsume`; a failed `color_psbt` leaves the caller's PSBT as it was, where
+  rgb-lib's keeps what the coloring did before failing (made again with the `OP_RETURN` added,
+  its RGB data written).
+- An issuance's genesis seal blindings, random in rgb-lib, come from the time, the seal's place
+  and the count of the wallet's assets; an issuance writes no contract file (rgb-lib's
+  `assets/<asset id>.rgb`, the path `list_transfers` gives), as the NIA, IFA and BFA issuers
+  have no file system.
 - Transfer files are outside the file system: an operation's directory is its `PendingOp`, but
   for the consignments it writes, which are in `World.files` with a receive's and the record of a
   mint the wallet checked (`rcv_mint.json`); `list_transfers`

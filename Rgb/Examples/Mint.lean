@@ -557,7 +557,7 @@ def mediaBfa : Wallet × String := Id.run do
        , .global "terms" (.contractTerms terms) "invalid terms"
        , .global "bridgeLocation" (.bridgeLocation (.evm bridge)) "invalid bridgeLocation" ] ++
        utxos.zipIdx.map fun (t, i) =>
-         .rights "mintRight" (Wallet.issueSeal now i t) "invalid rights")
+         .rights "mintRight" (Wallet.issueSeal alice5.db.assets.length now i t) "invalid rights")
     let (w, a) ← alice5.finalizeIssuance now g (utxos.map (·, .mintRight))
       ⟨{ idx := 0, id := toString g.contractId, schema := .bfa, addedAt := now, name := "Media"
          ticker := some "MED", details := none, precision := 0, initialSupply := 0
@@ -606,6 +606,11 @@ def medTampered : World :=
   (reported r rcvMed.2.2.batchTransferIdx,
     (r.1.getReceivedMint r.2.1 rcvMed.2.2.recipientId).length)
   == (some ⟨none, some (.invalidEncryptedBlob "authentication failed")⟩, 1)
+-- two issuances alike at the same time on Dan's one UTXO make two contracts (random blindings)
+#guard (do
+    let (w, a) ← danUtxo.1.issueAssetNia wD1.now "AA" "A" 0 [1]
+    let (_, b) ← w.issueAssetNia wD1.now "AA" "A" 0 [1]
+    return a.assetId != b.assetId) == .ok true
 -- a drain reserves the mint-right UTXO: the mint's begin is refused by the reservation index
 -- before it reads its sender endpoint
 def drainedM : Wallet := ((aliceM.drainToBegin wm1 aliceMO (dan0.getAddress wm1.now).1 1

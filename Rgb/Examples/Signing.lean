@@ -294,6 +294,9 @@ def bob : Wallet := (Wallet.create dataOf (keysOf "bob")).toOption.get!
 -- Bob signs nothing of Alice's
 #guard (bob.signPsbt (.ok p0) { trustWitnessUtxo := true }).map
   (·.inputs.map (·.tapKeySig)) == .ok [none]
+-- the sighash types are checked on every input, also on those no signer of the wallet signs
+#guard bob.signPsbt (.ok (withSighash 2)) { trustWitnessUtxo := true } ==
+  .error (.internal "Error from bdk signing: The psbt contains a non standard sighash")
 
 /-! ## Ends -/
 
