@@ -110,13 +110,15 @@ def checkLinkedFrom (w : Wallet) (id : String) : Result Unit := do
   if let some to := a.linkedToContract then
     throw (.invalidLinkedContract id s!"it's already linked to contract {to}")
 
-/-- The linked-from contract of an issuance: its id must read as a contract id (the model reads
-an asset id by its prefix), then, unless the contract checks are skipped, `checkLinkedFrom`. -/
+/-- The linked-from contract of an issuance: its id must read as a contract id
+(`ContractId::from_str`), then, unless the contract checks are skipped, `checkLinkedFrom`. Gives
+the id's text. -/
 def checkLinkedFromId (w : Wallet) (linkedFrom : Option String) (skipContractChecks : Bool) :
-    Result Unit := do
-  let some l := linkedFrom | return ()
-  if !l.startsWith assetIdPrefix then throw (.invalidContractId l)
-  if !skipContractChecks then w.checkLinkedFrom l
+    Result (Option String) := do
+  let some l := linkedFrom | return none
+  let some l' := contractIdText? l | throw (.invalidContractId l)
+  if !skipContractChecks then w.checkLinkedFrom l'
+  return some l'
 
 /-- A step of rgb-lib's contract builder, which rgb-lib expects to succeed: a failure is the
 `internal` error of the `expect` message. -/
@@ -281,7 +283,7 @@ def issueAssetIfa (w : Wallet) (now : Nat) (ticker name : String) (precision : N
     (linkRight : Bool := false) (linkedFrom : Option String := none)
     (skipContractChecks : Bool := false) : Result (Wallet × AssetIFA) := do
   w.checkSchemaSupport .ifa
-  w.checkLinkedFromId linkedFrom skipContractChecks
+  let linkedFrom ← w.checkLinkedFromId linkedFrom skipContractChecks
   let issued ← totalIssueAmount amounts (allowEmpty := true)
   let infl ← totalInflationAmount inflationAmounts issued
   if issued == 0 && infl == 0 then throw .noIssuanceAmounts
@@ -331,7 +333,7 @@ def issueAssetBfa (w : Wallet) (now : Nat) (ticker name : String) (precision : N
     (linkRight : Bool := false) (linkedFrom : Option String := none)
     (skipContractChecks : Bool := false) : Result (Wallet × AssetBFA) := do
   w.checkSchemaSupport .bfa
-  w.checkLinkedFromId linkedFrom skipContractChecks
+  let linkedFrom ← w.checkLinkedFromId linkedFrom skipContractChecks
   if mintRights == 0 then throw .noMintRights
   checkUnicodeTicker ticker
   let addr ← checkContractAddress contractAddress

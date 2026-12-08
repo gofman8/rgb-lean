@@ -232,13 +232,16 @@ def bridgeAddr : String := "0x" ++ String.ofList (List.replicate 38 '0') ++ "Ff"
 #guard (alice4.issueAssetIfa 1 "INF" "Inflatable" 0 [100] [] (linkedFrom := some usdt)).map
   (·.2.assetId) == .error (.invalidLinkedContract usdt "schema Nia doesn't support links")
 #guard (alice4.issueAssetIfa 1 "INF" "Inflatable" 0 [100] [] (linkedFrom := some "rgb:x")).map
-  (·.2.assetId) == .error (.unknownLinkedContract "rgb:x")
-#guard ((alice4.issueAssetIfa 1 "INF" "Inflatable" 0 [100] [] (linkedFrom := some "rgb:x")
+  (·.2.assetId) == .error (.invalidContractId "rgb:x")
+-- the id read without its prefix and dashes, then named by its text
+#guard (alice4.issueAssetIfa 1 "INF" "Inflatable" 0 [100] [] (linkedFrom := some "0000-abcd")).map
+  (·.2.assetId) == .error (.unknownLinkedContract "rgb:0000abcd")
+#guard ((alice4.issueAssetIfa 1 "INF" "Inflatable" 0 [100] [] (linkedFrom := some "0000-abcd")
   (skipContractChecks := true)).bind fun (w, a) => w.getAssetMetadata a.assetId).map
-  (·.linkedFromContract) == .ok (some "rgb:x")
-#guard ((alice4.issueAssetBfa 1 "₿" "Bridged" 0 2 1 addr1 (linkedFrom := some "rgb:x")
+  (·.linkedFromContract) == .ok (some "rgb:0000abcd")
+#guard ((alice4.issueAssetBfa 1 "₿" "Bridged" 0 2 1 addr1 (linkedFrom := some "0000-abcd")
   (skipContractChecks := true)).bind fun (w, a) => w.getAssetMetadata a.assetId).map
-  (·.linkedFromContract) == .ok (some "rgb:x")
+  (·.linkedFromContract) == .ok (some "rgb:0000abcd")
 
 /-! ## Balances and listings -/
 

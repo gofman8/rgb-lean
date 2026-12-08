@@ -122,9 +122,12 @@ def listsLinkRight (w : Wallet) : Bool :=
     a.assetId == some inf && a.assignment == .linkRight && a.settled
 -- while the link waits for confirmations its spent link right is listed, as settled
 #guard listsLinkRight linked.1
--- linking to itself, to an unknown contract, or to one not issued linked from this asset
+-- linking to text that is not a contract id, to itself (its id read without the prefix), to an
+-- unknown contract (named by its id's text), or to one not issued linked from this asset
+#guard (a4.link w2 o inf "rgb:unknown").map (·.2.2) == .error (.invalidContractId "rgb:unknown")
 #guard (a4.link w2 o inf inf) matches .error .cannotLinkToItself
-#guard (a4.link w2 o inf "rgb:unknown") matches .error (.unknownLinkedContract _)
+#guard (a4.link w2 o inf (inf.drop 4).toString) matches .error .cannotLinkToItself
+#guard (a4.link w2 o inf "0000-abcd").map (·.2.2) == .error (.unknownLinkedContract "rgb:0000abcd")
 #guard (a4.link w2 o kid inf) matches .error (.invalidLinkedContract _ _)
 -- a second link needs a second right
 def w3 : World := { linked.2.1 with chain := linked.2.1.chain.mine }
@@ -191,7 +194,7 @@ def endOf (r : Result (Wallet × World × OperationResult)) : Result OperationRe
   == .error (.unknownTransfer (toString burnBegun.2.txid))
 /-- A link begun as a dry run, to a contract the wallet does not check, then ended. -/
 def linkDry : Wallet × LinkBeginResult :=
-  (a2.linkBegin w1 o inf "rgb:other" (skipContractChecks := true) (dryRun := true)).toOption.get!
+  (a2.linkBegin w1 o inf "0000-abcd" (skipContractChecks := true) (dryRun := true)).toOption.get!
 def linkDryEnded : Result (Wallet × World × OperationResult) :=
   linkDry.1.linkEnd w1 o (linkDry.1.signed linkDry.2.psbt)
 -- a dry run saves nothing; its end saves the link waiting for confirmations and records it, its
@@ -203,11 +206,11 @@ def linkDryEnded : Result (Wallet × World × OperationResult) :=
       (w.db.transfersOfBatch r.batchTransferIdx).map (·.consignmentHash)
         == hashesOf (keptOf w world linkDry.2.txid),
       validOn (keptOf w world linkDry.2.txid) { world with chain := world.chain.mine }))
-  == .ok (some .waitingConfirmations, some "rgb:other", true, [true])
+  == .ok (some .waitingConfirmations, some "rgb:0000abcd", true, [true])
 -- a contract the wallet does not know is linked by a contract id holding its text, which the
 -- child does not link from
 #guard linkDryEnded.map (fun (w, _) => linkOf w inf Schemas.gsLinkedToContract)
-  == .ok (some (assetIdContract "rgb:other"))
+  == .ok (some (assetIdContract "rgb:0000abcd"))
 #guard linkDryEnded.map (fun (w, _) =>
     validateContractsLink (linkOf w inf Schemas.gsLinkedToContract)
       (linkOf linkSettled kid Schemas.gsLinkedFromContract) (cidOf w inf) (cidOf linkSettled kid))

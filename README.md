@@ -212,7 +212,8 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
 - `Wallet`, `Transfer`, `Operations2`: two rgb-lib wallets: setup, issuance,
   blind and witness receives, sends, donations, out-of-band exchange, refresh,
   settlement, balances, inflate, burn, link (parent and child holding each other's contract
-  id), their begin and end and their
+  id, a linked id read without its prefix and dashes and named by its text, text that is not
+  an id refused), their begin and end and their
   listing, failing and deleting transfers; input selection shared by the assets
   of a send, the state it moves along, change slots, UTXOs reserved by another
   operation; a transition's and a genesis's assignments sorted by seal; a receive and a refresh
@@ -366,8 +367,10 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   loading checks in rgb-lib's order, an export never overwriting its file), out-of-band
   consignment files (one out of the bounds of its types does not load), fee estimation through the session's indexer, from Esplora, Electrum or
   Bitcoin Core (exact, online); a wallet's fascia inspection (inputs from its stash, the
-  outputs it owns, PSBT inputs that are not its own or not segwit, unknown inputs, a spent
-  allocation the bundle does not spend, a P2TR output before the OP_RETURN one); an IFA asset
+  outputs it owns by its scripts, its DB's UTXOs and the concealed seals its stash knows, a
+  concealed seal's recipient id on the contract's network, PSBT inputs that are not its own or
+  not segwit, a contract its stash lacks, unknown inputs, a spent allocation the bundle does not
+  spend, a P2TR output before the OP_RETURN one); the validation failure of an import; an IFA asset
   imported or received and its known circulating supply.
 - `Sizes`: strict-encoded sizes of values, transitions, seals, MPC blocks, DBC and SPV proofs and
   fascias, and the serialized size of a PSBT's global map, on small cases; `VarInt` widths and
@@ -493,8 +496,9 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   their message, type and leaf when they agree), and a multisig script's PSBT keys are its
   cosigners' keys with their leaf, without the NUMS internal key, merkle root and leaf script.
 - Ids in invoices and recipient ids use the wallets' symbolic text: a contract id
-  as its asset id text (a linked contract id is read as the contract of that text the wallet
-  knows, else as an id holding the text), a concealed seal or witness output as hex of its symbolic
+  as its asset id text (a linked contract id, read as `ContractId::from_str` reads the text of
+  a model id, is the contract of that text the wallet knows, else an id holding the text), a
+  concealed seal or witness output as hex of its symbolic
   data with an optional `utxob:`/`wvout:` prefix (as Baid64), rgb-lib's schemas by their
   Baid64 ids. A schema id rgb-lib does not know is refused as no schema id
   (`invalidSchemaId`), where rgb-lib refuses it as unknown (`unknownRgbSchema`). An external

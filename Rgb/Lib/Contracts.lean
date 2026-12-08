@@ -30,7 +30,7 @@ def importLoadedContract (w : Wallet) (now : Nat) (c : Consignment)
     let id := toString c.contractId
     if (w.db.asset? id).isSome then throw (.assetAlreadyKnown id)
     match c.validate false schema.rules .dumb { chainNet := w.chainNet } with
-    | .error e => throw (.consignmentValidationFailed (reprStr e))
+    | .error e => throw (NoWallet.validationError e)
     | .ok _ => pure schema
   let some saved ← w.saveProvidedAttachments (extractAttachments schema c.genesis) mediaFilePaths
     | throw (.invalidAttachments "media defined by the contract was not provided")
@@ -106,9 +106,8 @@ def inspectFascia (w : Wallet) (psbt : Except String Psbt) (path : String)
     let extra := (stockInputs.map (·.1)).filter (!declared.contains ·)
     if !extra.isEmpty then
       throw (.rgbInspection (s!"bundle for contract {cid}: stock contains {extra.length} " ++
-        s!"input(s) not declared in bundle (malformed transfer?): {extra}"))
-    let some g := w.stock.genesis? cid
-      | throw (.internal (reprStr (StockError.inconsistency (.contractAbsent cid))))
+        s!"input(s) not declared in bundle (malformed transfer?): {extra.map (·.debugText)}"))
+    let some g := w.stock.genesis? cid | throw (.internal s!"genesis {cid} not found")
     let some schema := AssetSchema.ofSchemaId? g.schemaId
       | throw (.unknownRgbSchema (toString g.schemaId))
     NoWallet.bundleInfo cid (some schema) g.chainNet bundle tx true true (stockInputs.lookup ·)

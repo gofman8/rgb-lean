@@ -66,7 +66,7 @@ def importErr (p : String) (n : Backup.Node) : Option Error :=
 #guard importErr "/t.rgb" (.rgb (exported.save true) 100) == some (.invalidContract "/t.rgb")
 -- a contract container holding a transfer consignment loads, and validation refuses it
 #guard importErr "/c.rgb" (.rgb ({ exported with transfer := true }.save false) 100)
-  matches some (.consignmentValidationFailed _)
+  == some (.consignmentValidationFailed (reprStr (Failure.custom "invalid consignment type")))
 /-- Alice's contract with a global type of no value, out of the bounds of its type. -/
 def unboundedContract : Consignment :=
   let globals := exported.genesis.globals.insert default []
@@ -78,8 +78,9 @@ def unboundedContract : Consignment :=
 def mainnetWallet : Wallet :=
   (Wallet.create { dataOf [.nia] with bitcoinNetwork := .mainnet } (keysOf "m" .mainnet))
     |>.toOption.get!
-#guard (mainnetWallet.importContract exportedTo.1 exportPath)
-  matches .error (.consignmentValidationFailed _)
+#guard (mainnetWallet.importContract exportedTo.1 exportPath).map (·.1.coloredNext)
+  == .error (.consignmentValidationFailed
+    (reprStr (Failure.contractChainNetMismatch .bitcoinMainnet)))
 
 /-! ## Out-of-band consignment files -/
 
@@ -125,6 +126,17 @@ def seen (r : Result NoWallet.RgbInspection) :=
 #guard seen (inspectAs alice5 world2.chain begun.2.psbt.tx)
   == .ok [[([(0, some 1, some (.fungible 600)), (1, some 0, some (.fungible 400))],
       [(false, some true), (true, some false)])]]
+-- Bob's concealed seal shows his invoice's recipient id, on the network of the contract's genesis;
+-- a stash that knows the concealed seal owns it
+#guard (inspectAs alice5 world2.chain begun.2.psbt.tx).map (fun i => i.operations.flatMap
+    (·.transitions.flatMap (·.outputs.filterMap (·.recipientId)))) == .ok [invoice.recipientId]
+/-- Alice with the stash's record of Bob's concealed seal. -/
+def knowsBob : Wallet :=
+  { alice5 with stock := { alice5.stock with
+    secretSeals := alice5.stock.secretSeals ++ bob2.stock.secretSeals } }
+#guard seen (inspectAs knowsBob world2.chain begun.2.psbt.tx)
+  == .ok [[([(0, some 1, some (.fungible 600)), (1, some 0, some (.fungible 400))],
+      [(false, some true), (true, some true)])]]
 -- without a wallet the same fascia resolves no input and tells no owner
 #guard seen (NoWallet.inspectFascia (.ok begun.2.psbt) "op.fascia" (fasciaFile sendFascia) none
     4096 4 .regtest)
@@ -152,18 +164,23 @@ def bobInputs : Tx :=
   let ins := (bob1.listUnspents.take 2).map fun u => (⟨u.utxo.outpoint, 0xFFFFFFFD⟩ : TxIn)
   { begun.2.psbt.tx with inputs := ins }
 #guard (inspectAs bob1 world2.chain bobInputs).map (·.txid)
-  == .error (.internal (reprStr (StockError.inconsistency (.contractAbsent usdtCid))))
+  == .error (.internal s!"genesis {usdtCid} not found")
 -- a spent output whose allocation the bundle does not spend is refused: it would be lost
 def burnTx : Tx := IfaOperations.burnBegun.2.psbt.tx
 def linkUtxo : Outpoint := ((IfaOperations.burnBegun.1.listUnspents.find? fun u =>
   u.rgbAllocations.any (·.assignment == .linkRight)).map (·.utxo.outpoint)).getD default
 def burnPlusLink : Tx := { burnTx with inputs := burnTx.inputs ++ [⟨linkUtxo, 0xFFFFFFFD⟩] }
 def infCid : ContractId := (IfaOperations.burnBegun.1.contractIdOf? IfaOperations.inf).getD default
+-- a burn's outputs, on its witness output and on a UTXO the DB knows, are both the wallet's
+#guard seen (inspectAs IfaOperations.burnBegun.1 IfaOperations.w1.chain burnTx
+    ((begunOp IfaOperations.burnBegun).fascia.getD default))
+  == .ok [[([(0, some 1, some (.fungible 100)), (0, some 0, some (.fungible 30))],
+      [(false, some true), (false, some true)]), ([(1, some 0, some (.fungible 40))], [])]]
 #guard (inspectAs IfaOperations.burnBegun.1 IfaOperations.w1.chain burnPlusLink
     ((begunOp IfaOperations.burnBegun).fascia.getD default)).map (·.txid)
   == .error (.rgbInspection (s!"bundle for contract {infCid}: stock contains 1 input(s) not " ++
     s!"declared in bundle (malformed transfer?): {(IfaOperations.burnBegun.1.stock.allocationsAt
-      infCid [linkUtxo]).map (·.2.1)}"))
+      infCid [linkUtxo]).map (·.2.1.debugText)}"))
 -- with a P2TR output after the OP_RETURN one the commitment stays; before it, the opret proof
 -- does not verify (the with-wallet half of rgb-lib's ignored-commitment test)
 def withP2tr (i : Nat) : Tx :=

@@ -150,8 +150,9 @@ def burnBeginImpl (w : Wallet) (assetId : String) (amount : Nat)
   w.prepareOperation assetId spend need (.burn amount r) [] [] feeRate minConfirmations
     (dryRun := dryRun)
 
-/-- `link_begin` without the online check: the asset and the contract to link to are checked in
-rgb-lib's order, then the input holding the link right. -/
+/-- `link_begin` without the online check: the asset and the contract to link to (its id read by
+`ContractId::from_str`, then its text) are checked in rgb-lib's order, then the input holding the
+link right. -/
 def linkBeginImpl (w : Wallet) (assetId linkedTo : String)
     (skipContractChecks : Bool) (feeRate minConfirmations : Nat) (dryRun : Bool) :
     Net (Wallet × PendingOp) := do
@@ -159,8 +160,8 @@ def linkBeginImpl (w : Wallet) (assetId linkedTo : String)
   let a ← w.asset? assetId
   w.checkSchemaSupport a.schema
   if !a.schema.supportsLink then throw (.unsupportedLink a.schema)
-  if !linkedTo.startsWith assetIdPrefix then throw (.invalidContractId linkedTo)
-  if linkedTo == assetId then throw .cannotLinkToItself
+  let some linkedTo := contractIdText? linkedTo | throw (.invalidContractId linkedTo)
+  if linkedTo == a.id then throw .cannotLinkToItself
   if !skipContractChecks then
     let some other := w.db.asset? linkedTo | throw (.unknownLinkedContract linkedTo)
     if other.linkedFromContract != some assetId then

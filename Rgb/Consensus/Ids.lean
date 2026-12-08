@@ -103,5 +103,8 @@ structure Opout where
 
 instance : Encode Opout := ⟨fun o => encField (encode o.op ++ encode o.ty ++ encode o.no)⟩
 instance : ToString Opout := ⟨fun o => s!"{o.op}/{o.ty}/{o.no}"⟩
+/-- Rust's `Debug` text of an `Opout`, the id's text standing for its hex. -/
+def Opout.debugText (o : Opout) : String :=
+  s!"Opout \{ op: OpId(Array<32>({o.op})), ty: AssignmentType({o.ty}), no: {o.no} }"
 
 end Rgb
