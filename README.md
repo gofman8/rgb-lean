@@ -307,7 +307,8 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   received payment refusing a second mint right on a UTXO; the media of a BFA's terms (built by
   hand: rgb-lib issues none) fetched at a received mint's first check, the mint refused
   without it; the record of a checked mint kept when the media fetch after it fails; a mint end
-  without the consignment file its begin wrote.
+  without the consignment file its begin wrote; a mint begin failing on a media file gone after
+  its consignment is posted, the file and the proxy's copy kept, the receiver refusing the mint.
 - `Lifecycle`: wallets created, closed and opened again: the directory lock against a second
   instance, a load or a restore; the manifest `load` reads back and the settings `new` refuses
   to change; manifests (one without its database type too) and directories `load` refuses;
@@ -672,10 +673,11 @@ burn, after which rgb-lib's balance of the asset panics (`Vanilla`).
   for the consignments it writes, which are in `World.files` with a receive's and the record of a
   mint the wallet checked (`rcv_mint.json`); `list_transfers`
   gives their paths in the wallet directory. A call that fails gives no world: the consignments an
-  `_end` writes and the copy `provide_out_of_band_consignment` makes before a later step fails
-  are in the world its step leaves (`sendEndStep`, `operationEndStep`,
-  `provideOutOfBandConsignmentStep`). `mint_begin` has no step: when its post fails, the
-  consignment file it wrote and what the proxy took are lost with its world, where rgb-lib keeps
-  them.
+  `_end` writes, the copy `provide_out_of_band_consignment` makes and the consignment `mint_begin`
+  writes and posts before a later step fails are in the world its step leaves (`sendEndStep`,
+  `operationEndStep`, `provideOutOfBandConsignmentStep`, `mintBeginStep`). A begin the
+  reservation index refuses, its last step, leaves in rgb-lib the operation's directory, named by
+  a txid the call never returns, with the fascia, the transfer data and the unsigned PSBT; no call
+  reads it, and the model drops that `PendingOp` with the call's wallet.
 
 [rgb-lib]: https://github.com/RGB-Tools/rgb-lib

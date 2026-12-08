@@ -28,12 +28,14 @@ namespace Rgb.Lib
 
 namespace Wallet
 
-/-- `mint_begin`: mint `recipient`'s amount of a BFA asset, the lock included before bridge
-block `beforeBlock`. Checks in rgb-lib's order; the consignment is posted before signing. -/
-def mintBegin (w : Wallet) (world : World) (o : Online) (assetId : String) (recipient : Recipient)
+/-- `mint_begin` as a step: mint `recipient`'s amount of a BFA asset, the lock included before
+bridge block `beforeBlock`. Checks in rgb-lib's order; the consignment is written, then posted
+before signing: when the post fails, the file and what the recipient's proxy took stay in the
+world the step leaves. -/
+def mintBeginStep (w : Wallet) (assetId : String) (recipient : Recipient)
     (beforeBlock feeRate minConfirmations : Nat) (senderEndpoint : String) :
-    Result (Wallet × World × MintBeginResult) := do
-  w.checkOnline o
+    Net (Wallet × MintBeginResult) := do
+  let world ← get
   let now := world.now
   let a ← w.asset? assetId
   w.checkSchemaSupport a.schema
@@ -67,8 +69,8 @@ def mintBegin (w : Wallet) (world : World) (o : Online) (assetId : String) (reci
   let witnessOuts : List TxOut := match lr.beneficiary with
     | .witnessVout s => [⟨lr.amountSat.toUInt64, s⟩]
     | .blindedSeal _ => []
-  let (w, op) ← ((w.prepareOperation assetId spend { mint := 1 } (.mint beforeBlock) [lr]
-    witnessOuts feeRate minConfirmations (some senderEndpoint) (some opKey)).exec world).1
+  let (w, op) ← w.prepareOperation assetId spend { mint := 1 } (.mint beforeBlock) [lr]
+    witnessOuts feeRate minConfirmations (some senderEndpoint) (some opKey)
   -- the consignment, posted to the recipient's proxy before the transaction is signed
   let some fascia := op.fascia | throw (.internal "missing fascia")
   let (outs, secrets) := match lr.beneficiary, lr.vout with
@@ -76,24 +78,32 @@ def mintBegin (w : Wallet) (world : World) (o : Online) (assetId : String) (reci
     | .witnessVout _, some v => ([op.tx.outpoint v], [])
     | .witnessVout _, none => ([], [])
   let (c, proofs) ← (w.stock.transferFromFascia cid outs secrets [] fascia
-    (some (w.spvResolver world))).mapError stockError
+    (some (w.spvResolver (← get)))).mapError stockError
   let w := { w with stock := w.stock.storeSpvProofs proofs }
   let hash := (ProxyCrypto.Payload.consignment c).hash
-  let world := world.setFiles w.walletDir
+  modify fun world => world.setFiles w.walletDir
     ((world.filesOf w.walletDir).writeSent op.txid [(assetId, c)])
   -- the media of the contract terms only
   let medias := ((w.db.asset? assetId).map (w.assetMedias · none)).getD []
-  let (posted, world) :=
-    (postTransferData [lr] c medias opKey (some senderEndpoint) hash false).exec world
-  discard posted
+  discard <| postTransferData [lr] c medias opKey (some senderEndpoint) hash false
   let some b := w.db.batchByTxid? op.txid false | throw (.internal "missing batch transfer")
   let some opid := mintOpid? fascia cid | throw (.internal "mint transition missing from fascia")
   let info := { w.db.backupInfo with lastOperationTimestamp := now }
   let w := { w with pending := w.pending.map fun p => if p.txid == op.txid then op else p
                     db := { w.db with backupInfo := info } }
-  return (w, world, { psbt := w.psbtOf op.tx, batchTransferIdx := b.idx
-                      details := { fasciaPath := w.fasciaPath op.txid, minConfirmations
-                                   entropy := op.entropy, opid } })
+  return (w, { psbt := w.psbtOf op.tx, batchTransferIdx := b.idx
+               details := { fasciaPath := w.fasciaPath op.txid, minConfirmations
+                            entropy := op.entropy, opid } })
+
+/-- `mint_begin`: online, then `mintBeginStep`. -/
+def mintBegin (w : Wallet) (world : World) (o : Online) (assetId : String) (recipient : Recipient)
+    (beforeBlock feeRate minConfirmations : Nat) (senderEndpoint : String) :
+    Result (Wallet × World × MintBeginResult) := do
+  w.checkOnline o
+  let (r, world) := (w.mintBeginStep assetId recipient beforeBlock feeRate minConfirmations
+    senderEndpoint).exec world
+  let (w, res) ← r
+  return (w, world, res)
 
 /-- `mint_end` as a step on the signed PSBT: an initiated mint whose lock the bridge records as
 of a finalized block, included in time, has its signed transaction broadcast with the fascia of

@@ -606,6 +606,20 @@ def medTampered : World :=
   (reported r rcvMed.2.2.batchTransferIdx,
     (r.1.getReceivedMint r.2.1 rcvMed.2.2.recipientId).length)
   == (some ⟨none, some (.invalidEncryptedBlob "authentication failed")⟩, 1)
+/-- Alice's mint of 500 to Bob with the media file gone from her media directory, as a step. -/
+def mintNoMedia : Result (Wallet × MintBeginResult) × World :=
+  (aliceMed.1.mintBeginStep mediaBfa.2 (toMint rcvMed.2.2 500) 80 1 1 endpoint).exec
+    { rcvMed.2.1 with fs := rcvMed.2.1.fs.remove termsMedia.filePath }
+/-- The consignments a world holds that Alice sent. -/
+def aliceSent (world : World) : Nat := (world.filesOf aliceMed.1.walletDir).sent.length
+-- the media is read once the consignment is posted: the mint fails, its consignment file and the
+-- proxy's copy without the media stay
+#guard mintNoMedia.1.map (·.2.batchTransferIdx) == .error (.io Backup.notFound) &&
+  (proxyOf mintNoMedia.2).transfers.toList.map (·.2.media.length) == [0] &&
+  aliceSent mintNoMedia.2 == aliceSent rcvMed.2.1 + 1
+-- Bob's refresh takes that copy and refuses the mint without its media: the receive fails
+#guard reported (refreshed rcvMed.1 mintNoMedia.2 bobMO) rcvMed.2.2.batchTransferIdx
+  == some ⟨some .failed, none⟩
 -- two issuances alike at the same time on Dan's one UTXO make two contracts (random blindings)
 #guard (do
     let (w, a) ← danUtxo.1.issueAssetNia wD1.now "AA" "A" 0 [1]
